@@ -9,6 +9,7 @@ A lightweight client for searching and reading hitomi.la: one Rust binary that s
 - `mobile/`: Tauri shell for Android and iOS that runs the same server in-process. See `mobile/README.md`.
 - `tools/`: release helpers (`build-apk.sh`, `publish-release.sh`) and dictionary build.
 - `docs/plans/`: handoff plans and reports. `docs/superpowers/`: older design specs, read-only reference.
+- `docs/context/`: project overview, decision log and Paseo layout for agents.
 
 ## Everything tracked is public
 
