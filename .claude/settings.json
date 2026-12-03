@@ -16,9 +16,11 @@
       "Read(~/.tsuburu-signing/**)",
       "Edit(~/.tsuburu-signing/**)",
       "Bash(*.tsuburu-signing*)",
+      "Read(~/Library/Application Support/la.tsuburu.tsuburu/**)",
       "Edit(~/Library/Application Support/la.tsuburu.tsuburu/**)",
-      "Bash(*Application Support/la.tsuburu*)",
+      "Bash(*Support/la.tsuburu*)",
       "Bash(git push*mirror*)",
+      "Bash(git -C * push*mirror*)",
       "Bash(git*push*bitnaeforyou*)"
     ]
   },
