@@ -51,8 +51,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.6.16
-        CFBundleVersion: "0.6.16"
+        CFBundleShortVersionString: 0.6.17
+        CFBundleVersion: "0.6.17"
     entitlements:
       path: tsuburu-mobile_iOS/tsuburu-mobile_iOS.entitlements
     scheme:
