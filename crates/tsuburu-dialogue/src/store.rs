@@ -271,10 +271,28 @@ fn weight(hit: &Hit) -> usize {
         + hit.elsewhere.len() * size_of::<u16>()
 }
 
-/// One remembered answer: the generation it was taken at, what was asked, how
-/// many matched in all, and as many of them as the budget had room for.
-/// Generation, phrase, which works it was asked of, total, and the hits.
-type Answer = (u64, String, u64, HitOrder, usize, Vec<Hit>);
+/// One remembered answer, and the question it answers.
+struct Answer {
+    /// The store's generation when it was taken; any other is stale.
+    generation: u64,
+    phrase: String,
+    /// [`Among::key`] of the works it was asked of.
+    among: u64,
+    order: HitOrder,
+    /// How many matched in all.
+    total: usize,
+    /// As many of them as the budget had room for.
+    hits: Vec<Hit>,
+}
+
+impl Answer {
+    fn answers(&self, generation: u64, phrase: &str, among: u64, order: HitOrder) -> bool {
+        self.generation == generation
+            && self.phrase == phrase
+            && self.among == among
+            && self.order == order
+    }
+}
 
 /// Which way a dialogue search's hits run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -467,15 +485,13 @@ impl DialogueStore {
     ) -> Option<Found> {
         let now = self.generation();
         let mut answers = self.answers.lock().ok()?;
-        let at = answers.iter().position(|(at, q, of, by, _, _)| {
-            *at == now && q == query && *of == among && *by == order
-        })?;
+        let at = answers.iter().position(|answer| answer.answers(now, query, among, order))?;
         // Asked again, so it is the most recent thing anyone wanted.
         let found = answers.remove(at);
         let page = Found {
-            total: found.4,
-            reachable: found.5.len(),
-            hits: found.5.iter().skip(offset).take(limit).cloned().collect(),
+            total: found.total,
+            reachable: found.hits.len(),
+            hits: found.hits.iter().skip(offset).take(limit).cloned().collect(),
         };
         answers.insert(0, found);
         Some(page)
@@ -484,10 +500,10 @@ impl DialogueStore {
     fn remember(&self, query: &str, among: u64, order: HitOrder, total: usize, hits: Vec<Hit>) {
         let now = self.generation();
         let Ok(mut answers) = self.answers.lock() else { return };
-        answers.retain(|(at, q, of, by, _, _)| {
-            *at == now && (q != query || *of != among || *by != order)
-        });
-        answers.insert(0, (now, query.to_string(), among, order, total, hits));
+        answers
+            .retain(|answer| answer.generation == now && !answer.answers(now, query, among, order));
+        let phrase = query.to_string();
+        answers.insert(0, Answer { generation: now, phrase, among, order, total, hits });
         answers.truncate(REMEMBERED);
 
         // Oldest first, until what is left fits. The newest answer is the one
@@ -495,7 +511,7 @@ impl DialogueStore {
         let mut held = 0usize;
         let mut keep = answers.len();
         for (at, answer) in answers.iter().enumerate() {
-            held += answer.5.iter().map(weight).sum::<usize>();
+            held += answer.hits.iter().map(weight).sum::<usize>();
             if held > BUDGET {
                 keep = (at + 1).max(1);
                 break;
