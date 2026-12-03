@@ -42,3 +42,25 @@
 ## Open questions
 - D7 read literally: a lone `-` counts as an included word, so `order=asc` is sent for the query `-`. The server's `asked_for()` has to treat it the same way, or it will answer 400.
 - D7 read literally: in scope `dialogue` with mode `words`, the control also shows when the box is empty. That screen sends no request, so nothing is asked in any order.
+
+## Review fixes
+Commits `ea2cf74` and `4a5070d`. `(cd web && npm run build && npm run check && npm test)` passes: build OK; svelte-check 0 errors, 0 warnings; vitest 16 files, 187 tests passed.
+1. The Downloads list no longer empties at each keystroke. The loading line shows only until the first answer arrives. After that, the last answer's filtered list stays on screen inside an `aria-busy="true"` wrapper until a newer answer replaces it.
+2. The `filling` poll restarts after every ask that settles, including a failed one. It keeps a 2 s cadence while the box is not blank and the kept answer says `filling`.
+3. `downloads.untagged` no longer says "yet" ("No tag info for {n}: found by title or number only."; ko/ja to match). The loading, filling and untagged texts share one always-present `role="status"` paragraph. `downloads.noMatch` keeps its own status and shows only once the current text has an answer.
+4. The order control has its own label key `search.order` (Order / 순서 / 順序). ja `search.orderNewest` is now 新着順, ko `search.orderBestMatch` is 정확도순, and ja `search.orderUsual` is 標準.
+5. `effectiveOrder` (and so `canPickOrder`) now requires a non-blank query in scope `dialogue`. Not applied: dropping the date-sort rule in scope `all`. The review assumed the tag preview never sends `sort`, but `AllResults.svelte` does pass `sort: params.sort` to `api.search`, and SearchBar offers the sort select in scope `all`. Sending `order=asc` there with a popularity sort would get the contract's 400, so scope `all` keeps the date-sort rule. If the preview should ignore the sort instead, that change belongs in `AllResults`. It needs a decision.
+6. `api.dialogueSearch` has no defaults on `offset` and `limit`. Both callers already passed them.
+7. The abort check in the Downloads catch uses `cause instanceof DOMException && cause.name === 'AbortError'`.
+8. Downloads tests run on vitest fake timers for the 250 ms pause and the 2 s polls. New Downloads tests:
+   - typing asks once per pause;
+   - the previous answer stays on screen, marked busy;
+   - polling continues past a failed ask;
+   - a new search runs when the set of downloaded ids changes, and not when only the job poll reloads;
+   - the status paragraph has its role.
+
+   New Search tests:
+   - switching asc to default on the same query asks again;
+   - the dialogue "Best match" and scope-all "Usual order" labels;
+   - an `order=default` address with preference `asc` sends `default`;
+   - no control for the dialogue with an empty box.
