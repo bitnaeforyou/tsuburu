@@ -4,12 +4,11 @@ A lightweight client for searching and reading hitomi.la: one Rust binary that s
 
 ## Layout
 
-- `crates/*`: Rust workspace (edition 2024, rust 1.90). `tsuburu` is the CLI entry, `tsuburu-server` the axum server and boot, `tsuburu-store` the redb library store, `tsuburu-hitomi` search, index and gallery fetch logic, `tsuburu-fetch` the HTTP fetcher. Feature crates: `-dialogue`, `-ocr`, `-avif`, `-downloads`, `-embed`, `-keywords`, `-korean`, `-meta`, `-text`, `-vocabulary`, `-update`, `-host`.
+- `crates/*`: Rust workspace (edition 2024, rust 1.90). `tsuburu` is the CLI entry, `tsuburu-server` the axum server and boot, `tsuburu-store` the redb stores, `tsuburu-hitomi` search, index and gallery fetch; the rest are feature crates.
 - `web/`: Svelte 5 + Vite UI, embedded into the binary at compile time (debug builds too). Rebuild it before any cargo build that should serve the current UI.
 - `mobile/`: Tauri shell for Android and iOS that runs the same server in-process. See `mobile/README.md`.
 - `tools/`: release helpers (`build-apk.sh`, `publish-release.sh`) and dictionary build.
-- `docs/plans/`: handoff plans and reports. `docs/superpowers/`: older design specs, read-only reference.
-- `docs/context/`: project overview, decision log and Paseo layout for agents.
+- `docs/plans/`: plans and reports. `docs/context/`: overview, decision log, Paseo layout. `docs/superpowers/`: old specs, read-only.
 
 ## Everything tracked is public
 
@@ -17,13 +16,14 @@ The `Mirror` workflow publishes file contents, commit messages, plans and report
 
 ## Data safety
 
-- `.cargo/config.toml` `[env]` and the SessionStart hook in `.claude/settings.json` point `TSUBURU_DATA_DIR` at `.agent-data/data`. Before running a built binary directly or any store-touching command outside cargo, check that `echo $TSUBURU_DATA_DIR` prints a path inside the worktree; if it is empty, stop and report.
-- Never let it resolve the real per-user folder (`~/Library/Application Support/la.tsuburu.tsuburu`), and never read, list or delete that folder. It was once emptied during agent work; the cause is unknown.
-- Never read, print, copy or move anything in `~/.tsuburu-signing` (Android keystore, its password, the release signing keys). Only `tools/publish-release.sh` reads it.
+- `.cargo/config.toml` `[env]` and the SessionStart hook point `TSUBURU_DATA_DIR` at `.agent-data/data`. Every `AppState` resolves `data_dir()`, so run tests only through cargo from inside a checkout (test binaries run directly get no `[env]`). Before running a binary outside cargo, `echo $TSUBURU_DATA_DIR` must print a path inside a checkout's `.agent-data/`; if not, stop and report.
+- Never run the `mobile/` shell on the desktop (`tauri dev`, `cargo run` in `mobile/src-tauri`): `mobile/src-tauri/src/lib.rs` always sets `TSUBURU_DATA_DIR` to the real per-user folder.
+- Never resolve, read, list or delete that folder (`~/Library/Application Support/la.tsuburu.tsuburu`); it was once emptied during agent work, cause unknown.
+- Never read, print, copy or move `~/.tsuburu-signing` (Android keystore, its password, release signing keys). Only `tools/publish-release.sh` reads it.
 
 ## Verification
 
-Background-safe and pre-approved for any plan in this repo, cold build included. Each line is its own Bash call from the worktree root:
+Background-safe and pre-approved for any plan, cold build included; each line is its own Bash call from the checkout root (setup already ran `npm ci`; rerun it only if `web/package-lock.json` changed):
 
 ```bash
 (cd web && npm run build && npm run check && npm test)
@@ -31,8 +31,6 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
-
-Worktree setup already ran `npm ci`; rerun it only if `web/package-lock.json` changed.
 
 - Tests: Rust unit tests in `#[cfg(test)]` beside the code. HTTP tests in `crates/tsuburu-server/tests/` build `AppState` over `tempfile::tempdir()`; never call `Store::open_default()` or `boot::assemble` from a test. Web tests are `web/src/**/*.test.ts` (vitest); new UI strings go into every file in `web/src/lib/locales/`. `#[ignore]` tests (OCR/AVIF samples, local tesseract, live hitomi requests in `crates/tsuburu-fetch/tests/live.rs`) run only when a plan lists them.
 - Done: the four commands pass, the report is written, and both are committed on the plan's branch.
