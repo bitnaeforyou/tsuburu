@@ -11,3 +11,9 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Anything cargo runs (tests, `cargo run`) keeps its stores inside the checkout
+# instead of the per-user folder; a TSUBURU_DATA_DIR already set in the
+# environment still wins.
+[env]
+TSUBURU_DATA_DIR = { value = ".agent-data/data", relative = true }
