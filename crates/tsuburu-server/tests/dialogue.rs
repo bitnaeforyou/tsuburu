@@ -228,6 +228,36 @@ async fn search_api_returns_hits_with_counts() {
 }
 
 #[tokio::test]
+async fn dialogue_search_lists_lowest_number_first_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    for id in [12, 40, 3] {
+        // Distinct around the phrase, or they fold together as copies.
+        let line = format!("안녕하세요 {id}번 손님");
+        store.complete(id, &[tsuburu_dialogue::PageText { page: 0, lines: vec![line] }]).unwrap();
+    }
+    let ids = |body: &serde_json::Value| -> Vec<i64> {
+        body["hits"].as_array().unwrap().iter().map(|h| h["gallery_id"].as_i64().unwrap()).collect()
+    };
+    let asked = "/api/dialogue/search?q=%EC%95%88%EB%85%95%ED%95%98%EC%84%B8%EC%9A%94";
+
+    let (status, body) =
+        call(app_without_ocr(Arc::clone(&store)), "GET", &format!("{asked}&order=asc"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&body), vec![3, 12, 40]);
+    assert_eq!((body["total"].as_u64(), body["reachable"].as_u64()), (Some(3), Some(3)));
+
+    let (_, body) =
+        call(app_without_ocr(Arc::clone(&store)), "GET", &format!("{asked}&order=default"), None)
+            .await;
+    assert_eq!(ids(&body), vec![40, 12, 3], "the default is best match, then newest");
+
+    let (status, _) =
+        call(app_without_ocr(store), "GET", &format!("{asked}&order=newest"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn shards_round_trip_between_two_machines_through_the_api() {
     let dir_a = tempfile::tempdir().unwrap();
     let a = grinder(&dir_a, MockOcr::default());
