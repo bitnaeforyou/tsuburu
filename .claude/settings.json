@@ -5,7 +5,17 @@
       "Bash(cargo build*)",
       "Bash(cargo test*)",
       "Bash(cargo clippy*)",
-      "Bash(cargo fmt --check*)"
+      "Bash(cargo fmt --check*)",
+      "Bash(cargo fmt --all --check*)",
+      "Bash(npm ci*)",
+      "Bash(npm run build*)",
+      "Bash(npm run check*)",
+      "Bash(npm test*)",
+      "Bash(npx playwright test*)"
+    ],
+    "deny": [
+      "Read(~/.tsuburu-signing/**)",
+      "Bash(git push mirror*)"
     ]
   }
 }
