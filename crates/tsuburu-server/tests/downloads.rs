@@ -182,14 +182,13 @@ async fn older_downloads_get_their_tags_from_the_snapshot_then_from_hitomi() {
     .unwrap();
     let app = app(hitomi_at(&server), &downloads, Some(meta));
 
-    let asked = Instant::now();
     let (status, body) = call(&app, "GET", "/api/downloads/search?q=female:glasses").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(asked.elapsed() < Duration::from_millis(300), "the answer waited on hitomi");
-    assert_eq!(body["filling"], true);
+    assert_eq!(body["filling"], true, "answered before hitomi did");
     assert_eq!(ids(&body), vec![3], "the snapshot's work is found at once");
     assert_eq!(body["untagged"], 2);
-    // The request that started it is over; the fill-in goes on without it.
+    // The request that started it has finished; the fill-in carries on and
+    // lands gallery 1's tags after it.
 
     let body = until_filled(&app).await;
     assert_eq!(ids(&body), vec![1, 3]);
@@ -242,4 +241,68 @@ async fn the_search_answers_in_its_documented_shape() {
     let (status, body) = call(&app, "GET", "/api/downloads/9").await;
     assert_eq!(status, StatusCode::OK, "a work's own address still answers");
     assert_eq!(body["id"], 9);
+}
+
+/// A failure that is not a 404 stops the run, leaves the works unread for a
+/// later launch, and is not retried in this one.
+async fn a_failure_stops_the_fill_in(failing: ResponseTemplate) {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/galleries/1.js"))
+        .respond_with(failing)
+        .mount(&server)
+        .await;
+    // Slow enough that their workers are still busy when gallery 1 fails,
+    // so the galleries queued behind them are not started.
+    for id in 2..=4 {
+        Mock::given(method("GET"))
+            .and(path_matcher(format!("/galleries/{id}.js")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(gallery_js("Busy", "glasses"))
+                    .set_delay(Duration::from_millis(1500)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    for id in 5..=8 {
+        Mock::given(method("GET"))
+            .and(path_matcher(format!("/galleries/{id}.js")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(gallery_js("Queued", "x")))
+            .expect(0)
+            .mount(&server)
+            .await;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let downloads = open_downloads(&dir);
+    for id in 1..=8 {
+        downloads.put(&older(id, "Work")).unwrap();
+    }
+    let app = app(hitomi_at(&server), &downloads, None);
+
+    let (_, body) = call(&app, "GET", "/api/downloads/search?q=keso").await;
+    assert_eq!(body["filling"], true);
+    let body = until_filled(&app).await;
+    assert_eq!(body["untagged"], 5, "gallery 1 and the four queued behind it");
+    for id in [1, 5, 6, 7, 8] {
+        assert_eq!(downloads.get(id).unwrap().unwrap().tagged, Tagged::Unread, "gallery {id}");
+    }
+
+    let before = server.received_requests().await.unwrap().len();
+    let (_, body) = call(&app, "GET", "/api/downloads/search?q=keso").await;
+    assert_eq!(body["filling"], false);
+    assert_eq!(server.received_requests().await.unwrap().len(), before, "not run twice");
+}
+
+#[tokio::test]
+async fn a_server_error_stops_the_fill_in() {
+    a_failure_stops_the_fill_in(ResponseTemplate::new(500)).await;
+}
+
+#[tokio::test]
+async fn an_unreadable_gallery_stops_the_fill_in_rather_than_marking_it_gone() {
+    a_failure_stops_the_fill_in(ResponseTemplate::new(200).set_body_string("<html>sign in</html>"))
+        .await;
 }
