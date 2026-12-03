@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "mkdir -p \"$CLAUDE_PROJECT_DIR/.agent-data/data\" && echo \"export TSUBURU_DATA_DIR=\\\"$CLAUDE_PROJECT_DIR/.agent-data/data\\\"\" >> \"$CLAUDE_ENV_FILE\""
+            "command": "mkdir -p \"$CLAUDE_PROJECT_DIR/.agent-data/data\" && if [ -n \"$CLAUDE_ENV_FILE\" ]; then echo \"export TSUBURU_DATA_DIR=\\\"$CLAUDE_PROJECT_DIR/.agent-data/data\\\"\" >> \"$CLAUDE_ENV_FILE\"; fi"
           }
         ]
       }
