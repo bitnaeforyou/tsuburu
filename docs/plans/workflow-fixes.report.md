@@ -18,7 +18,7 @@
   - the signing folder is read only by `publish-release.sh`
   - four pre-approved verification commands, plus test, done and UI-check rules
   - release steps taken from 127c972 (the nine files, annotated tag, publish-release re-run rule)
-  - the private origin slug and the home-server line are removed.
+  - origin is described without naming it, and the home-server line is removed.
 - `docs/plans/TEMPLATE.md`:
   - marked public
   - Spec line is now a docs path
@@ -30,7 +30,7 @@
   - One new line in `CLAUDE.md` Layout points at it.
   - Task 8 was added to the plan in its own commit.
   - The review JSON inputs were never in `docs/plans/`; they stay untracked under `.agent-data/reviews/`.
-- The committed copy of the plan replaces the private strings it contained (the owner's account name, a home-folder prefix, the mail provider name in grep patterns) with placeholders, and notes that it did.
+- The committed copy of the plan uses placeholders in its grep patterns.
 
 ## Tests
 

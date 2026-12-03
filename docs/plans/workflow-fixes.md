@@ -1,4 +1,4 @@
-# Fix the agent workflow setup from 8bbe114
+# Fix the agent workflow setup
 
 - Status: ready-for-implementation
 - Spec: none
@@ -6,10 +6,10 @@
 - Branch: agent/workflow-fixes
 
 ## Goal
-Commit 8bbe114 set up the agent workflow (CLAUDE.md, .claude/settings.json, paseo.json, docs/plans/TEMPLATE.md, .gitignore). Two reviews found that its data isolation does not survive between Bash calls, that it published a private account name to the public mirror, and that several claims about releases and signing are wrong. Fix all of that forward in one small, reviewable set of commits, so agents in any worktree keep their stores inside `.agent-data/` and nothing private is tracked.
+An earlier commit set up the agent workflow (CLAUDE.md, .claude/settings.json, paseo.json, docs/plans/TEMPLATE.md, .gitignore). Two reviews found that its data isolation does not survive between Bash calls, that a tracked file carried a private identifier, and that several claims about releases and signing are wrong. Fix all of that forward in one small, reviewable set of commits, so agents in any worktree keep their stores inside `.agent-data/` and nothing private is tracked.
 
 ## Context
-Everything tracked in this repo is published as written: `.github/workflows/mirror.yml` force-pushes `main` and `v*` tags to the public mirror and rewrites only commit name and email (filter-repo callbacks). File contents, commit messages, plans and reports go out verbatim. The private origin slug in CLAUDE.md line 36 is the only private string in tracked files today (a `git grep -i` for the owner's account name). The public mirror slug (`bitnaeforyou/tsuburu`) is already public in `Cargo.toml` `workspace.package.repository` and `LICENSE`, so it may stay where a command needs it.
+Everything tracked in this repo is published as written: `.github/workflows/mirror.yml` force-pushes `main` and `v*` tags to the public mirror and rewrites only commit name and email (filter-repo callbacks). File contents, commit messages, plans and reports go out verbatim. The public mirror slug (`bitnaeforyou/tsuburu`) is already public in `Cargo.toml` `workspace.package.repository` and `LICENSE`, so it may stay where a command needs it.
 
 Code facts (verified by the reviewers and the conductor):
 - `tsuburu_store::data_dir()` (crates/tsuburu-store/src/lib.rs:104-118) reads `TSUBURU_DATA_DIR` at runtime and otherwise falls back to the per-user folder `~/Library/Application Support/la.tsuburu.tsuburu`. Nothing reads it at compile time (no `env!`/`option_env!` for it), so a cargo `[env]` entry cannot be baked into a release binary.
@@ -96,6 +96,6 @@ Run each as its own Bash call from the worktree root:
 - The manual checks in task 7.
 
 ## Open questions
-None. Rewriting history to remove the leaked name from the mirror is the owner's separate decision; do not attempt it.
+None. Rewriting history is the owner's separate decision; do not attempt it.
 
-> Note: private strings that appeared in the approved plan (the owner's account name, a home-folder prefix, a mail provider name) were replaced with placeholders before committing, because this file is published on the mirror.
+> Note: grep patterns and examples in this plan use placeholders, because this file is published on the mirror.
