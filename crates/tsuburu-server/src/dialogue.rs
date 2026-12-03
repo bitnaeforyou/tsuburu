@@ -160,6 +160,9 @@ pub struct SearchParams {
     pub offset: usize,
     #[serde(default = "default_limit")]
     pub limit: usize,
+    /// `default` (best match) or `asc` (smallest number first).
+    #[serde(default)]
+    pub order: Option<String>,
 }
 
 fn default_limit() -> usize {
@@ -187,6 +190,10 @@ pub async fn search(
     if params.q.trim().is_empty() {
         return Err(ApiError::bad_request("give a phrase to look for"));
     }
+    let order = match crate::api::parse_order(params.order.as_deref())? {
+        tsuburu_hitomi::Order::BySort => tsuburu_dialogue::HitOrder::BestMatch,
+        tsuburu_hitomi::Order::LowestIdFirst => tsuburu_dialogue::HitOrder::LowestIdFirst,
+    };
     let limit = params.limit.clamp(1, MAX_RESULTS);
     let offset = params.offset;
     let (home, hidden) = (state.home().await, state.hidden().await);
@@ -196,7 +203,7 @@ pub async fn search(
     let query = params.q.clone();
     let found = tokio::task::spawn_blocking(move || {
         let among = tsuburu_dialogue::Among { within: home.as_deref(), hidden: Some(&hidden) };
-        scanning.search_page(&query, offset, limit, among)
+        scanning.search_page(&query, offset, limit, among, order)
     })
     .await
     .map_err(|e| ApiError {

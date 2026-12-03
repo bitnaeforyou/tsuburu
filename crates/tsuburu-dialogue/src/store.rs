@@ -274,7 +274,20 @@ fn weight(hit: &Hit) -> usize {
 /// One remembered answer: the generation it was taken at, what was asked, how
 /// many matched in all, and as many of them as the budget had room for.
 /// Generation, phrase, which works it was asked of, total, and the hits.
-type Answer = (u64, String, u64, usize, Vec<Hit>);
+type Answer = (u64, String, u64, HitOrder, usize, Vec<Hit>);
+
+/// Which way a dialogue search's hits run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HitOrder {
+    /// Exact matches first, then by how well the page matches.
+    #[default]
+    BestMatch,
+    /// Exact matches first, then near ones, each by gallery number from the
+    /// smallest. Exact stays first because the near matches are only looked
+    /// for when the exact ones run out before the page does: mixing them in
+    /// would let a later page reorder the pages before it.
+    LowestIdFirst,
+}
 
 /// Which works a search may answer with.
 ///
@@ -444,28 +457,37 @@ impl DialogueStore {
     /// Only the page is copied. Copying the whole answer to hand back twenty
     /// rows cost 7 ms a page on an answer of forty-six thousand hits, and
     /// paging through it is the one thing holding the answer was for.
-    fn remembered(&self, query: &str, among: u64, offset: usize, limit: usize) -> Option<Found> {
+    fn remembered(
+        &self,
+        query: &str,
+        among: u64,
+        order: HitOrder,
+        offset: usize,
+        limit: usize,
+    ) -> Option<Found> {
         let now = self.generation();
         let mut answers = self.answers.lock().ok()?;
-        let at = answers
-            .iter()
-            .position(|(at, q, of, _, _)| *at == now && q == query && *of == among)?;
+        let at = answers.iter().position(|(at, q, of, by, _, _)| {
+            *at == now && q == query && *of == among && *by == order
+        })?;
         // Asked again, so it is the most recent thing anyone wanted.
         let found = answers.remove(at);
         let page = Found {
-            total: found.3,
-            reachable: found.4.len(),
-            hits: found.4.iter().skip(offset).take(limit).cloned().collect(),
+            total: found.4,
+            reachable: found.5.len(),
+            hits: found.5.iter().skip(offset).take(limit).cloned().collect(),
         };
         answers.insert(0, found);
         Some(page)
     }
 
-    fn remember(&self, query: &str, among: u64, total: usize, hits: Vec<Hit>) {
+    fn remember(&self, query: &str, among: u64, order: HitOrder, total: usize, hits: Vec<Hit>) {
         let now = self.generation();
         let Ok(mut answers) = self.answers.lock() else { return };
-        answers.retain(|(at, q, of, _, _)| *at == now && (q != query || *of != among));
-        answers.insert(0, (now, query.to_string(), among, total, hits));
+        answers.retain(|(at, q, of, by, _, _)| {
+            *at == now && (q != query || *of != among || *by != order)
+        });
+        answers.insert(0, (now, query.to_string(), among, order, total, hits));
         answers.truncate(REMEMBERED);
 
         // Oldest first, until what is left fits. The newest answer is the one
@@ -473,7 +495,7 @@ impl DialogueStore {
         let mut held = 0usize;
         let mut keep = answers.len();
         for (at, answer) in answers.iter().enumerate() {
-            held += answer.4.iter().map(weight).sum::<usize>();
+            held += answer.5.iter().map(weight).sum::<usize>();
             if held > BUDGET {
                 keep = (at + 1).max(1);
                 break;
@@ -1180,7 +1202,7 @@ impl DialogueStore {
     /// Scans every stored gallery across all cores. Returns the best page
     /// per gallery, best galleries first, at most `limit`.
     pub fn search(&self, asked: &str, limit: usize) -> Result<Vec<Hit>, DialogueError> {
-        Ok(self.search_page(asked, 0, limit, Among::default())?.hits)
+        Ok(self.search_page(asked, 0, limit, Among::default(), HitOrder::BestMatch)?.hits)
     }
 
     /// One page of what a phrase matches, and how many it matches in all.
@@ -1198,13 +1220,14 @@ impl DialogueStore {
         offset: usize,
         limit: usize,
         among: Among,
+        order: HitOrder,
     ) -> Result<Found, DialogueError> {
         let query = Query::new(asked);
         if query.is_empty() || limit == 0 {
             return Ok(Found::default());
         }
         let among_key = among.key();
-        if let Some(page) = self.remembered(asked, among_key, offset, limit) {
+        if let Some(page) = self.remembered(asked, among_key, order, offset, limit) {
             return Ok(page);
         }
 
@@ -1247,12 +1270,19 @@ impl DialogueStore {
             hits.extend(scan(true).into_iter().filter(|h| !exact_ids.contains(&h.gallery_id)));
         }
 
-        hits.sort_by(|a, b| {
-            b.exact
-                .cmp(&a.exact)
-                .then(b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal))
-                .then(b.gallery_id.cmp(&a.gallery_id))
-        });
+        // Sorted before copies are folded, so the copy that leads a group is
+        // the one this order would have listed first.
+        match order {
+            HitOrder::BestMatch => hits.sort_by(|a, b| {
+                b.exact
+                    .cmp(&a.exact)
+                    .then(b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal))
+                    .then(b.gallery_id.cmp(&a.gallery_id))
+            }),
+            HitOrder::LowestIdFirst => {
+                hits.sort_by(|a, b| b.exact.cmp(&a.exact).then(a.gallery_id.cmp(&b.gallery_id)))
+            }
+        }
         let mut hits = collapse_duplicates(hits);
         let total = hits.len();
         // One answer never takes more than the whole budget, however many
@@ -1271,7 +1301,7 @@ impl DialogueStore {
             reachable: hits.len(),
             hits: hits.iter().skip(offset).take(limit).cloned().collect(),
         };
-        self.remember(asked, among_key, total, hits);
+        self.remember(asked, among_key, order, total, hits);
         Ok(page)
     }
 
@@ -1483,8 +1513,8 @@ impl<'a> Iterator for PageIter<'a> {
 
 /// Folds copies of the same upload into one result.
 ///
-/// Sorted order puts the newest id first, so that is the one kept and the
-/// rest are listed under `also`.
+/// The copy that sorts first is the one kept, and the rest are listed under
+/// `also`.
 fn collapse_duplicates(hits: Vec<Hit>) -> Vec<Hit> {
     let mut out: Vec<Hit> = Vec::with_capacity(hits.len());
     let mut seen: std::collections::HashMap<(u16, Vec<u8>), usize> =
@@ -1888,6 +1918,97 @@ mod tests {
         assert_eq!(collapsed.also, vec![100], "the older copy is listed, not dropped");
     }
 
+    fn ids_of(found: &Found) -> Vec<i32> {
+        found.hits.iter().map(|h| h.gallery_id).collect()
+    }
+
+    fn greeted(store: &DialogueStore, ids: &[i32]) {
+        // Distinct around the phrase, or they would fold together as copies.
+        for &id in ids {
+            store.complete(id, &[page(0, &format!("안녕하세요 {id}번 손님"))]).unwrap();
+        }
+    }
+
+    #[test]
+    fn lowest_number_first_lists_hits_by_gallery_number() {
+        let (store, _d) = store();
+        greeted(&store, &[40, 7, 25, 3, 18]);
+        let best = store.search_page("안녕하세요", 0, 10, Among::default(), HitOrder::BestMatch);
+        let lowest =
+            store.search_page("안녕하세요", 0, 10, Among::default(), HitOrder::LowestIdFirst);
+        assert_eq!(ids_of(&lowest.unwrap()), vec![3, 7, 18, 25, 40]);
+        assert_ne!(ids_of(&best.unwrap()), vec![3, 7, 18, 25, 40], "the default is not this");
+    }
+
+    #[test]
+    fn lowest_number_first_pages_through_one_order() {
+        let (store, _d) = store();
+        greeted(&store, &[9, 2, 7, 4, 1, 8, 5]);
+        let mut seen = Vec::new();
+        for offset in [0, 3, 6] {
+            let found = store
+                .search_page("안녕하세요", offset, 3, Among::default(), HitOrder::LowestIdFirst)
+                .unwrap();
+            assert_eq!(found.total, 7);
+            seen.extend(ids_of(&found));
+        }
+        assert_eq!(seen, vec![1, 2, 4, 5, 7, 8, 9]);
+    }
+
+    #[test]
+    fn lowest_number_first_keeps_exact_matches_ahead_of_near_ones() {
+        let (store, _d) = store();
+        store
+            .complete(30, &pages(&[&["뭐라고?"], &["일단 구급차라도", "부르는 게 좋겠어요."]]))
+            .unwrap();
+        store.complete(10, &pages(&[&["구급차라도 부르는 게 좋겠어요", "빨리"]])).unwrap();
+        store.complete(2, &pages(&[&["일단", "구급차라도", "부르눈 게", "좋겠어요"]])).unwrap();
+        // On another page, so it is not folded into 2 as a copy of it.
+        store.complete(20, &pages(&[&["표지"], &["구급차라도", "부르눈 게", "좋겠어요"]])).unwrap();
+
+        let found = store
+            .search_page(
+                "구급차라도 부르는 게 좋겠어요",
+                0,
+                10,
+                Among::default(),
+                HitOrder::LowestIdFirst,
+            )
+            .unwrap();
+        let exact: Vec<bool> = found.hits.iter().map(|h| h.exact).collect();
+        assert_eq!(ids_of(&found), vec![10, 30, 2, 20]);
+        assert_eq!(exact, vec![true, true, false, false]);
+    }
+
+    #[test]
+    fn lowest_number_first_shows_a_group_of_copies_by_its_smallest_number() {
+        let (store, _d) = store();
+        for id in [101, 100, 102] {
+            store.complete(id, &pages(&[&["구급차라도", "부르는 게 좋겠어요"]])).unwrap();
+        }
+        let found = store
+            .search_page("구급차라도 부르는 게", 0, 10, Among::default(), HitOrder::LowestIdFirst)
+            .unwrap();
+        assert_eq!(ids_of(&found), vec![100]);
+        assert_eq!(found.hits[0].also, vec![101, 102]);
+    }
+
+    #[test]
+    fn an_answer_held_in_one_order_is_not_handed_out_for_the_other() {
+        let (store, _d) = store();
+        greeted(&store, &[1, 2, 3]);
+        let best =
+            store.search_page("안녕하세요", 0, 10, Among::default(), HitOrder::BestMatch).unwrap();
+        let lowest = store
+            .search_page("안녕하세요", 0, 10, Among::default(), HitOrder::LowestIdFirst)
+            .unwrap();
+        assert_eq!(ids_of(&best), vec![3, 2, 1]);
+        assert_eq!(ids_of(&lowest), vec![1, 2, 3]);
+        let again =
+            store.search_page("안녕하세요", 0, 10, Among::default(), HitOrder::BestMatch).unwrap();
+        assert_eq!(ids_of(&again), vec![3, 2, 1]);
+    }
+
     #[test]
     fn copies_collapse_through_ocr_noise_in_punctuation() {
         let (store, _d) = store();
@@ -1915,8 +2036,16 @@ mod tests {
         assert_eq!(again[0].snippet, first[0].snippet);
         // Kept by the phrase, not by the page size: a second page of the same
         // question is answered without touching the disk again.
-        assert!(store.remembered("구급차", Among::default().key(), 0, 10).is_some());
-        assert!(store.remembered("소방차", Among::default().key(), 0, 10).is_none());
+        assert!(
+            store
+                .remembered("구급차", Among::default().key(), HitOrder::BestMatch, 0, 10)
+                .is_some()
+        );
+        assert!(
+            store
+                .remembered("소방차", Among::default().key(), HitOrder::BestMatch, 0, 10)
+                .is_none()
+        );
     }
 
     /// A shard taken in once is not fetched again.
@@ -1947,20 +2076,35 @@ mod tests {
         for id in 1..=7 {
             store.complete(id, &[page(0, &format!("안녕하세요 {id}번 손님"))]).unwrap();
         }
-        let first = store.search_page("안녕하세요", 0, 3, Among::default()).unwrap();
+        let first =
+            store.search_page("안녕하세요", 0, 3, Among::default(), HitOrder::BestMatch).unwrap();
         assert_eq!(first.total, 7, "seven works said it");
         assert_eq!(first.reachable, 7, "and all seven can be paged to");
         assert_eq!(first.hits.len(), 3);
 
-        let second = store.search_page("안녕하세요", 3, 3, Among::default()).unwrap();
+        let second =
+            store.search_page("안녕하세요", 3, 3, Among::default(), HitOrder::BestMatch).unwrap();
         assert_eq!(second.total, 7);
         assert_eq!(second.hits.len(), 3);
         let seen: std::collections::HashSet<i32> =
             first.hits.iter().chain(second.hits.iter()).map(|h| h.gallery_id).collect();
         assert_eq!(seen.len(), 6, "the second page is not the first one again");
 
-        assert_eq!(store.search_page("안녕하세요", 6, 3, Among::default()).unwrap().hits.len(), 1);
-        assert!(store.search_page("안녕하세요", 99, 3, Among::default()).unwrap().hits.is_empty());
+        assert_eq!(
+            store
+                .search_page("안녕하세요", 6, 3, Among::default(), HitOrder::BestMatch)
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .search_page("안녕하세요", 99, 3, Among::default(), HitOrder::BestMatch)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
     }
 
     /// The tags a reader reads, and the ones they never want to see, hold for
@@ -1984,15 +2128,16 @@ mod tests {
             (ids, found.total)
         };
 
-        let every = store.search_page("선배", 0, 10, Among::default()).unwrap();
+        let every =
+            store.search_page("선배", 0, 10, Among::default(), HitOrder::BestMatch).unwrap();
         assert_eq!(ids(every), (vec![1, 2, 3, 4], 4));
 
         let narrowed = Among { within: Some(&read), hidden: Some(&hidden) };
-        let kept = store.search_page("선배", 0, 10, narrowed).unwrap();
+        let kept = store.search_page("선배", 0, 10, narrowed, HitOrder::BestMatch).unwrap();
         assert_eq!(ids(kept), (vec![1, 3], 2));
 
         let only_hidden = Among { within: None, hidden: Some(&hidden) };
-        let left = store.search_page("선배", 0, 10, only_hidden).unwrap();
+        let left = store.search_page("선배", 0, 10, only_hidden, HitOrder::BestMatch).unwrap();
         assert_eq!(ids(left), (vec![1, 3, 4], 3));
     }
 
@@ -2025,13 +2170,19 @@ mod tests {
         let store = DialogueStore::open(dir.path().join("d.redb")).unwrap();
         store.complete(1, &[page(0, "구급차라도 부르는 게 좋겠어요")]).unwrap();
         assert_eq!(store.search("구급차", 5).unwrap().len(), 1);
-        assert!(store.remembered("구급차", Among::default().key(), 0, 10).is_some());
+        assert!(
+            store
+                .remembered("구급차", Among::default().key(), HitOrder::BestMatch, 0, 10)
+                .is_some()
+        );
         let keys = store.search_keys().unwrap();
         assert_eq!(keys.len(), 1);
 
         store.complete(2, &[page(0, "구급차를 불렀다")]).unwrap();
         assert!(
-            store.remembered("구급차", Among::default().key(), 0, 10).is_none(),
+            store
+                .remembered("구급차", Among::default().key(), HitOrder::BestMatch, 0, 10)
+                .is_none(),
             "the old answer is stale"
         );
         assert_eq!(store.search_keys().unwrap().len(), 2, "the new work is searchable");
