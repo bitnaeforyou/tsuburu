@@ -205,12 +205,27 @@ pub struct SearchPage {
     pub ids: Vec<i32>,
 }
 
+/// Which way a search's results run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Order {
+    /// The sort's own order: newest added first for the date sort.
+    #[default]
+    BySort,
+    /// Smallest gallery number first, over the whole result.
+    ///
+    /// hitomi's lists run by date added, which is not the same as by number,
+    /// so this needs every matching id and a sort, never a reversed list.
+    /// Only a search has it; browsing without a term keeps the sort's order.
+    LowestIdFirst,
+}
+
 /// 한 번의 검색 요청.
 #[derive(Debug, Clone, Copy)]
 pub struct SearchRequest<'a> {
     pub query: &'a Query,
     pub filters: &'a Filters,
     pub sort: Sort,
+    pub order: Order,
     pub offset: usize,
     pub limit: usize,
     /// Works the reader has said they never want to see, whatever they asked
@@ -237,7 +252,7 @@ pub async fn search_page(
     version: &str,
     request: &SearchRequest<'_>,
 ) -> Result<SearchPage, SearchError> {
-    let SearchRequest { query, filters, sort, offset, limit, hidden, within } = *request;
+    let SearchRequest { query, filters, sort, order, offset, limit, hidden, within } = *request;
     let language = filters.language_or_all();
 
     if query.include.is_empty() {
@@ -253,7 +268,8 @@ pub async fn search_page(
         && !query.include[0].contains(char::is_whitespace)
         && query.exclude.is_empty()
         && hidden.is_empty();
-    if single_word && filters.is_empty() && sort.is_date() {
+    let ascending = order == Order::LowestIdFirst;
+    if single_word && filters.is_empty() && sort.is_date() && !ascending {
         let term = &query.include[0];
         // A list is already in the order this wants, so a page of it is a
         // couple of hundred bytes rather than the whole of it.
@@ -275,10 +291,25 @@ pub async fn search_page(
         return Ok(SearchPage { total: block.total, ids });
     }
 
-    let mut ids = search(fetcher, cfg, version, query, None).await?;
+    // A term with a list of its own has one per language too, which is far
+    // smaller than the language's whole date list the filter below reads.
+    let language_list = match (ascending, query.include.as_slice(), &filters.language) {
+        (true, [term], Some(_)) => cfg.term_list_url(&term.to_lowercase(), language),
+        _ => None,
+    };
+    let mut ids = match &language_list {
+        Some(url) => {
+            let mut ids = nozomi::decode_ids(&nozomi::all_ids(fetcher, url).await?);
+            for term in &query.exclude {
+                ids = difference(&ids, &search_term(fetcher, cfg, version, term, None).await?);
+            }
+            ids
+        }
+        None => search(fetcher, cfg, version, query, None).await?,
+    };
 
     // 언어 필터는 날짜순 언어별 목록의 소속 여부로 판단한다.
-    if filters.language.is_some() {
+    if filters.language.is_some() && language_list.is_none() {
         let url = cfg.sort_list_url(Sort::Date, language);
         let allowed = nozomi::id_set(fetcher, &url).await?;
         ids.retain(|id| allowed.contains(id));
@@ -294,6 +325,11 @@ pub async fn search_page(
     }
 
     let total = ids.len();
+    if ascending {
+        ids.sort_unstable();
+        let page = ids.into_iter().skip(offset).take(limit).collect();
+        return Ok(SearchPage { total, ids: page });
+    }
     if sort.is_date() {
         // B-tree 결과와 nozomi 목록은 둘 다 최신순이라 이미 정렬돼 있다.
         let page = ids.into_iter().skip(offset).take(limit).collect();
@@ -498,6 +534,7 @@ mod tests {
                         query: &Query::default(),
                         filters: &filters,
                         sort: Sort::Date,
+                        order: Order::BySort,
                         offset: 0,
                         limit: 10,
                         hidden,
@@ -516,6 +553,133 @@ mod tests {
         let manga = ask(&Filters { kind: Some("manga".into()), ..Filters::default() }).await;
         assert_eq!(manga.ids, vec![6, 4]);
         assert_eq!(manga.total, 2);
+    }
+
+    /// Added in this order, which is not the order of their numbers.
+    const GLASSES: [i32; 6] = [50, 70, 60, 10, 30, 20];
+
+    fn glasses_lists(cfg: &Config) -> fetcher::mock::MockFetcher {
+        let all = cfg.term_list_url("female:glasses", "all").unwrap();
+        let korean = cfg.term_list_url("female:glasses", "korean").unwrap();
+        let stockings = cfg.term_list_url("female:stockings", "all").unwrap();
+        fetcher::mock::MockFetcher::with(&all, nozomi(&GLASSES))
+            .insert(&korean, nozomi(&[60, 10, 30]))
+            .insert(&stockings, nozomi(&[70, 20]))
+            .insert(&cfg.sort_list_url(Sort::Date, "korean"), nozomi(&[90, 60, 10, 30]))
+            .insert(&cfg.type_list_url("manga", "all"), nozomi(&[70, 60, 10]))
+    }
+
+    struct Asked<'a> {
+        exclude: &'a [&'a str],
+        filters: Filters,
+        hidden: HashSet<i32>,
+        order: Order,
+        offset: usize,
+        limit: usize,
+    }
+
+    impl Default for Asked<'_> {
+        fn default() -> Self {
+            Self {
+                exclude: &[],
+                filters: Filters::default(),
+                hidden: HashSet::new(),
+                order: Order::LowestIdFirst,
+                offset: 0,
+                limit: 10,
+            }
+        }
+    }
+
+    async fn glasses(fetcher: &dyn Fetcher, cfg: &Config, asked: Asked<'_>) -> SearchPage {
+        let query = Query {
+            include: vec!["female:glasses".into()],
+            exclude: asked.exclude.iter().map(|t| t.to_string()).collect(),
+        };
+        search_page(
+            fetcher,
+            cfg,
+            "1",
+            &SearchRequest {
+                query: &query,
+                filters: &asked.filters,
+                sort: Sort::Date,
+                order: asked.order,
+                offset: asked.offset,
+                limit: asked.limit,
+                hidden: &asked.hidden,
+                within: None,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn lowest_number_first_runs_by_number_across_pages() {
+        let cfg = Config::default();
+        let fetcher = glasses_lists(&cfg);
+        let newest =
+            glasses(&fetcher, &cfg, Asked { order: Order::BySort, limit: 4, ..Asked::default() })
+                .await;
+        assert_eq!(newest.ids, vec![50, 70, 60, 10], "the default is the list's own order");
+
+        let first = glasses(&fetcher, &cfg, Asked { limit: 4, ..Asked::default() }).await;
+        let second =
+            glasses(&fetcher, &cfg, Asked { offset: 4, limit: 4, ..Asked::default() }).await;
+        assert_eq!(first.ids, vec![10, 20, 30, 50]);
+        assert_eq!(second.ids, vec![60, 70]);
+        assert_eq!((first.total, second.total), (newest.total, newest.total));
+
+        let past = glasses(&fetcher, &cfg, Asked { offset: 6, ..Asked::default() }).await;
+        assert!(past.ids.is_empty());
+        assert_eq!(past.total, 6);
+    }
+
+    #[tokio::test]
+    async fn lowest_number_first_keeps_exclusions_filters_and_hidden_works() {
+        let cfg = Config::default();
+        let fetcher = glasses_lists(&cfg);
+
+        let without =
+            glasses(&fetcher, &cfg, Asked { exclude: &["female:stockings"], ..Asked::default() })
+                .await;
+        assert_eq!(without.ids, vec![10, 30, 50, 60]);
+        assert_eq!(without.total, 4);
+
+        let hidden =
+            glasses(&fetcher, &cfg, Asked { hidden: [30].into(), ..Asked::default() }).await;
+        assert_eq!(hidden.ids, vec![10, 20, 50, 60, 70]);
+        assert_eq!(hidden.total, 5);
+
+        let manga = Filters { kind: Some("manga".into()), ..Filters::default() };
+        let kind = glasses(&fetcher, &cfg, Asked { filters: manga, ..Asked::default() }).await;
+        assert_eq!(kind.ids, vec![10, 60, 70]);
+    }
+
+    #[tokio::test]
+    async fn lowest_number_first_in_one_language_reads_that_languages_list_of_the_term() {
+        let cfg = Config::default();
+        let fetcher = glasses_lists(&cfg);
+        let korean = Filters { language: Some("korean".into()), ..Filters::default() };
+
+        let page =
+            glasses(&fetcher, &cfg, Asked { filters: korean.clone(), ..Asked::default() }).await;
+        assert_eq!(page.ids, vec![10, 30, 60]);
+        assert_eq!(page.total, 3);
+        let read: Vec<String> = fetcher.calls.lock().unwrap().iter().map(|c| c.0.clone()).collect();
+        assert!(
+            !read.contains(&cfg.sort_list_url(Sort::Date, "korean")),
+            "the language's whole date list was read: {read:?}"
+        );
+
+        let newest = glasses(
+            &fetcher,
+            &cfg,
+            Asked { filters: korean, order: Order::BySort, ..Asked::default() },
+        )
+        .await;
+        assert_eq!(newest.total, page.total, "both orders count the same works");
     }
 
     #[test]

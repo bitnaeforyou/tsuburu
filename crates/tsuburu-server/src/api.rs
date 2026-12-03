@@ -34,6 +34,18 @@ pub struct SearchParams {
     /// `doujinshi`, `manga`, `artistcg` 등. 없으면 전체.
     #[serde(default)]
     pub kind: Option<String>,
+    /// `default` (the sort's own order) or `asc` (smallest number first).
+    #[serde(default)]
+    pub order: Option<String>,
+}
+
+/// The order a request asked for, by the name the API gives it.
+pub(crate) fn parse_order(said: Option<&str>) -> Result<tsuburu_hitomi::Order, ApiError> {
+    match said {
+        None | Some("default") => Ok(tsuburu_hitomi::Order::BySort),
+        Some("asc") => Ok(tsuburu_hitomi::Order::LowestIdFirst),
+        Some(other) => Err(ApiError::bad_request(format!("unknown order `{other}`"))),
+    }
 }
 
 fn default_limit() -> usize {
@@ -102,6 +114,17 @@ pub async fn search(
     if query.include.is_empty() && !query.exclude.is_empty() {
         return Err(ApiError::bad_request("exclusions need at least one term to exclude from"));
     }
+    let order = parse_order(params.order.as_deref())?;
+    if order == tsuburu_hitomi::Order::LowestIdFirst {
+        // Popularity is a ranking, and browsing everything by number would
+        // mean reading the whole of hitomi's list.
+        if !sort.is_date() {
+            return Err(ApiError::bad_request("lowest number first only goes with newest first"));
+        }
+        if query.include.is_empty() {
+            return Err(ApiError::bad_request("lowest number first needs something to search for"));
+        }
+    }
 
     let limit = params.limit.clamp(1, MAX_LIMIT);
     let version = state.version().await?;
@@ -117,6 +140,7 @@ pub async fn search(
             query: &query,
             filters: &filters,
             sort,
+            order,
             offset: params.offset,
             limit,
             hidden: &hidden,

@@ -292,6 +292,7 @@ pub async fn hunt(
             query: &query,
             filters: &filters,
             sort: tsuburu_hitomi::Sort::Date,
+            order: tsuburu_hitomi::Order::BySort,
             offset: 0,
             limit,
             // Not the reader's hidden tags: this is naming outright what to
