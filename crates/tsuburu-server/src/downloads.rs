@@ -5,14 +5,16 @@
 //! reader can open the work later with hitomi unreachable.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tsuburu_downloads::{
-    Download, DownloadStore, DownloadedPage, Progress, Tagged, Tags, now_millis,
+    Download, DownloadStore, DownloadedPage, Listed, Progress, Tagged, Tags, now_millis,
 };
-use tsuburu_hitomi::Fetcher;
+use tsuburu_hitomi::{FetchError, Fetcher, GalleryFetchError};
+use tsuburu_korean::Term;
 
 use crate::error::{ApiError, ErrorKind};
 use crate::state::AppState;
@@ -20,6 +22,10 @@ use crate::state::AppState;
 /// Pages in flight for one job. The CDN gives about 150 KB/s per connection,
 /// so a handful at once is the difference between minutes and an hour.
 const PAGE_WORKERS: usize = 6;
+
+/// Galleries asked for at once while filling in tags. Each answer is one
+/// small JSON file, so this only has to keep the round trips overlapping.
+const TAG_WORKERS: usize = 4;
 
 fn store(state: &AppState) -> Result<&Arc<DownloadStore>, ApiError> {
     state.downloads.as_ref().ok_or_else(|| ApiError {
@@ -42,6 +48,11 @@ pub struct JobStatus {
 #[derive(Default)]
 pub struct Jobs {
     inner: Mutex<HashMap<i32, JobStatus>>,
+    /// Whether this run has already asked hitomi for the tags of older
+    /// downloads. Once a launch: a run that stopped on a network failure
+    /// would only fail again, and a retry loop is load on hitomi.
+    tag_fill_started: AtomicBool,
+    tag_fill_running: AtomicBool,
 }
 
 impl Jobs {
@@ -82,6 +93,20 @@ impl Jobs {
         if let Ok(mut jobs) = self.inner.lock() {
             jobs.remove(&id);
         }
+    }
+
+    /// Takes this launch's one tag fill-in, marking it running at once so
+    /// the answer that started it already says so.
+    fn claim_tag_fill(&self) -> bool {
+        if self.tag_fill_started.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        self.tag_fill_running.store(true, Ordering::SeqCst);
+        true
+    }
+
+    pub fn tag_fill_running(&self) -> bool {
+        self.tag_fill_running.load(Ordering::SeqCst)
     }
 }
 
@@ -299,4 +324,350 @@ pub async fn remove(
 /// which is what makes a downloaded work readable offline.
 pub fn stored_gallery(state: &AppState, id: i32) -> Option<Download> {
     state.downloads.as_ref()?.get(id).ok().flatten()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FindParams {
+    #[serde(default)]
+    pub q: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FindResponse {
+    /// Downloaded works that match, in no particular order.
+    pub ids: Vec<i32>,
+    /// Downloaded works whose tags are not known, which could only be
+    /// matched by title and number.
+    pub untagged: usize,
+    /// Tags are being read from hitomi; asking again later finds more.
+    pub filling: bool,
+}
+
+/// Finds downloaded works by title, number, tag or name.
+///
+/// Answers from what is stored and never waits on the network: the reader
+/// is typing, and a download is exactly what is meant to work offline.
+pub async fn search(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<FindParams>,
+) -> Result<Json<FindResponse>, ApiError> {
+    if params.q.trim().is_empty() {
+        return Err(ApiError::bad_request("say what to look for"));
+    }
+    let downloads = Arc::clone(store(&state)?);
+    let mut listed = downloads.list_tagged()?;
+    fill_from_snapshot(&state, &downloads, &mut listed);
+
+    let unread: Vec<i32> =
+        listed.iter().filter(|w| w.tagged == Tagged::Unread).map(|w| w.id).collect();
+    if !unread.is_empty() && state.download_jobs.claim_tag_fill() {
+        spawn_tag_fill(&state, downloads, unread);
+    }
+
+    let (terms, _) = crate::api::asked_for(&params.q);
+    Ok(Json(FindResponse {
+        ids: listed.iter().filter(|w| finds(&terms, w)).map(|w| w.id).collect(),
+        untagged: listed.iter().filter(|w| !w.tagged.is_known()).count(),
+        filling: state.download_jobs.tag_fill_running(),
+    }))
+}
+
+/// Takes the tags of works not read yet from the metadata snapshot, which
+/// costs no network and so can be done before answering.
+fn fill_from_snapshot(state: &AppState, downloads: &DownloadStore, listed: &mut [Listed]) {
+    let Some(meta) = &state.meta else { return };
+    let unread: Vec<i32> =
+        listed.iter().filter(|w| w.tagged == Tagged::Unread).map(|w| w.id).collect();
+    if unread.is_empty() {
+        return;
+    }
+    let works = match meta.works(&unread) {
+        Ok(works) => works,
+        Err(err) => {
+            tracing::warn!(%err, "could not read tags from the metadata snapshot");
+            return;
+        }
+    };
+    let known: HashMap<i32, Tagged> = works
+        .into_iter()
+        .map(|w| {
+            let tags = Tags {
+                tags: w.tags,
+                artists: w.artists,
+                groups: w.groups,
+                series: w.series,
+                characters: w.characters,
+            };
+            (w.id, Tagged::Known(tags))
+        })
+        .collect();
+    for work in listed.iter_mut() {
+        let Some(tagged) = known.get(&work.id) else { continue };
+        match downloads.set_tagged(work.id, tagged.clone()) {
+            Ok(_) => work.tagged = tagged.clone(),
+            Err(err) => tracing::warn!(id = work.id, %err, "could not store a work's tags"),
+        }
+    }
+}
+
+/// Reads the remaining works' tags from hitomi, in the background.
+///
+/// Detached so a reader who stops typing does not cancel it halfway, and
+/// saved one work at a time so what has arrived is found at once.
+fn spawn_tag_fill(state: &AppState, downloads: Arc<DownloadStore>, ids: Vec<i32>) {
+    let fetcher = Arc::clone(&state.fetcher);
+    let cfg = state.cfg.clone();
+    let jobs = Arc::clone(&state.download_jobs);
+    tokio::spawn(async move {
+        let limiter = Arc::new(tokio::sync::Semaphore::new(TAG_WORKERS));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let mut tasks = tokio::task::JoinSet::new();
+        for id in ids {
+            let Ok(permit) = Arc::clone(&limiter).acquire_owned().await else { break };
+            if stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            let fetcher = Arc::clone(&fetcher);
+            let cfg = cfg.clone();
+            let downloads = Arc::clone(&downloads);
+            let stopped = Arc::clone(&stopped);
+            tasks.spawn(async move {
+                let _permit = permit;
+                let tagged = match tsuburu_hitomi::fetch_gallery(fetcher.as_ref(), &cfg, id).await {
+                    Ok(gallery) => Tagged::Known(Tags {
+                        tags: gallery.tags,
+                        artists: gallery.artists,
+                        groups: gallery.groups,
+                        series: gallery.series,
+                        characters: gallery.characters,
+                    }),
+                    Err(err) if is_gone(&err) => Tagged::Unavailable,
+                    Err(err) => {
+                        // Every other gallery would fail the same way.
+                        tracing::info!(id, %err, "stopped reading tags of older downloads");
+                        stopped.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                };
+                if let Err(err) = downloads.set_tagged(id, tagged) {
+                    tracing::warn!(id, %err, "could not store a work's tags");
+                }
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+        jobs.tag_fill_running.store(false, Ordering::SeqCst);
+    });
+}
+
+/// hitomi's answer about this gallery will not change by asking again.
+fn is_gone(err: &GalleryFetchError) -> bool {
+    matches!(err, GalleryFetchError::Fetch(FetchError::Status(404))) || err.is_format_error()
+}
+
+/// The namespaces a term can name, as the main search reads them.
+enum Named<'a> {
+    /// `female:x` or `male:x`: the gendered tag, written as hitomi writes it.
+    Gendered(&'a str),
+    /// `tag:x`: the plain tag only.
+    Plain,
+    Artist,
+    Group,
+    Series,
+    Character,
+}
+
+fn named(term: &str) -> Option<(Named<'_>, String)> {
+    let (namespace, name) = term.split_once(':')?;
+    // Underscores stand for spaces, as in the main search box.
+    let spaced = name.replace('_', " ");
+    let kind = match namespace {
+        "female" | "male" => Named::Gendered(namespace),
+        "tag" => Named::Plain,
+        "artist" => Named::Artist,
+        "group" => Named::Group,
+        "series" => Named::Series,
+        "character" => Named::Character,
+        _ => return None,
+    };
+    (!spaced.trim().is_empty()).then_some((kind, spaced))
+}
+
+fn ungendered(tag: &str) -> &str {
+    tag.strip_prefix("female:").or_else(|| tag.strip_prefix("male:")).unwrap_or(tag)
+}
+
+fn holds(list: &[String], name: &str) -> bool {
+    list.iter().any(|item| item.to_lowercase() == name)
+}
+
+/// Whether a work carries exactly what a namespaced term names.
+fn carries(tags: &Tags, kind: &Named<'_>, name: &str) -> bool {
+    match kind {
+        Named::Gendered(gender) => holds(&tags.tags, &format!("{gender}:{name}")),
+        Named::Plain => tags.tags.iter().any(|t| ungendered(t) == t && t.to_lowercase() == name),
+        Named::Artist => holds(&tags.artists, name),
+        Named::Group => holds(&tags.groups, name),
+        Named::Series => holds(&tags.series, name),
+        Named::Character => holds(&tags.characters, name),
+    }
+}
+
+fn every_name(tags: &Tags) -> impl Iterator<Item = &str> {
+    tags.tags
+        .iter()
+        .map(|t| ungendered(t))
+        .chain(tags.artists.iter().map(String::as_str))
+        .chain(tags.groups.iter().map(String::as_str))
+        .chain(tags.series.iter().map(String::as_str))
+        .chain(tags.characters.iter().map(String::as_str))
+}
+
+/// Whether a downloaded work answers what the reader typed.
+///
+/// Every included term must match, and no excluded one may. A bare word is
+/// looked for inside tags and names in hitomi's words, and the reader's own
+/// words inside the title and `#number`, so a Korean title is still found
+/// by the Korean the dictionary would have translated. An exclusion removes
+/// only an exact tag or name: `-big` leaves `big breasts` alone. A work
+/// whose tags are not known is matched by title and number alone and is
+/// never removed by an exclusion, since nobody knows what it carries.
+pub(crate) fn finds(terms: &[Term], work: &Listed) -> bool {
+    let tags = match &work.tagged {
+        Tagged::Known(tags) => Some(tags),
+        Tagged::Unread | Tagged::Unavailable => None,
+    };
+    let label =
+        format!("{} #{}", work.title.as_deref().unwrap_or_default(), work.id).to_lowercase();
+    terms.iter().all(|term| {
+        let used = term.used.to_lowercase();
+        if term.excluded {
+            return !tags.is_some_and(|tags| match named(&used) {
+                Some((kind, name)) => carries(tags, &kind, &name),
+                None => every_name(tags).any(|n| n.to_lowercase() == used),
+            });
+        }
+        match named(&used) {
+            Some((kind, name)) => tags.is_some_and(|tags| carries(tags, &kind, &name)),
+            None => {
+                let in_tags = tags
+                    .is_some_and(|tags| every_name(tags).any(|n| n.to_lowercase().contains(&used)));
+                in_tags || in_title(&term.input, &label)
+            }
+        }
+    })
+}
+
+fn in_title(input: &str, label: &str) -> bool {
+    let words = input.strip_prefix('-').unwrap_or(input).to_lowercase();
+    let mut words = words.split_whitespace().peekable();
+    words.peek().is_some() && words.all(|word| label.contains(word))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn work(id: i32, title: &str, tags: &[&str]) -> Listed {
+        Listed {
+            id,
+            title: Some(title.into()),
+            tagged: Tagged::Known(Tags {
+                tags: tags.iter().map(|t| t.to_string()).collect(),
+                artists: vec!["keso".into()],
+                groups: vec!["circle ab".into()],
+                series: vec!["blue archive".into()],
+                characters: vec!["yuuka hayase".into()],
+            }),
+        }
+    }
+
+    fn untagged(id: i32, title: &str) -> Listed {
+        Listed { id, title: Some(title.into()), tagged: Tagged::Unread }
+    }
+
+    fn found(query: &str, works: &[Listed]) -> Vec<i32> {
+        let (terms, _) = crate::api::asked_for(query);
+        works.iter().filter(|w| finds(&terms, w)).map(|w| w.id).collect()
+    }
+
+    #[test]
+    fn a_namespaced_term_matches_that_exact_tag_or_name() {
+        let works = [
+            work(1, "One", &["female:glasses"]),
+            work(2, "Two", &["glasses"]),
+            work(3, "Three", &["female:big glasses"]),
+        ];
+        assert_eq!(found("female:glasses", &works), vec![1]);
+        assert_eq!(found("tag:glasses", &works), vec![2], "tag: reads the plain tag only");
+        assert_eq!(found("artist:keso", &works), vec![1, 2, 3]);
+        assert_eq!(found("artist:kes", &works), Vec::<i32>::new());
+        assert_eq!(found("series:blue_archive", &works), vec![1, 2, 3]);
+        assert_eq!(found("character:yuuka_hayase group:circle_ab", &works), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_bare_word_is_found_inside_tags_and_names() {
+        let works = [work(1, "One", &["female:big breasts"]), work(2, "Two", &["glasses"])];
+        assert_eq!(found("breasts", &works), vec![1]);
+        assert_eq!(found("archive", &works), vec![1, 2], "names count too");
+    }
+
+    #[test]
+    fn a_korean_word_finds_the_tag_the_dictionary_translates_it_to() {
+        let works = [work(1, "One", &["female:big breasts"]), work(2, "Two", &["glasses"])];
+        assert_eq!(found("거유", &works), vec![1]);
+        assert_eq!(found("안경", &works), vec![2]);
+    }
+
+    #[test]
+    fn a_korean_title_is_found_by_its_own_word_whether_tags_are_known_or_not() {
+        let works = [work(1, "안경 선배", &["female:big breasts"]), untagged(2, "안경 후배")];
+        assert_eq!(found("안경", &works), vec![1, 2]);
+    }
+
+    #[test]
+    fn an_exclusion_removes_only_an_exact_tag() {
+        let works = [
+            work(1, "One", &["female:big breasts"]),
+            work(2, "Two", &["glasses"]),
+            work(3, "Three", &["female:big breasts", "glasses"]),
+        ];
+        assert_eq!(found("archive -glasses", &works), vec![1]);
+        assert_eq!(found("archive -big", &works), vec![1, 2, 3], "-big is not big breasts");
+        assert_eq!(found("archive -big_breasts", &works), vec![1, 2, 3], "bare words keep _");
+        assert_eq!(found("archive -female:big_breasts", &works), vec![2]);
+        assert_eq!(found("archive -tag:glasses", &works), vec![1]);
+        assert_eq!(found("archive -artist:keso", &works), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn exclusions_alone_filter_the_whole_list() {
+        let works = [work(1, "One", &["glasses"]), work(2, "Two", &["stockings"])];
+        assert_eq!(found("-glasses", &works), vec![2]);
+    }
+
+    #[test]
+    fn a_work_with_unknown_tags_is_never_removed_by_an_exclusion() {
+        let works = [work(1, "Same title", &["glasses"]), untagged(2, "Same title")];
+        assert_eq!(found("same -glasses", &works), vec![2]);
+        assert_eq!(found("female:glasses", &[untagged(3, "female:glasses")]), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn a_title_word_and_a_tag_combine() {
+        let works = [
+            work(1, "Summer Story", &["glasses"]),
+            work(2, "Winter Story", &["glasses"]),
+            work(3, "Summer Story", &["stockings"]),
+        ];
+        assert_eq!(found("summer glasses", &works), vec![1]);
+    }
+
+    #[test]
+    fn a_number_is_found_with_or_without_its_hash() {
+        let works = [work(123, "One", &[]), work(456, "Two", &[])];
+        assert_eq!(found("123", &works), vec![123]);
+        assert_eq!(found("#123", &works), vec![123]);
+        assert_eq!(found("#12", &works), vec![123]);
+    }
 }

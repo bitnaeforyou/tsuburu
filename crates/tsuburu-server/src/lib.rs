@@ -94,6 +94,7 @@ pub fn router(state: Arc<AppState>, reach: guard::Reach) -> Router {
             post(dialogue::import).layer(axum::extract::DefaultBodyLimit::max(SHARD_UPLOAD_LIMIT)),
         )
         .route("/api/downloads", get(downloads::list))
+        .route("/api/downloads/search", get(downloads::search))
         .route(
             "/api/downloads/{id}",
             post(downloads::start).get(downloads::status).delete(downloads::remove),
