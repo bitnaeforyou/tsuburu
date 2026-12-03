@@ -246,26 +246,30 @@ impl DownloadStore {
     /// just stored the gallery's own lists is not overwritten by an older
     /// answer. Returns whether anything was written.
     pub fn set_tagged(&self, id: i32, tagged: Tagged) -> Result<bool, DownloadError> {
+        Ok(self.set_tagged_many(&[(id, tagged)])? == 1)
+    }
+
+    /// [`Self::set_tagged`] for many works in one transaction, which is one
+    /// commit rather than one per work. Returns how many were written.
+    pub fn set_tagged_many(&self, works: &[(i32, Tagged)]) -> Result<usize, DownloadError> {
         let tx = begin_write(&self.db)?;
-        let written = {
+        let mut written = 0;
+        {
             let mut galleries = tx.open_table(GALLERIES).map_err(db_err)?;
-            let current = galleries.get(id).map_err(db_err)?.map(|v| v.value().to_string());
-            match current {
-                None => false,
-                Some(json) => {
-                    let mut download: Download = serde_json::from_str(&json)?;
-                    if download.tagged.is_known() {
-                        false
-                    } else {
-                        download.tagged = tagged;
-                        galleries
-                            .insert(id, serde_json::to_string(&download)?.as_str())
-                            .map_err(db_err)?;
-                        true
-                    }
+            for (id, tagged) in works {
+                let current = galleries.get(*id).map_err(db_err)?.map(|v| v.value().to_string());
+                let Some(json) = current else { continue };
+                let mut download: Download = serde_json::from_str(&json)?;
+                if download.tagged.is_known() {
+                    continue;
                 }
+                download.tagged = tagged.clone();
+                galleries
+                    .insert(*id, serde_json::to_string(&download)?.as_str())
+                    .map_err(db_err)?;
+                written += 1;
             }
-        };
+        }
         tx.commit().map_err(db_err)?;
         Ok(written)
     }
@@ -457,6 +461,26 @@ mod tests {
         let record = store.get(1).unwrap().unwrap();
         assert_eq!(record.tagged, known(&["glasses"]));
         assert_eq!(record.pages.len(), 1, "the rest of the record is kept");
+    }
+
+    #[test]
+    fn many_works_are_tagged_at_once_under_the_same_rules() {
+        let (store, _d) = store();
+        store.put(&download(1, &['a'])).unwrap();
+        store.put(&download(2, &['b'])).unwrap();
+        assert!(store.set_tagged(2, known(&["kept"])).unwrap());
+
+        let written = store
+            .set_tagged_many(&[
+                (1, known(&["glasses"])),
+                (2, known(&["replaced"])),
+                (3, known(&["gone"])),
+            ])
+            .unwrap();
+        assert_eq!(written, 1);
+        assert_eq!(store.get(1).unwrap().unwrap().tagged, known(&["glasses"]));
+        assert_eq!(store.get(2).unwrap().unwrap().tagged, known(&["kept"]), "known stays");
+        assert_eq!(store.get(3).unwrap(), None, "a missing work is not created");
     }
 
     #[test]
