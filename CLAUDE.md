@@ -4,36 +4,41 @@ A lightweight client for searching and reading hitomi.la: one Rust binary that s
 
 ## Layout
 
-- `crates/*`: Rust workspace (edition 2024, rust 1.90). `tsuburu` is the CLI entry, `tsuburu-server` the axum server and boot, `tsuburu-store` the redb stores; the rest are feature crates (search, dialogue, OCR, keywords, update, ...).
-- `web/`: Svelte 5 + Vite UI, embedded into the binary at compile time. Build it before any cargo build that should serve the real UI.
+- `crates/*`: Rust workspace (edition 2024, rust 1.90). `tsuburu` is the CLI entry, `tsuburu-server` the axum server and boot, `tsuburu-store` the redb library store, `tsuburu-hitomi` search, index and gallery fetch logic, `tsuburu-fetch` the HTTP fetcher. Feature crates: `-dialogue`, `-ocr`, `-avif`, `-downloads`, `-embed`, `-keywords`, `-korean`, `-meta`, `-text`, `-vocabulary`, `-update`, `-host`.
+- `web/`: Svelte 5 + Vite UI, embedded into the binary at compile time (debug builds too). Rebuild it before any cargo build that should serve the current UI.
 - `mobile/`: Tauri shell for Android and iOS that runs the same server in-process. See `mobile/README.md`.
 - `tools/`: release helpers (`build-apk.sh`, `publish-release.sh`) and dictionary build.
 - `docs/plans/`: handoff plans and reports. `docs/superpowers/`: older design specs, read-only reference.
 
+## Everything tracked is public
+
+The `Mirror` workflow publishes file contents, commit messages, plans and reports verbatim. Never write account names, emails, home paths, private URLs or tokens into them, and never commit screenshots of hitomi content.
+
 ## Data safety
 
-- Every command that may open a store (`cargo test`, `cargo run`, the app) runs with `TSUBURU_DATA_DIR` and `TSUBURU_CACHE_DIR` pointing inside the worktree's `.agent-data/`. Never let it fall back to the real per-user folder (`~/Library/Application Support/la.tsuburu.tsuburu`); that folder was once emptied during agent work and the cause is still unknown.
-- Never read, print, copy or move anything in `~/.tsuburu-signing` (signing keys and the mirror token). Only `tools/publish-release.sh` and `tools/build-apk.sh` use it, and only in a release the owner ordered.
+- `.cargo/config.toml` `[env]` and the SessionStart hook in `.claude/settings.json` point `TSUBURU_DATA_DIR` at `.agent-data/data`. Before running a built binary directly or any store-touching command outside cargo, check that `echo $TSUBURU_DATA_DIR` prints a path inside the worktree; if it is empty, stop and report.
+- Never let it resolve the real per-user folder (`~/Library/Application Support/la.tsuburu.tsuburu`), and never read, list or delete that folder. It was once emptied during agent work; the cause is unknown.
+- Never read, print, copy or move anything in `~/.tsuburu-signing` (Android keystore, its password, the release signing keys). Only `tools/publish-release.sh` reads it.
 
 ## Verification
 
-All background-safe; run one command per call.
+Background-safe and pre-approved for any plan in this repo, cold build included. Each line is its own Bash call from the worktree root:
 
 ```bash
-export TSUBURU_DATA_DIR="$PWD/.agent-data/data" TSUBURU_CACHE_DIR="$PWD/.agent-data/cache"
-(cd web && npm ci && npm run build && npm run check && npm test)
+(cd web && npm run build && npm run check && npm test)
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-- `#[ignore]` tests that need `TSUBURU_OCR_SAMPLE` or `TSUBURU_AVIF_SAMPLE` are not run unless a plan says so.
-- To see the UI, run the Paseo `serve` script (binds `$PASEO_PORT`, `--no-open`) and check it with headless Playwright. Never run `tsuburu` without `--no-open`.
-- Android and iOS builds are heavy and only run when a plan lists them.
+Worktree setup already ran `npm ci`; rerun it only if `web/package-lock.json` changed.
+
+- Tests: Rust unit tests in `#[cfg(test)]` beside the code. HTTP tests in `crates/tsuburu-server/tests/` build `AppState` over `tempfile::tempdir()`; never call `Store::open_default()` or `boot::assemble` from a test. Web tests are `web/src/**/*.test.ts` (vitest); new UI strings go into every file in `web/src/lib/locales/`. `#[ignore]` tests (OCR/AVIF samples, local tesseract, live hitomi requests in `crates/tsuburu-fetch/tests/live.rs`) run only when a plan lists them.
+- Done: the four commands pass, the report is written, and both are committed on the plan's branch.
+- UI check: `paseo script start serve` (rebuilds `web/`, binds `$PASEO_PORT`, `--no-open`). Read the real URL from the "tsuburu is running at" line (a busy port silently falls back to a random one), drive it with the headless `playwright` MCP if available (otherwise say so in the report), then `paseo script stop serve`. Do not click backup/export hand-over (opens Finder), model enable (multi-GB download) or update. Never run `tsuburu` without `--no-open`. Mobile builds only when a plan lists them.
 
 ## Repos and releases
 
-- `origin` (private, where work happens). `mirror` = `bitnaeforyou/tsuburu` (public; CI tests, releases and the ghcr image live there). The `Mirror` workflow copies `main` and `v*` tags across and rewrites authorship.
-- Push branches and tags to `origin` only; never push to `mirror` (it would publish unrewritten authorship).
-- A release is: bump `workspace.package.version`, tag `vX.Y.Z` on `origin`, wait for the mirror release build, build the APK with `tools/build-apk.sh bitnaeforyou/tsuburu`, then `tools/publish-release.sh vX.Y.Z bitnaeforyou/tsuburu`. Only on the owner's explicit order in the current session.
-- Nothing is deployed on the home server any more.
+- `origin` is the private work repo. The `Mirror` workflow copies `main` and `v*` tags to the public mirror (`workspace.package.repository` in `Cargo.toml`) and rewrites authorship only. Pushing `main` or a `v*` tag to `origin` publishes it; a `v*` tag also starts the public release build.
+- Never push to the `mirror` remote or its URL. Push only on the owner's order (global rules).
+- Release, only on the owner's explicit order: bump the version in every file `git show --stat 127c972` lists (`Cargo.toml`, `Cargo.lock`, `web/package.json`, `mobile/package.json`, `mobile/src-tauri/Cargo.toml`, `mobile/src-tauri/Cargo.lock`, `mobile/src-tauri/tauri.conf.json`, `mobile/src-tauri/gen/apple/project.yml`, `mobile/src-tauri/gen/apple/tsuburu-mobile_iOS/Info.plist`), commit `chore: X.Y.Z`, `git tag -a vX.Y.Z` (the message is the release notes), push `main` and the tag to `origin`, wait for the mirror's Release workflow, then from the repo root run `tools/build-apk.sh bitnaeforyou/tsuburu` and `tools/publish-release.sh vX.Y.Z bitnaeforyou/tsuburu`. Re-run `publish-release.sh` after any later push of the tag.
