@@ -1,6 +1,6 @@
 # Report: workflow-fixes
 
-- Status: done (one UI check could not run; see below)
+- Status: done, tasks 1–8 (one UI check could not run; see below)
 - Plan: docs/plans/workflow-fixes.md
 - Branch: agent/workflow-fixes
 
@@ -25,6 +25,11 @@
   - Verification now points at CLAUDE.md, Paseo `serve` + the headless `playwright` MCP, and `.agent-data/shots/`
   - removed the generic Playwright, xcodebuild and macOS lines.
 - `.dockerignore` gains `.agent-data/`. The `.gitignore` comment no longer mentions a cache.
+- Task 8 (conductor addendum) is done:
+  - New `docs/context/` with `overview.md` (what tsuburu is, version 0.6.16, how agent work is run), `decisions.md` (2026-12-03 entries, newest last) and `paseo.md` (workspaces, agents, labels, message route; this handoff's own temporary ids are left out).
+  - One new line in `CLAUDE.md` Layout points at it.
+  - Task 8 was added to the plan in its own commit.
+  - The review JSON inputs were never in `docs/plans/`; they stay untracked under `.agent-data/reviews/`.
 - The committed copy of the plan replaces the private strings it contained (the owner's account name, a home-folder prefix, the mail provider name in grep patterns) with placeholders, and notes that it did.
 
 ## Tests
@@ -40,6 +45,7 @@ Each command ran as its own Bash call from the worktree root. The session's shel
 | `python3 -m json.tool .claude/settings.json >/dev/null && python3 -m json.tool paseo.json >/dev/null` | pass |
 | `git grep -n -i -E '<owner account name>\|<macOS home prefix>\|<mail provider>'` | empty |
 | Task 4 grep with the email pattern added | only hits are the `x-access-token:$MIRROR_TOKEN@github.com/$MIRROR_REPO.git` URL templates in `.github/workflows/mirror.yml` (lines 126, 142): variables only, no private data; `.github/` is out of scope |
+| Private-string `git grep` (with email pattern) over `docs/context/` and `CLAUDE.md` after task 8 | empty; across the repo, the base grep is still empty |
 | `git check-ignore -v .agent-data/shots/x.png` | ignored by `.gitignore:19:/.agent-data` |
 
 ### Manual checks (task 7)
@@ -64,5 +70,5 @@ Each command ran as its own Bash call from the worktree root. The session's shel
 
 ## Open questions
 
-- `CLAUDE.md` is 44 lines; the old one was 39. The extra lines are the required public-tracking section and the release file list.
+- `CLAUDE.md` is 45 lines; the old one was 39. The extra lines are the required public-tracking section, the release file list and the `docs/context/` pointer.
 - A future `serve` or SessionStart run in a worktree created before this change keeps any old `.agent-data/cache` folder. It is harmless and git-ignored.
