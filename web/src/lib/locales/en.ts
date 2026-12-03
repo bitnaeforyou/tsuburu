@@ -216,7 +216,7 @@ export const en = {
   'downloads.found': '{n} found',
   'downloads.noMatch': 'No works match. Try another title, number or tag; a tag with - in front leaves those works out.',
   'downloads.filling': 'Reading the tags of earlier downloads…',
-  'downloads.untagged': 'Downloads without tag info yet: {n}. They are found by title or number only, and -tag does not leave them out.',
+  'downloads.untagged': 'No tag info for {n}: found by title or number only.',
   'downloads.byNumber': 'Download by number',
   'downloads.byNumberButton': 'Download',
   'downloads.queued': 'Downloading: {n}',

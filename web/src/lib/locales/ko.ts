@@ -214,7 +214,7 @@ export const ko: Messages = {
   'downloads.found': '{n}편 찾음',
   'downloads.noMatch': '맞는 작품이 없습니다. 다른 제목이나 번호, 태그로 찾아 보세요. 태그 앞에 -를 붙이면 그 태그가 있는 작품을 뺍니다.',
   'downloads.filling': '예전에 받은 작품의 태그를 읽는 중…',
-  'downloads.untagged': '아직 태그 정보가 없는 작품: {n}편. 이 작품들은 제목이나 번호로만 찾고, -태그로 빠지지 않습니다.',
+  'downloads.untagged': '태그 정보가 없는 {n}편: 제목이나 번호로만 찾습니다.',
   'downloads.byNumber': '번호로 받기',
   'downloads.byNumberButton': '받기',
   'downloads.queued': '받기 시작: {n}개',

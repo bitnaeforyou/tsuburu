@@ -214,7 +214,7 @@ export const ja: Messages = {
   'downloads.found': '{n}件見つかりました',
   'downloads.noMatch': '一致する作品がありません。別のタイトル・番号・タグで探してください。タグの前に - を付けると、そのタグの作品を除外します。',
   'downloads.filling': '以前ダウンロードした作品のタグを読み込み中…',
-  'downloads.untagged': 'タグ情報がまだない作品: {n}件。これらはタイトルか番号でのみ見つかり、-タグでは除外されません。',
+  'downloads.untagged': 'タグ情報のない{n}件: タイトルか番号でのみ見つかります。',
   'downloads.byNumber': '番号でダウンロード',
   'downloads.byNumberButton': 'ダウンロード',
   'downloads.queued': 'ダウンロード開始: {n}件',
