@@ -16,11 +16,11 @@ Part workspaces exist only after the owner approves a design that fixes the part
 |---|---|---|---|
 | Conductor | 6b23bac5-997e-4a5c-8ae9-b9246c24e6f8 | Opus 5.5 high | `project=tsuburu role=conductor` |
 | Owner liaison | fa93e4c0-86cf-4b26-99bb-1e5d5c9ef87b | Aside | `project=tsuburu role=owner-liaison` |
-| Part worker | `tsuburu-<part>` | Opus 5.5 medium, bypassPermissions | `project=tsuburu role=worker area=<part>` |
+| Part worker | `tsuburu-<part>` | Opus 5.5 medium | `project=tsuburu role=worker area=<part>` |
 | Handoff worker | per handoff | Opus 5.5 medium | `project=tsuburu role=worker flow=handoff handoff=<slug>` |
-| Reviewers | per handoff, short-lived | Opus 5.5 high + Fable 5.2 high | `role=reviewer flow=handoff handoff=<slug>` |
+| Reviewers | per handoff, short-lived | Opus 5.5 high + Fable 5.2 high | `project=tsuburu role=reviewer flow=handoff handoff=<slug>` |
 
-Reviewers are archived after their report.
+All agents run in bypassPermissions mode. Reviewers are archived after their report.
 
 ## Message route
 
