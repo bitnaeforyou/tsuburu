@@ -5,7 +5,7 @@ This file is published on the public mirror: no private URLs, account names, ema
 - Status: ready-for-implementation
 - Spec: <path under docs/ or "none">
 - Date: YYYY-MM-DD
-- Branch: agent/<slug>
+- Branch: agent/<slug> (handoff) or work/<part> (part worker)
 
 ## Goal
 One paragraph: what changes for the user and why.
