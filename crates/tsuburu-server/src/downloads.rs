@@ -96,17 +96,34 @@ impl Jobs {
     }
 
     /// Takes this launch's one tag fill-in, marking it running at once so
-    /// the answer that started it already says so.
-    fn claim_tag_fill(&self) -> bool {
+    /// the answer that started it already says so. It stops running when
+    /// what this returns is dropped.
+    fn claim_tag_fill(self: &Arc<Self>) -> Option<TagFillRunning> {
         if self.tag_fill_started.swap(true, Ordering::SeqCst) {
-            return false;
+            return None;
         }
         self.tag_fill_running.store(true, Ordering::SeqCst);
-        true
+        Some(TagFillRunning(Arc::clone(self)))
+    }
+
+    fn finish_tag_fill(&self) {
+        self.tag_fill_running.store(false, Ordering::SeqCst);
     }
 
     pub fn tag_fill_running(&self) -> bool {
         self.tag_fill_running.load(Ordering::SeqCst)
+    }
+}
+
+/// The tag fill-in, while it runs.
+///
+/// A guard rather than a call at the end, so a task that panics or is
+/// dropped unstarted cannot leave every later answer saying it is filling.
+struct TagFillRunning(Arc<Jobs>);
+
+impl Drop for TagFillRunning {
+    fn drop(&mut self) {
+        self.0.finish_tag_fill();
     }
 }
 
@@ -173,13 +190,7 @@ async fn begin(
         kind: gallery.kind.clone(),
         pages: all.clone(),
         added_at: downloads.get(id)?.map(|d| d.added_at).unwrap_or_else(now_millis),
-        tagged: Tagged::Known(Tags {
-            tags: gallery.tags.clone(),
-            artists: gallery.artists.clone(),
-            groups: gallery.groups.clone(),
-            series: gallery.series.clone(),
-            characters: gallery.characters.clone(),
-        }),
+        tagged: Tagged::Known(tags_of(&gallery)),
     };
     downloads.put(&record)?;
 
@@ -347,7 +358,7 @@ pub struct FindResponse {
 ///
 /// Answers from what is stored and never waits on the network: the reader
 /// is typing, and a download is exactly what is meant to work offline.
-pub async fn search(
+pub async fn find(
     State(state): State<Arc<AppState>>,
     Query(params): Query<FindParams>,
 ) -> Result<Json<FindResponse>, ApiError> {
@@ -355,21 +366,48 @@ pub async fn search(
         return Err(ApiError::bad_request("say what to look for"));
     }
     let downloads = Arc::clone(store(&state)?);
-    let mut listed = downloads.list_tagged()?;
-    fill_from_snapshot(&state, &downloads, &mut listed);
+    // Read before the records: a fill-in that had finished by now wrote
+    // everything first, so `false` promises the answer below is complete.
+    let was_filling = state.download_jobs.tag_fill_running();
+    // Reading every record and matching it is disk and CPU work; keep it
+    // off the runtime, as the dialogue search does.
+    let reading = Arc::clone(&state);
+    let stored = Arc::clone(&downloads);
+    let (ids, untagged, unread) = tokio::task::spawn_blocking(move || {
+        let mut listed = stored.list_tagged()?;
+        fill_from_snapshot(&reading, &stored, &mut listed);
+        let (terms, _) = crate::api::asked_for(&params.q);
+        let ids: Vec<i32> = listed.iter().filter(|w| finds(&terms, w)).map(|w| w.id).collect();
+        let untagged = listed.iter().filter(|w| !w.tagged.is_known()).count();
+        let unread: Vec<i32> =
+            listed.iter().filter(|w| w.tagged == Tagged::Unread).map(|w| w.id).collect();
+        Ok::<_, ApiError>((ids, untagged, unread))
+    })
+    .await
+    .map_err(|e| ApiError {
+        error: ErrorKind::Storage,
+        message: e.to_string(),
+        code: None,
+    })??;
 
-    let unread: Vec<i32> =
-        listed.iter().filter(|w| w.tagged == Tagged::Unread).map(|w| w.id).collect();
-    if !unread.is_empty() && state.download_jobs.claim_tag_fill() {
-        spawn_tag_fill(&state, downloads, unread);
+    let mut filling = was_filling;
+    if !unread.is_empty()
+        && let Some(running) = state.download_jobs.claim_tag_fill()
+    {
+        spawn_tag_fill(&state, downloads, unread, running);
+        filling = true;
     }
+    Ok(Json(FindResponse { ids, untagged, filling }))
+}
 
-    let (terms, _) = crate::api::asked_for(&params.q);
-    Ok(Json(FindResponse {
-        ids: listed.iter().filter(|w| finds(&terms, w)).map(|w| w.id).collect(),
-        untagged: listed.iter().filter(|w| !w.tagged.is_known()).count(),
-        filling: state.download_jobs.tag_fill_running(),
-    }))
+fn tags_of(gallery: &tsuburu_hitomi::Gallery) -> Tags {
+    Tags {
+        tags: gallery.tags.clone(),
+        artists: gallery.artists.clone(),
+        groups: gallery.groups.clone(),
+        series: gallery.series.clone(),
+        characters: gallery.characters.clone(),
+    }
 }
 
 /// Takes the tags of works not read yet from the metadata snapshot, which
@@ -388,7 +426,7 @@ fn fill_from_snapshot(state: &AppState, downloads: &DownloadStore, listed: &mut 
             return;
         }
     };
-    let known: HashMap<i32, Tagged> = works
+    let known: Vec<(i32, Tagged)> = works
         .into_iter()
         .map(|w| {
             let tags = Tags {
@@ -401,11 +439,14 @@ fn fill_from_snapshot(state: &AppState, downloads: &DownloadStore, listed: &mut 
             (w.id, Tagged::Known(tags))
         })
         .collect();
+    if let Err(err) = downloads.set_tagged_many(&known) {
+        tracing::warn!(%err, "could not store tags from the metadata snapshot");
+        return;
+    }
+    let known: HashMap<i32, Tagged> = known.into_iter().collect();
     for work in listed.iter_mut() {
-        let Some(tagged) = known.get(&work.id) else { continue };
-        match downloads.set_tagged(work.id, tagged.clone()) {
-            Ok(_) => work.tagged = tagged.clone(),
-            Err(err) => tracing::warn!(id = work.id, %err, "could not store a work's tags"),
+        if let Some(tagged) = known.get(&work.id) {
+            work.tagged = tagged.clone();
         }
     }
 }
@@ -414,11 +455,17 @@ fn fill_from_snapshot(state: &AppState, downloads: &DownloadStore, listed: &mut 
 ///
 /// Detached so a reader who stops typing does not cancel it halfway, and
 /// saved one work at a time so what has arrived is found at once.
-fn spawn_tag_fill(state: &AppState, downloads: Arc<DownloadStore>, ids: Vec<i32>) {
+fn spawn_tag_fill(
+    state: &AppState,
+    downloads: Arc<DownloadStore>,
+    ids: Vec<i32>,
+    running: TagFillRunning,
+) {
     let fetcher = Arc::clone(&state.fetcher);
     let cfg = state.cfg.clone();
-    let jobs = Arc::clone(&state.download_jobs);
     tokio::spawn(async move {
+        // Dropped when this ends, however it ends.
+        let _running = running;
         let limiter = Arc::new(tokio::sync::Semaphore::new(TAG_WORKERS));
         let stopped = Arc::new(AtomicBool::new(false));
         let mut tasks = tokio::task::JoinSet::new();
@@ -434,13 +481,7 @@ fn spawn_tag_fill(state: &AppState, downloads: Arc<DownloadStore>, ids: Vec<i32>
             tasks.spawn(async move {
                 let _permit = permit;
                 let tagged = match tsuburu_hitomi::fetch_gallery(fetcher.as_ref(), &cfg, id).await {
-                    Ok(gallery) => Tagged::Known(Tags {
-                        tags: gallery.tags,
-                        artists: gallery.artists,
-                        groups: gallery.groups,
-                        series: gallery.series,
-                        characters: gallery.characters,
-                    }),
+                    Ok(gallery) => Tagged::Known(tags_of(&gallery)),
                     Err(err) if is_gone(&err) => Tagged::Unavailable,
                     Err(err) => {
                         // Every other gallery would fail the same way.
@@ -455,13 +496,16 @@ fn spawn_tag_fill(state: &AppState, downloads: Arc<DownloadStore>, ids: Vec<i32>
             });
         }
         while tasks.join_next().await.is_some() {}
-        jobs.tag_fill_running.store(false, Ordering::SeqCst);
     });
 }
 
-/// hitomi's answer about this gallery will not change by asking again.
+/// hitomi no longer has this gallery, and asking again will not change that.
+///
+/// Only a 404. A body that cannot be read may be hitomi changing its format
+/// or a captive portal answering for it, and marking every old download as
+/// gone on that would be permanent; it stops the run instead.
 fn is_gone(err: &GalleryFetchError) -> bool {
-    matches!(err, GalleryFetchError::Fetch(FetchError::Status(404))) || err.is_format_error()
+    matches!(err, GalleryFetchError::Fetch(FetchError::Status(404)))
 }
 
 /// The namespaces a term can name, as the main search reads them.
@@ -476,6 +520,8 @@ enum Named<'a> {
     Character,
 }
 
+/// Mirrors the namespace rules of `Config::term_list_url` in
+/// tsuburu-hitomi's `nozomi.rs`, and must change with them.
 fn named(term: &str) -> Option<(Named<'_>, String)> {
     let (namespace, name) = term.split_once(':')?;
     // Underscores stand for spaces, as in the main search box.
