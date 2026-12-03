@@ -2,10 +2,12 @@
 
 # tsuburu
 
-**A lightweight desktop client for searching and reading hitomi.la.**
+**Find a hitomi.la work by a line you remember.**
 
-One 3.9 MB file. No runtime to install, no index to download. There is a
-container image too, for anyone who would rather have one.
+A hitomi viewer and downloader: search, read and keep works offline. On a
+computer it is one 3.9 MB file, and there are Android and iPhone builds too. No
+runtime to install, no index to download. There is a container image too, for anyone who would rather
+have one.
 
 [한국어](README.ko.md) · [Releases](../../releases/latest) · MIT
 
@@ -17,9 +19,9 @@ tsuburu is running at http://127.0.0.1:8420/
 press ctrl+c to stop
 ```
 
+- **Find a work by a line you remember** — pages you open are recognised as they arrive
 - **Search** hitomi's own index, in Korean or English — nothing is built or synced
 - **Read** at full resolution, and **keep** works or single pages for offline
-- **Find a work by a line you remember** — pages you open are recognised as they arrive
 - **Follow artists**, keep favorites, resume where you stopped
 - With a published corpus: **1.46M titles offline**, **what a work is about**, and **saying a line in your own words**
 - Interface in **한국어 / English / 日本語**
@@ -39,6 +41,8 @@ and a `START-HERE.txt` that says the same thing in two languages.
 | Mac, M1 and later | `…aarch64-apple-darwin.zip` | double-click **Start tsuburu.command** |
 | Mac, Intel | `…x86_64-apple-darwin.zip` | double-click **Start tsuburu.command** |
 | Linux | `…linux-gnu.tar.gz` | run **start.sh** |
+| Android | `tsuburu-<version>.apk` | open it on the phone and allow the install |
+| iPhone | `tsuburu-<version>-unsigned.ipa` | install it with a sideloading tool (below) |
 | Docker | `compose.yaml` | `docker compose pull && docker compose up -d` |
 
 Every release carries `SHA256SUMS`, saying what each of its files should come
@@ -52,11 +56,30 @@ warns once, the first time only:
 
 - **Windows** — a blue *Windows protected your PC* box. Click *More info*,
   then *Run anyway*.
-- **macOS** — *cannot be opened because the developer cannot be verified*.
-  Right-click **Start tsuburu.command** and choose *Open*. That launcher also
-  clears the quarantine flag the browser adds, so it is the only step.
+
+  <img src="docs/images/install-windows-en.gif" width="480" alt="Windows: More info, then Run anyway">
+- **macOS 15 and later** — *“Start tsuburu.command” Not Opened*. Click *Done*,
+  open *System Settings › Privacy & Security*, scroll to *Security* and click
+  *Open Anyway* beside the message about tsuburu, then confirm with your
+  password. The button is only there for about an hour after the blocked try;
+  if it is gone, double-click the file again first. On macOS 14 and earlier,
+  right-click **Start tsuburu.command** and choose *Open* instead. The launcher
+  clears the quarantine flag the browser adds, so this happens once.
+
+  <img src="docs/images/install-macos-en.gif" width="480" alt="macOS: Done, then System Settings, Privacy and Security, Open Anyway">
 - **Linux** — nothing warns. If your file manager will not run `start.sh`,
   open a terminal in the folder and type `./start.sh`.
+- **Android** — the browser may say the file might be harmful; download it
+  anyway and open it. Android then asks to allow installs from that browser:
+  turn on *Allow from this source*, go back and tap *Install*. Later versions
+  are offered in the Settings tab, like everywhere else. Dialogue recognition
+  does not run on Android; an imported corpus still searches.
+
+  <img src="docs/images/install-android-en.gif" width="480" alt="Android: download anyway, allow from this source, install">
+- **iPhone** — the `.ipa` is not signed, because that needs a paid Apple
+  developer account. Install it with a sideloading tool such as AltStore,
+  SideStore or Sideloadly and your own Apple ID; with a free Apple ID the app
+  has to be signed again every seven days.
 
 A browser opens at `http://127.0.0.1:8420/`. Confirm you are an adult once and
 the search screen appears.

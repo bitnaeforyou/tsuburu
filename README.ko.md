@@ -2,10 +2,12 @@
 
 # tsuburu
 
-**hitomi.la를 검색하고 읽는 가벼운 데스크톱 클라이언트.**
+**기억나는 대사 한 줄로 히토미(hitomi.la) 작품을 찾습니다.**
 
-3.9 MB 파일 하나. 따로 깔 런타임도, 처음에 받을 색인도 없습니다. 컨테이너로
-쓰고 싶은 분을 위한 이미지도 있습니다.
+히토미 뷰어·다운로더입니다. 검색하고, 읽고, 받아두고 오프라인으로 봅니다.
+컴퓨터에서는 3.9 MB 파일 하나이고, Android와 iPhone용도 있습니다. 따로 깔
+런타임도, 처음에 받을 색인도 없습니다. 컨테이너로 쓰고 싶은 분을
+위한 이미지도 있습니다.
 
 [English](README.md) · [릴리스](../../releases/latest) · MIT
 
@@ -17,9 +19,9 @@ tsuburu is running at http://127.0.0.1:8420/
 press ctrl+c to stop
 ```
 
+- **기억나는 대사 한 줄로 작품 찾기** — 열어본 페이지가 내려오는 김에 인식됩니다
 - hitomi가 **이미 서빙 중인 색인을 검색** — 만들 것도 맞출 것도 없습니다
 - 원본 해상도로 **읽고**, 작품이나 한 쪽만 **받아두고** 오프라인으로
-- **기억나는 대사 한 줄로 작품 찾기** — 열어본 페이지가 내려오는 김에 인식됩니다
 - **작가 팔로우**, 즐겨찾기, 멈춘 자리에서 이어 읽기
 - 코퍼스를 넣으면 **146만 편 오프라인 검색**, **무엇에 관한 작품인가**,
   **비슷한 말로 찾기**까지
@@ -40,6 +42,8 @@ press ctrl+c to stop
 | Mac, M1 이상 | `…aarch64-apple-darwin.zip` | **Start tsuburu.command** 더블클릭 |
 | Mac, 인텔 | `…x86_64-apple-darwin.zip` | **Start tsuburu.command** 더블클릭 |
 | Linux | `…linux-gnu.tar.gz` | **start.sh** 실행 |
+| Android | `tsuburu-<버전>.apk` | 폰에서 열고 설치 허용 |
+| iPhone | `tsuburu-<버전>-unsigned.ipa` | 사이드로딩 도구로 설치 (아래) |
 | Docker | `compose.yaml` | `docker compose pull && docker compose up -d` |
 
 릴리스마다 `SHA256SUMS`가 각 파일이 어떤 값이어야 하는지 말하고,
@@ -51,11 +55,29 @@ press ctrl+c to stop
 **처음 한 번만** 경고합니다.
 
 - **Windows** — 파란 *Windows의 PC 보호* 창이 뜹니다. *추가 정보* → *실행*.
-- **macOS** — *개발자를 확인할 수 없어 열 수 없습니다*. **Start
-  tsuburu.command**를 마우스 오른쪽 버튼으로 클릭하고 *열기*를 고르세요. 이
-  실행기가 브라우저가 붙인 격리 표시까지 지우므로, 해야 할 일은 이것뿐입니다.
+
+  <img src="docs/images/install-windows-ko.gif" width="480" alt="Windows: 추가 정보, 실행">
+- **macOS 15 이상** — *“Start tsuburu.command”이(가) 열리지 않음*이 뜹니다.
+  *완료*를 누르고 *시스템 설정 › 개인정보 보호 및 보안*을 연 뒤, 아래 *보안*
+  항목에서 tsuburu 옆의 *그래도 열기*를 누르고 암호를 입력하세요. 이 버튼은
+  막힌 뒤 1시간쯤만 보이니, 없으면 파일을 한 번 더 더블클릭한 다음 가세요.
+  macOS 14 이하라면 **Start tsuburu.command**를 마우스 오른쪽 버튼으로 클릭하고
+  *열기*를 고르면 됩니다. 실행기가 브라우저가 붙인 격리 표시까지 지우므로 이
+  과정은 한 번뿐입니다.
+
+  <img src="docs/images/install-macos-ko.gif" width="480" alt="macOS: 완료, 시스템 설정, 개인정보 보호 및 보안, 그래도 열기">
 - **Linux** — 경고가 없습니다. 파일 관리자가 `start.sh`를 실행하지 못하면
   그 폴더에서 터미널을 열고 `./start.sh`를 입력하세요.
+- **Android** — 브라우저가 유해한 파일일 수 있다고 하면 그래도 받고 여세요.
+  그 브라우저에서 앱을 설치해도 되는지 물으면 *이 출처 허용*을 켜고 돌아와
+  *설치*를 누르면 됩니다. 다음 버전은 다른 플랫폼처럼 설정 탭에서 받습니다.
+  Android에서는 대사 인식이 돌지 않지만, 가져온 코퍼스로 검색하는 것은 됩니다.
+
+  <img src="docs/images/install-android-ko.gif" width="480" alt="Android: 무시하고 다운로드, 이 출처 허용, 설치">
+- **iPhone** — `.ipa`는 서명되어 있지 않습니다. 서명에는 유료 Apple 개발자
+  계정이 필요하기 때문입니다. AltStore, SideStore, Sideloadly 같은 사이드로딩
+  도구와 본인 Apple ID로 설치하세요. 무료 Apple ID라면 7일마다 다시 서명해야
+  합니다.
 
 브라우저가 `http://127.0.0.1:8420/`로 열립니다. 성인임을 한 번 확인하면 검색
 화면이 나옵니다.
