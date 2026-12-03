@@ -10,12 +10,16 @@
       "Bash(npm ci*)",
       "Bash(npm run build*)",
       "Bash(npm run check*)",
-      "Bash(npm test*)",
-      "Bash(npx playwright test*)"
+      "Bash(npm test*)"
     ],
     "deny": [
       "Read(~/.tsuburu-signing/**)",
-      "Bash(git push mirror*)"
+      "Edit(~/.tsuburu-signing/**)",
+      "Bash(*.tsuburu-signing*)",
+      "Edit(~/Library/Application Support/la.tsuburu.tsuburu/**)",
+      "Bash(*Application Support/la.tsuburu*)",
+      "Bash(git push*mirror*)",
+      "Bash(git*push*bitnaeforyou*)"
     ]
   },
   "hooks": {
