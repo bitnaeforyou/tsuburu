@@ -9,7 +9,9 @@ use axum::extract::{Path, State};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tsuburu_downloads::{Download, DownloadStore, DownloadedPage, Progress, now_millis};
+use tsuburu_downloads::{
+    Download, DownloadStore, DownloadedPage, Progress, Tagged, Tags, now_millis,
+};
 use tsuburu_hitomi::Fetcher;
 
 use crate::error::{ApiError, ErrorKind};
@@ -146,6 +148,13 @@ async fn begin(
         kind: gallery.kind.clone(),
         pages: all.clone(),
         added_at: downloads.get(id)?.map(|d| d.added_at).unwrap_or_else(now_millis),
+        tagged: Tagged::Known(Tags {
+            tags: gallery.tags.clone(),
+            artists: gallery.artists.clone(),
+            groups: gallery.groups.clone(),
+            series: gallery.series.clone(),
+            characters: gallery.characters.clone(),
+        }),
     };
     downloads.put(&record)?;
 
