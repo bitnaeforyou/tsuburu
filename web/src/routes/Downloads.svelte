@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import * as api from '../lib/api'
   import { downloaded } from '../lib/library.svelte'
   import { t, type Key } from '../lib/i18n.svelte'
@@ -14,7 +15,7 @@
   import Shelves from '../lib/Shelves.svelte'
   import ShelfPicker from '../lib/ShelfPicker.svelte'
   import { onShelf, type Picked, moveTo } from '../lib/folders'
-  import { matchesAsked, numberList } from '../lib/downloads'
+  import { numberList } from '../lib/downloads'
 
   let items = $state<api.DownloadItem[]>([])
   let bytes = $state(0)
@@ -59,8 +60,75 @@
     else copied = t('copy.allDone', { n: ids.length })
   }
 
+  /// Wait after a keystroke before asking, so typing a word asks once.
+  const TYPING_PAUSE = 250
+  /// How often to ask again while the server is still reading tags.
+  const FILLING_POLL = 2000
+
+  /// The server's answer to what the box said when it was asked.
+  let answer = $state<{ asked: string; ids: Set<number>; untagged: number; filling: boolean } | null>(
+    null,
+  )
+  let findError = $state<unknown>(null)
+  /// Bumped to ask the same thing again.
+  let askAgain = $state(0)
+
+  const lookingFor = $derived(sought.trim())
+  /// The box says something the server has not answered yet.
+  const awaiting = $derived(lookingFor !== '' && answer?.asked !== lookingFor)
+  /// Which works are downloaded, as one value: a new or deleted one changes
+  /// what a search can find, a page arriving does not.
+  const held = $derived(
+    items
+      .map((item) => item.id)
+      .sort((a, b) => a - b)
+      .join(','),
+  )
+
+  // Tags, and the dictionary that turns a Korean word into one, are on the
+  // server, so the matching is too.
+  $effect(() => {
+    void held
+    void askAgain
+    const question = lookingFor
+    if (!question) {
+      answer = null
+      findError = null
+      return
+    }
+    const controller = new AbortController()
+    const answering = untrack(() => answer?.asked === question)
+    // A failure belongs to the question it answered, not to the next one.
+    if (!answering) findError = null
+    const timer = setTimeout(() => void find(question, controller.signal), answering ? 0 : TYPING_PAUSE)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  })
+
+  $effect(() => {
+    if (!answer?.filling) return
+    const timer = setTimeout(() => (askAgain += 1), FILLING_POLL)
+    return () => clearTimeout(timer)
+  })
+
+  async function find(question: string, signal: AbortSignal) {
+    try {
+      const found = await api.findDownloads(question, signal)
+      // The box changed or emptied while this was on its way.
+      if (signal.aborted) return
+      answer = { asked: question, ids: new Set(found.ids), untagged: found.untagged, filling: found.filling }
+      findError = null
+    } catch (cause) {
+      if (signal.aborted || (cause as Error).name === 'AbortError') return
+      findError = cause
+    }
+  }
+
   const ordered = $derived.by(() => {
-    const sorted = onShelf(items, shelf).filter((item) => matchesAsked(item, sought))
+    if (lookingFor && (awaiting || !answer)) return []
+    const sorted = onShelf(items, shelf).filter((item) => !lookingFor || answer?.ids.has(item.id))
     if (order === 'title') sorted.sort((a, b) => (a.title ?? '').localeCompare(b.title ?? ''))
     else if (order === 'pages') sorted.sort((a, b) => b.pages - a.pages)
     else if (order === 'bytes') sorted.sort((a, b) => b.bytes - a.bytes)
@@ -252,7 +320,7 @@
       <p class="muted">
         {items.length === 1 ? t('downloads.work') : t('downloads.works', { n: items.length })}
         &middot; {t('downloads.onDisk', { size: size(bytes) })}
-        {#if sought.trim()}&middot; {t('downloads.found', { n: ordered.length })}{/if}
+        {#if lookingFor && !awaiting}&middot; {t('downloads.found', { n: ordered.length })}{/if}
       </p>
       <!-- What to do with the list, and how to look at it, on lines of their
            own: four controls and a dropdown on one line left a phone
@@ -299,7 +367,20 @@
     </div>
     {/if}
 
-    {#if sought.trim() && ordered.length === 0}
+    {#if lookingFor && answer && !awaiting}
+      {#if answer.filling}
+        <p class="muted">{t('downloads.filling')}</p>
+      {/if}
+      {#if answer.untagged > 0}
+        <p class="muted">{t('downloads.untagged', { n: answer.untagged })}</p>
+      {/if}
+    {/if}
+
+    {#if lookingFor && findError}
+      <ErrorNote error={findError} onretry={() => (askAgain += 1)} />
+    {:else if awaiting}
+      <p class="muted">{t('common.loading')}</p>
+    {:else if lookingFor && ordered.length === 0}
       <p class="muted" role="status">{t('downloads.noMatch')}</p>
     {/if}
 
