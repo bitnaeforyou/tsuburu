@@ -1,7 +1,17 @@
 /// A number is an address, not a search term. These say which is which.
 
-import { describe, expect, test } from 'vitest'
-import { galleriesNamed, galleryNamed } from './router'
+import { beforeEach, describe, expect, test } from 'vitest'
+import { remember } from './preferences'
+import {
+  canPickOrder,
+  defaultSearch,
+  effectiveOrder,
+  galleriesNamed,
+  galleryNamed,
+  parse,
+  toSearch,
+  type SearchState,
+} from './router'
 
 describe('a query that names a gallery', () => {
   test('is a bare number long enough to be one', () => {
@@ -52,5 +62,81 @@ describe('a pasted list of works', () => {
   test('says what it could not read', () => {
     expect(galleriesNamed('4183648, banana').unknown).toEqual(['banana'])
     expect(galleriesNamed('  ').ids).toEqual([])
+  })
+})
+
+describe('the order in the address', () => {
+  beforeEach(() => remember({ language: 'all', kind: 'all', order: 'default' }))
+
+  const searched = (hash: string) => {
+    const route = parse(hash)
+    if (route.name !== 'search') throw new Error(`not a search: ${hash}`)
+    return route
+  }
+
+  test('is left out while it is the usual one', () => {
+    expect(toSearch({ query: 'glasses', order: 'default' })).toBe('#/?q=glasses')
+    expect(searched('#/?q=glasses').order).toBe('default')
+  })
+
+  test('says lowest number first when that is not the usual one', () => {
+    const to = toSearch({ query: 'glasses', order: 'asc' })
+    expect(to).toBe('#/?q=glasses&order=asc')
+    expect(searched(to).order).toBe('asc')
+  })
+
+  test('takes the preference when the address says nothing', () => {
+    remember({ order: 'asc' })
+    expect(searched('#/?q=glasses').order).toBe('asc')
+    expect(toSearch({ query: 'glasses', order: 'asc' })).toBe('#/?q=glasses')
+  })
+
+  test('says the default outright when the preference is lowest number first', () => {
+    remember({ order: 'asc' })
+    const shown = searched('#/?q=glasses')
+    const to = toSearch({ ...shown, order: 'default' })
+    expect(to).toBe('#/?q=glasses&order=default')
+    expect(to).not.toBe(toSearch(shown))
+    expect(searched(to).order).toBe('default')
+  })
+
+  test('ignores a value it does not know', () => {
+    remember({ order: 'asc' })
+    expect(searched('#/?q=glasses&order=sideways').order).toBe('asc')
+  })
+})
+
+describe('the order a search is asked in', () => {
+  const asked = (changes: Partial<SearchState>): SearchState => ({
+    ...defaultSearch,
+    query: 'glasses',
+    order: 'asc',
+    ...changes,
+  })
+
+  test.each<[string, Partial<SearchState>, 'default' | 'asc']>([
+    ['tag search by date', { scope: 'hitomi' }, 'asc'],
+    ['every source by date', { scope: 'all' }, 'asc'],
+    ['an included word beside an exclusion', { query: '-yaoi glasses' }, 'asc'],
+    ['a lone dash, which leaves nothing out', { query: '-' }, 'asc'],
+    ['dialogue word for word', { scope: 'dialogue', mode: 'words' }, 'asc'],
+    ['the reader kept the default', { order: 'default' }, 'default'],
+    ['an empty box, browsing', { query: '' }, 'default'],
+    ['a box of spaces', { query: '   ' }, 'default'],
+    ['exclusions only', { query: '-yaoi -futanari' }, 'default'],
+    ['a popularity sort', { sort: 'week' }, 'default'],
+    ['a popularity sort over every source', { scope: 'all', sort: 'today' }, 'default'],
+    ['the local snapshot', { scope: 'local' }, 'default'],
+    ['dialogue by meaning', { scope: 'dialogue', mode: 'meaning' }, 'default'],
+  ])('%s', (_name, changes, expected) => {
+    expect(effectiveOrder(asked(changes))).toBe(expected)
+  })
+
+  test('the choice is offered exactly where it could apply', () => {
+    expect(canPickOrder(asked({ order: 'default' }))).toBe(true)
+    expect(canPickOrder(asked({ order: 'default', sort: 'month' }))).toBe(false)
+    expect(canPickOrder(asked({ order: 'default', scope: 'local' }))).toBe(false)
+    expect(canPickOrder(asked({ order: 'default', query: '-yaoi' }))).toBe(false)
+    expect(canPickOrder(asked({ order: 'default', scope: 'dialogue', mode: 'meaning' }))).toBe(false)
   })
 })

@@ -3,7 +3,7 @@
 // 정렬과 필터도 해시에 담는다. 그래야 뒤로가기와 새로고침, 링크 공유가
 // 사용자가 기대하는 대로 동작한다.
 
-import { preferred } from './preferences'
+import { isOrder, preferred, type Order } from './preferences'
 
 export type Sort = 'date' | 'today' | 'week' | 'month' | 'year'
 
@@ -25,6 +25,8 @@ export type SearchState = {
   scope: Scope
   /** Only the dialogue can be asked either way; elsewhere this is ignored. */
   mode: Mode
+  /** What the reader asked for; `effectiveOrder` says whether it applies. */
+  order: Order
 }
 
 export type Route =
@@ -53,6 +55,7 @@ export const defaultSearch: SearchState = {
   kind: 'all',
   scope: 'all',
   mode: 'words',
+  order: 'default',
 }
 
 export function parse(hash: string): Route {
@@ -85,6 +88,7 @@ export function parse(hash: string): Route {
 
   const sort = params.get('sort') as Sort | null
   const mode = params.get('mode') as Mode | null
+  const order = params.get('order')
   return {
     name: 'search',
     query: params.get('q') ?? '',
@@ -93,6 +97,7 @@ export function parse(hash: string): Route {
     kind: params.get('kind') || preferred.kind,
     scope: asScope(params.get('scope')),
     mode: mode && MODES.includes(mode) ? mode : 'words',
+    order: isOrder(order) ? order : preferred.order,
   }
 }
 
@@ -109,8 +114,33 @@ export function toSearch(state: Partial<SearchState> = {}): string {
   if (merged.kind !== preferred.kind) params.set('kind', merged.kind)
   if (merged.scope !== defaultSearch.scope) params.set('scope', merged.scope)
   if (merged.mode !== defaultSearch.mode) params.set('mode', merged.mode)
+  if (merged.order !== preferred.order) params.set('order', merged.order)
   const query = params.toString()
   return query ? `#/?${query}` : '#/'
+}
+
+/// The order a search is actually asked in.
+///
+/// Lowest number first is only offered where the server can give it over the
+/// whole answer: a tag search by date that names at least one thing to look
+/// for, or the dialogue asked word for word. Popularity is a ranking, a
+/// browse or a query of exclusions alone has no list to sort, and the local
+/// snapshot and meaning mode keep their own order.
+export function effectiveOrder(state: SearchState): Order {
+  if (state.order === 'default') return 'default'
+  if (state.scope === 'dialogue') return state.mode === 'words' ? state.order : 'default'
+  if (state.scope === 'local' || state.sort !== 'date') return 'default'
+  return includesWord(state.query) ? state.order : 'default'
+}
+
+/// Whether lowest number first can apply here, so the choice is worth showing.
+export function canPickOrder(state: SearchState): boolean {
+  return effectiveOrder({ ...state, order: 'asc' }) === 'asc'
+}
+
+/// Whether a query names something to include, not only things to leave out.
+function includesWord(query: string): boolean {
+  return query.split(/\s+/).some((word) => word !== '' && !/^-./.test(word))
 }
 
 export function toGallery(id: number, page?: number): string {

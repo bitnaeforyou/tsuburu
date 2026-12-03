@@ -9,9 +9,21 @@ import { keep, kept } from './kept'
 
 const STORED = 'tsuburu.search'
 
-type Stored = { language: string; kind: string }
+/**
+ * How tag and dialogue results are listed: the source's own order (newest
+ * added, or best match), or by gallery number from the smallest up.
+ */
+export type Order = 'default' | 'asc'
 
-const EVERYTHING: Stored = { language: 'all', kind: 'all' }
+const ORDERS: Order[] = ['default', 'asc']
+
+export function isOrder(value: unknown): value is Order {
+  return (ORDERS as unknown[]).includes(value)
+}
+
+type Stored = { language: string; kind: string; order: Order }
+
+const EVERYTHING: Stored = { language: 'all', kind: 'all', order: 'default' }
 
 function read(): Stored {
   const raw = kept(STORED)
@@ -21,6 +33,7 @@ function read(): Stored {
     return {
       language: typeof parsed.language === 'string' ? parsed.language : EVERYTHING.language,
       kind: typeof parsed.kind === 'string' ? parsed.kind : EVERYTHING.kind,
+      order: isOrder(parsed.order) ? parsed.order : EVERYTHING.order,
     }
   } catch {
     return { ...EVERYTHING }
@@ -32,5 +45,6 @@ export const preferred: Stored = read()
 export function remember(next: Partial<Stored>) {
   if (next.language !== undefined) preferred.language = next.language
   if (next.kind !== undefined) preferred.kind = next.kind
+  if (next.order !== undefined) preferred.order = next.order
   keep(STORED, JSON.stringify(preferred))
 }

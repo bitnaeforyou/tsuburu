@@ -1,4 +1,5 @@
 import { i18n } from './i18n.svelte'
+import type { Order } from './preferences'
 
 export type ApiErrorKind = 'format_changed' | 'network' | 'bad_request' | 'storage' | 'unsupported'
 
@@ -127,7 +128,13 @@ export async function refresh(): Promise<void> {
   await fetch('/api/refresh', { method: 'POST' })
 }
 
-export function search(params: SearchParams, signal?: AbortSignal): Promise<SearchResponse> {
+/// Asks hitomi's index. `order` is the one `effectiveOrder` settled on: the
+/// server refuses lowest-number-first where it cannot give it.
+export function search(
+  params: SearchParams,
+  order: Order,
+  signal?: AbortSignal,
+): Promise<SearchResponse> {
   const search = new URLSearchParams({
     q: params.q,
     offset: String(params.offset),
@@ -136,6 +143,7 @@ export function search(params: SearchParams, signal?: AbortSignal): Promise<Sear
   if (params.sort && params.sort !== 'date') search.set('sort', params.sort)
   if (params.language && params.language !== 'all') search.set('language', params.language)
   if (params.kind && params.kind !== 'all') search.set('kind', params.kind)
+  if (order !== 'default') search.set('order', order)
   return request(`/api/search?${search}`, { signal })
 }
 
@@ -368,9 +376,11 @@ export function dialogueSearch(
   q: string,
   offset = 0,
   limit = 25,
+  order: Order,
   signal?: AbortSignal,
 ): Promise<DialoguePage> {
   const params = new URLSearchParams({ q, offset: String(offset), limit: String(limit) })
+  if (order !== 'default') params.set('order', order)
   return request(`/api/dialogue/search?${params}`, { signal })
 }
 
@@ -508,6 +518,22 @@ export type DownloadItem = {
 
 export function downloads(): Promise<{ items: DownloadItem[]; bytes: number }> {
   return request('/api/downloads')
+}
+
+export type DownloadsFound = {
+  /** The downloaded works that answer, in no particular order. */
+  ids: number[]
+  /** Downloads, store-wide, whose tags are not known: found by title and number only. */
+  untagged: number
+  /** Tags are being read in the background; asking again later answers more fully. */
+  filling: boolean
+}
+
+/// Searches what is downloaded by title, number and tags, with the main
+/// search's syntax. Answered from what the server has stored, never waiting
+/// on hitomi.
+export function findDownloads(q: string, signal?: AbortSignal): Promise<DownloadsFound> {
+  return request(`/api/downloads/search?${new URLSearchParams({ q })}`, { signal })
 }
 
 export function downloadStatus(id: number): Promise<DownloadItem> {

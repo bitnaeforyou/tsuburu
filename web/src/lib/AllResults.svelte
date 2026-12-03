@@ -2,6 +2,7 @@
   import * as api from './api'
   import { t, number } from './i18n.svelte'
   import { toSearch, type SearchState } from './router'
+  import type { Order } from './preferences'
   import Card from './Card.svelte'
   import DialogueHitList from './DialogueHitList.svelte'
   import Grid from './Grid.svelte'
@@ -10,10 +11,13 @@
   // 교집합과 대사 유사도는 같은 자로 잴 수 없으므로 한 줄로 섞지 않는다.
   let {
     params,
+    order,
     localAvailable,
     dialogueAvailable,
   }: {
     params: SearchState
+    /** Settled by the search screen; applies to the tag and dialogue previews only. */
+    order: Order
     localAvailable: boolean
     dialogueAvailable: boolean
   } = $props()
@@ -38,7 +42,7 @@
   let controller: AbortController | null = null
 
   $effect(() => {
-    const key = [params.query, params.language, params.kind].join(' ')
+    const key = [params.query, params.language, params.kind, order].join(' ')
     void key
     controller?.abort()
     controller = new AbortController()
@@ -56,7 +60,7 @@
   async function loadDialogue(signal: AbortSignal) {
     try {
       // One more than shown, purely to know whether to say "at least".
-      const found = await api.dialogueSearch(params.query, 0, DIALOGUE_PREVIEW + 1, signal)
+      const found = await api.dialogueSearch(params.query, 0, DIALOGUE_PREVIEW + 1, order, signal)
       dialogue = {
         state: 'done',
         total: Math.min(found.hits.length, DIALOGUE_PREVIEW),
@@ -97,6 +101,7 @@
           language: params.language,
           kind: params.kind,
         },
+        order,
         signal,
       )
       tags = { state: 'done', total: page.total, items: page.ids }
