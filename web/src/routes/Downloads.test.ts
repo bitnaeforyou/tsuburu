@@ -1,12 +1,13 @@
 /// Finding among what is downloaded, and copying what was found.
 
-import { beforeEach, describe, expect, test, vi } from 'vitest'
-import { fireEvent, render, waitFor } from '@testing-library/svelte'
+import { tick } from 'svelte'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { fireEvent, render } from '@testing-library/svelte'
 import type { DownloadItem, DownloadsFound } from '../lib/api'
 import { t } from '../lib/i18n.svelte'
 import Downloads from './Downloads.svelte'
 
-const item = (id: number, title: string): DownloadItem => ({
+const item = (id: number, title: string, running = false): DownloadItem => ({
   id,
   title,
   language: 'korean',
@@ -14,14 +15,18 @@ const item = (id: number, title: string): DownloadItem => ({
   have: 10,
   bytes: 1024,
   added_at: id,
-  complete: true,
-  job: { running: false, wanted: 0, fetched: 0, failed: 0, error: null },
+  complete: !running,
+  job: { running, wanted: 0, fetched: 0, failed: 0, error: null },
 })
+
+const STARTING = [item(4200001, '여름 방학'), item(4200002, '겨울 방학'), item(3100000, 'Summer')]
 
 const copied = vi.hoisted(() => vi.fn())
 /// Stands in for `GET /api/downloads/search`: called with the query, answers
 /// whatever the test hands it.
 const finding = vi.hoisted(() => vi.fn<(q: string) => Promise<DownloadsFound>>())
+/// What `GET /api/downloads` lists; a test may change it between polls.
+const listed = vi.hoisted(() => ({ items: [] as DownloadItem[] }))
 
 vi.mock('../lib/clipboard', () => ({
   copy: async (text: string) => {
@@ -33,13 +38,13 @@ vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Card.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/api', async (original) => ({
   ...(await original<typeof import('../lib/api')>()),
-  downloads: async () => ({
-    items: [item(4200001, '여름 방학'), item(4200002, '겨울 방학'), item(3100000, 'Summer')],
-    bytes: 3072,
-  }),
+  downloads: async () => ({ items: listed.items, bytes: 3072 }),
   folders: async () => [],
   findDownloads: (q: string) => finding(q),
 }))
+
+const TYPING_PAUSE = 250
+const FILLING_POLL = 2000
 
 const answered = (ids: number[], more: Partial<DownloadsFound> = {}): DownloadsFound => ({
   ids,
@@ -55,26 +60,44 @@ function held() {
   return { promise, give }
 }
 
+/// Lets time pass, and whatever was waiting on it settle - including an ask
+/// the passing time itself scheduled for right away. The fake clock moves a
+/// zero delay set while it is ticking one millisecond on, hence the extra one.
+async function pass(ms = 0) {
+  await vi.advanceTimersByTimeAsync(ms)
+  await tick()
+  await vi.advanceTimersByTimeAsync(1)
+}
+
 async function opened() {
   const screen = render(Downloads)
-  const box = await waitFor(() => screen.getByRole('searchbox'))
+  await pass()
+  const box = screen.getByRole('searchbox')
   const copyAll = screen.getByRole('button', { name: t('copy.all') })
   const shown = () => screen.container.querySelectorAll('.entry').length
-  return { screen, box, copyAll, shown }
+  const busy = () => screen.container.querySelector('[aria-busy="true"]') !== null
+  const type = async (text: string) => {
+    await fireEvent.input(box, { target: { value: text } })
+  }
+  return { screen, copyAll, shown, busy, type }
 }
 
 beforeEach(() => {
+  vi.useFakeTimers()
+  listed.items = STARTING
   copied.mockClear()
   finding.mockReset()
   finding.mockResolvedValue(answered([]))
 })
 
+afterEach(() => vi.useRealTimers())
+
 describe('the downloads list', () => {
   test('shows everything, without asking, while the box is blank', async () => {
-    const { box, shown } = await opened()
+    const { shown, type } = await opened()
     expect(shown()).toBe(3)
-    await fireEvent.input(box, { target: { value: '   ' } })
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    await type('   ')
+    await pass(TYPING_PAUSE * 2)
     expect(shown()).toBe(3)
     expect(finding).not.toHaveBeenCalled()
   })
@@ -82,85 +105,159 @@ describe('the downloads list', () => {
   test('copies every number, separated by commas', async () => {
     const { copyAll } = await opened()
     await fireEvent.click(copyAll)
-    await waitFor(() => expect(copied).toHaveBeenCalledWith('4200002, 4200001, 3100000'))
+    await pass()
+    expect(copied).toHaveBeenCalledWith('4200002, 4200001, 3100000')
   })
 
   test('a tag search lists only what the server found, and copies only that', async () => {
     finding.mockResolvedValue(answered([4200001, 3100000]))
-    const { screen, box, copyAll, shown } = await opened()
-    await fireEvent.input(box, { target: { value: 'female:glasses -yaoi' } })
-    await waitFor(() => expect(shown()).toBe(2))
+    const { screen, copyAll, shown, type } = await opened()
+    await type('female:glasses -yaoi')
+    await pass(TYPING_PAUSE)
+    expect(shown()).toBe(2)
     expect(finding).toHaveBeenCalledWith('female:glasses -yaoi')
     expect(screen.getByText(/2 found/)).toBeInTheDocument()
     await fireEvent.click(copyAll)
-    await waitFor(() => expect(copied).toHaveBeenCalledWith('4200001, 3100000'))
+    await pass()
+    expect(copied).toHaveBeenCalledWith('4200001, 3100000')
   })
 
-  test('waits for the answer rather than showing everything', async () => {
+  test('asks once a word is typed, not at every key', async () => {
+    const { type } = await opened()
+    await type('g')
+    await pass(100)
+    await type('gl')
+    await pass(100)
+    await type('glasses')
+    await pass(TYPING_PAUSE)
+    expect(finding).toHaveBeenCalledTimes(1)
+    expect(finding).toHaveBeenCalledWith('glasses')
+  })
+
+  test('waits for a first answer rather than showing everything', async () => {
     const answer = held()
     finding.mockReturnValue(answer.promise)
-    const { screen, box, shown } = await opened()
-    await fireEvent.input(box, { target: { value: 'glasses' } })
+    const { screen, shown, type } = await opened()
+    await type('glasses')
     expect(shown()).toBe(0)
-    expect(screen.getByText(t('common.loading'))).toBeInTheDocument()
-    await waitFor(() => expect(finding).toHaveBeenCalled())
+    expect(screen.getByText(t('common.loading'))).toHaveAttribute('role', 'status')
+    await pass(TYPING_PAUSE)
     answer.give(answered([4200002]))
-    await waitFor(() => expect(shown()).toBe(1))
+    await pass()
+    expect(shown()).toBe(1)
     expect(screen.queryByText(t('common.loading'))).toBeNull()
+  })
+
+  test('keeps the last answer on screen, marked busy, while the next is asked for', async () => {
+    const next = held()
+    finding.mockImplementation((q) => (q === 'glasses' ? Promise.resolve(answered([4200001, 4200002])) : next.promise))
+    const { screen, shown, busy, type } = await opened()
+    await type('glasses')
+    await pass(TYPING_PAUSE)
+    expect(shown()).toBe(2)
+    expect(busy()).toBe(false)
+
+    await type('glasses summer')
+    expect(shown()).toBe(2)
+    expect(busy()).toBe(true)
+    expect(screen.queryByText(t('common.loading'))).toBeNull()
+
+    await pass(TYPING_PAUSE)
+    next.give(answered([3100000]))
+    await pass()
+    expect(shown()).toBe(1)
+    expect(busy()).toBe(false)
   })
 
   test('an answer to what the box used to say is not shown', async () => {
     const late = held()
     finding.mockImplementation((q) => (q === 'glasses' ? late.promise : Promise.resolve(answered([3100000]))))
-    const { box, shown } = await opened()
-    await fireEvent.input(box, { target: { value: 'glasses' } })
-    await waitFor(() => expect(finding).toHaveBeenCalledWith('glasses'))
-    await fireEvent.input(box, { target: { value: 'summer' } })
-    await waitFor(() => expect(shown()).toBe(1))
+    const { shown, type } = await opened()
+    await type('glasses')
+    await pass(TYPING_PAUSE)
+    expect(finding).toHaveBeenCalledWith('glasses')
+    await type('summer')
+    await pass(TYPING_PAUSE)
+    expect(shown()).toBe(1)
     late.give(answered([4200001, 4200002]))
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await pass()
     expect(shown()).toBe(1)
   })
 
   test('an answer that arrives after the box was cleared is not shown', async () => {
     const late = held()
     finding.mockReturnValue(late.promise)
-    const { box, shown } = await opened()
-    await fireEvent.input(box, { target: { value: 'glasses' } })
-    await waitFor(() => expect(finding).toHaveBeenCalled())
-    await fireEvent.input(box, { target: { value: '' } })
+    const { shown, type } = await opened()
+    await type('glasses')
+    await pass(TYPING_PAUSE)
+    await type('')
     late.give(answered([]))
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await pass()
     expect(shown()).toBe(3)
   })
 
-  test('says how many have no tags yet, and that tags are being read', async () => {
+  test('says, politely, how many have no tags and that tags are being read', async () => {
     finding.mockResolvedValue(answered([4200001], { untagged: 2, filling: true }))
-    const { screen, box } = await opened()
-    await fireEvent.input(box, { target: { value: 'glasses' } })
-    await waitFor(() => expect(screen.getByText(t('downloads.untagged', { n: 2 }))).toBeInTheDocument())
-    expect(screen.getByText(t('downloads.filling'))).toBeInTheDocument()
+    const { screen, type } = await opened()
+    await type('glasses')
+    await pass(TYPING_PAUSE)
+    const note = screen.getByText(new RegExp(t('downloads.filling')))
+    expect(note).toHaveAttribute('role', 'status')
+    expect(note).toHaveTextContent(t('downloads.untagged', { n: 2 }))
   })
 
   test('asks again while tags are being read, and stops once they are', async () => {
     finding
       .mockResolvedValueOnce(answered([4200001], { untagged: 1, filling: true }))
       .mockResolvedValue(answered([4200001, 4200002]))
-    const { screen, box, shown } = await opened()
-    await fireEvent.input(box, { target: { value: 'glasses' } })
-    await waitFor(() => expect(shown()).toBe(1))
-    await waitFor(() => expect(shown()).toBe(2), { timeout: 3500 })
+    const { screen, shown, type } = await opened()
+    await type('glasses')
+    await pass(TYPING_PAUSE)
+    expect(shown()).toBe(1)
+    await pass(FILLING_POLL)
+    expect(shown()).toBe(2)
     expect(screen.queryByText(t('downloads.filling'))).toBeNull()
-    expect(screen.queryByText(t('downloads.untagged', { n: 1 }))).toBeNull()
-    const asks = finding.mock.calls.length
-    await new Promise((resolve) => setTimeout(resolve, 2300))
-    expect(finding.mock.calls.length).toBe(asks)
-  }, 10_000)
+    await pass(FILLING_POLL * 3)
+    expect(finding).toHaveBeenCalledTimes(2)
+  })
+
+  test('keeps asking while tags are being read, past an ask that failed', async () => {
+    finding
+      .mockResolvedValueOnce(answered([4200001], { untagged: 1, filling: true }))
+      .mockRejectedValueOnce(new Error('server went away'))
+      .mockResolvedValue(answered([4200001, 4200002]))
+    const { shown, type } = await opened()
+    await type('glasses')
+    await pass(TYPING_PAUSE)
+    await pass(FILLING_POLL)
+    expect(finding).toHaveBeenCalledTimes(2)
+    await pass(FILLING_POLL)
+    expect(finding).toHaveBeenCalledTimes(3)
+    expect(shown()).toBe(2)
+  })
+
+  test('asks again when a work is downloaded or deleted', async () => {
+    listed.items = [...STARTING, item(4300000, 'Running', true)]
+    finding.mockResolvedValue(answered([4200001]))
+    const { type } = await opened()
+    await type('glasses')
+    await pass(TYPING_PAUSE)
+    expect(finding).toHaveBeenCalledTimes(1)
+
+    // The job poll reloads while one is running; the same works ask nothing new.
+    await pass(FILLING_POLL)
+    expect(finding).toHaveBeenCalledTimes(1)
+
+    listed.items = [...STARTING, item(4300000, 'Running', true), item(4300001, 'New')]
+    await pass(FILLING_POLL)
+    expect(finding).toHaveBeenCalledTimes(2)
+  })
 
   test('says so when nothing answers', async () => {
-    const { screen, box, shown } = await opened()
-    await fireEvent.input(box, { target: { value: '없는 제목' } })
-    await waitFor(() => expect(screen.getByText(t('downloads.noMatch'))).toBeInTheDocument())
+    const { screen, shown, type } = await opened()
+    await type('없는 제목')
+    await pass(TYPING_PAUSE)
+    expect(screen.getByText(t('downloads.noMatch'))).toBeInTheDocument()
     expect(shown()).toBe(0)
   })
 })

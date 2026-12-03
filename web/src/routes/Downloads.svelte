@@ -65,13 +65,17 @@
   /// How often to ask again while the server is still reading tags.
   const FILLING_POLL = 2000
 
-  /// The server's answer to what the box said when it was asked.
+  /// The server's latest answer, kept on screen while a newer one is asked for
+  /// so the list does not empty at every keystroke.
   let answer = $state<{ asked: string; ids: Set<number>; untagged: number; filling: boolean } | null>(
     null,
   )
   let findError = $state<unknown>(null)
   /// Bumped to ask the same thing again.
   let askAgain = $state(0)
+  /// Bumped whenever an ask settles, failed or not, so the poll while tags are
+  /// being read keeps going past a failed one.
+  let settled = $state(0)
 
   const lookingFor = $derived(sought.trim())
   /// The box says something the server has not answered yet.
@@ -108,7 +112,8 @@
   })
 
   $effect(() => {
-    if (!answer?.filling) return
+    void settled
+    if (!lookingFor || !answer?.filling) return
     const timer = setTimeout(() => (askAgain += 1), FILLING_POLL)
     return () => clearTimeout(timer)
   })
@@ -120,14 +125,27 @@
       if (signal.aborted) return
       answer = { asked: question, ids: new Set(found.ids), untagged: found.untagged, filling: found.filling }
       findError = null
+      settled += 1
     } catch (cause) {
-      if (signal.aborted || (cause as Error).name === 'AbortError') return
+      if (signal.aborted || (cause instanceof DOMException && cause.name === 'AbortError')) return
       findError = cause
+      settled += 1
     }
   }
 
+  /// What the search has to say about itself: still asking for a first answer,
+  /// or how complete the answer it has is.
+  const searchNote = $derived.by(() => {
+    if (!lookingFor) return ''
+    if (!answer) return t('common.loading')
+    const said: string[] = []
+    if (answer.filling) said.push(t('downloads.filling'))
+    if (answer.untagged > 0) said.push(t('downloads.untagged', { n: answer.untagged }))
+    return said.join(' ')
+  })
+
   const ordered = $derived.by(() => {
-    if (lookingFor && (awaiting || !answer)) return []
+    if (lookingFor && !answer) return []
     const sorted = onShelf(items, shelf).filter((item) => !lookingFor || answer?.ids.has(item.id))
     if (order === 'title') sorted.sort((a, b) => (a.title ?? '').localeCompare(b.title ?? ''))
     else if (order === 'pages') sorted.sort((a, b) => b.pages - a.pages)
@@ -320,7 +338,7 @@
       <p class="muted">
         {items.length === 1 ? t('downloads.work') : t('downloads.works', { n: items.length })}
         &middot; {t('downloads.onDisk', { size: size(bytes) })}
-        {#if lookingFor && !awaiting}&middot; {t('downloads.found', { n: ordered.length })}{/if}
+        {#if lookingFor && answer}&middot; {t('downloads.found', { n: ordered.length })}{/if}
       </p>
       <!-- What to do with the list, and how to look at it, on lines of their
            own: four controls and a dropdown on one line left a phone
@@ -367,23 +385,16 @@
     </div>
     {/if}
 
-    {#if lookingFor && answer && !awaiting}
-      {#if answer.filling}
-        <p class="muted">{t('downloads.filling')}</p>
-      {/if}
-      {#if answer.untagged > 0}
-        <p class="muted">{t('downloads.untagged', { n: answer.untagged })}</p>
-      {/if}
-    {/if}
+    <!-- Always in the page, so each change is announced. -->
+    <p class="muted note" class:quiet={!searchNote} role="status">{searchNote}</p>
 
     {#if lookingFor && findError}
       <ErrorNote error={findError} onretry={() => (askAgain += 1)} />
-    {:else if awaiting}
-      <p class="muted">{t('common.loading')}</p>
-    {:else if lookingFor && ordered.length === 0}
+    {:else if lookingFor && answer && !awaiting && ordered.length === 0}
       <p class="muted" role="status">{t('downloads.noMatch')}</p>
     {/if}
 
+    <div aria-busy={awaiting}>
     <Grid>
       {#each ordered as item (item.id)}
         <div class="entry" class:picked={picked.has(item.id)}>
@@ -463,6 +474,7 @@
         </div>
       {/each}
     </Grid>
+    </div>
   {/if}
 </main>
 
@@ -595,6 +607,7 @@
   }
   /* Always in the page so the next copy is announced; taking no room while
      it has nothing to say. */
+  .note.quiet,
   .copied.quiet,
   .started.quiet,
   .deleted.quiet {
