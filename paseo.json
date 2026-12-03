@@ -9,7 +9,7 @@
   "scripts": {
     "serve": {
       "type": "service",
-      "command": "(cd web && npm run build) && TSUBURU_DATA_DIR=\"$PASEO_WORKTREE_PATH/.agent-data/data\" cargo run -p tsuburu -- serve --port \"$PASEO_PORT\" --no-open --warm-levels 0"
+      "command": "(cd web && npm run build) && TSUBURU_DATA_DIR=\"${PASEO_WORKTREE_PATH:-$PWD}/.agent-data/data\" cargo run -p tsuburu -- serve --port \"$PASEO_PORT\" --no-open --warm-levels 0"
     }
   }
 }
