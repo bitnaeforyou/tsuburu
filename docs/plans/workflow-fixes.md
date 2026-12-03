@@ -41,9 +41,9 @@ Decisions already made by the owner (do not re-ask, do not deviate):
 Rejected: Claude Code sandbox mode (needs network allowlisting; not now). Shared `CARGO_TARGET_DIR` across worktrees (lock contention; not now). Excluding agent files from the mirror (changes mirror hashes).
 
 ## Scope
-- In: CLAUDE.md, .claude/settings.json, .cargo/config.toml, paseo.json, docs/plans/TEMPLATE.md, .gitignore, .dockerignore, and this plan plus its report.
+- In: CLAUDE.md, .claude/settings.json, .cargo/config.toml, paseo.json, docs/plans/TEMPLATE.md, .gitignore, .dockerignore, docs/context/, and this plan plus its report.
 - Out (do not touch): any Rust or web source, tests, workflows under .github/, tools/*, Cargo.toml/Cargo.lock, git config, remotes, history. Do not read, list or modify `~/.tsuburu-signing` or `~/Library/Application Support/la.tsuburu.tsuburu`.
-- Touches: CLAUDE.md, .claude/settings.json, .cargo/config.toml, paseo.json, docs/plans/TEMPLATE.md, .gitignore, .dockerignore, docs/plans/workflow-fixes*.md
+- Touches: CLAUDE.md, .claude/settings.json, .cargo/config.toml, paseo.json, docs/plans/TEMPLATE.md, .gitignore, .dockerignore, docs/context/, docs/plans/workflow-fixes*.md
 
 ## Tasks
 1. [ ] Data isolation. Add the cargo `[env]` entry and the SessionStart hook (decision 2). Acceptance: in a fresh Bash call, `echo "$TSUBURU_DATA_DIR"` prints this worktree's `.agent-data/data` once a new session starts (see Verification note); `cargo test` and `cargo run` resolve the data dir under `.agent-data/data` with no prefix.
@@ -77,6 +77,13 @@ Rejected: Claude Code sandbox mode (needs network allowlisting; not now). Shared
    c. Store-touching test writes under `.agent-data/data`: with no TSUBURU_DATA_DIR in the shell (`env -u TSUBURU_DATA_DIR`), run one server test that goes through `AppState::full` (find it in `crates/tsuburu-server/tests/`), then show that `.agent-data/data` (e.g. `.agent-data/data/model` or its parent) was created or touched by it. To make it unambiguous, remove only `.agent-data/data` in this worktree first, then confirm the test recreated it.
    d. `paseo script start serve` (CLI: `/Applications/Paseo.app/Contents/Resources/bin/paseo --host 127.0.0.1:6767`; see `paseo script --help`) in this workspace binds the port: confirm with `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:<port>/` returning 200 and that the startup line shows the requested port. Do one headless `playwright` MCP navigate + snapshot of the home page if that MCP is available to you; never a headed browser, never save screenshots of hitomi content into tracked paths. Then `paseo script stop serve` and confirm the port is closed.
    e. Do NOT list, read or compare `~/Library/Application Support/la.tsuburu.tsuburu`; the conductor does that before and after.
+
+8. [ ] (Added by conductor addendum.) Create `docs/context/` with three short files, all public on the mirror (no account names, emails, home paths, tokens or private URLs; run the private-string `git grep` over them):
+   - `overview.md`: what tsuburu is, current state (version from Cargo.toml), and how agent work is run (conductor, handoff workers, per-part workers, two read-only reviewers, plans and reports in `docs/plans/`, at most two implementers in parallel, owner talks to the conductor through an Aside liaison).
+   - `decisions.md`: dated decision log, newest last, starting with the 2026-12-03 entries.
+   - `paseo.md`: the Paseo workspaces, agents, labels and message route (not this handoff's own temporary ids).
+   - One line in CLAUDE.md Layout pointing at `docs/context/`.
+   Also: never commit the review JSON inputs; they stay under `.agent-data/reviews/`. Acceptance: files exist, private-string grep empty, own `docs(context): ...` commit.
 
 ## Verification
 Run each as its own Bash call from the worktree root:
