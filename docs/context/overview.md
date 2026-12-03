@@ -8,7 +8,7 @@ Current state: version 0.6.16 (`workspace.package.version` in `Cargo.toml`).
 
 - A conductor agent in the main checkout plans, dispatches, integrates and verifies. It does not implement.
 - Handoffs: one worker per task in its own Paseo worktree on `agent/<slug>`, following `docs/plans/<slug>.md` and finishing with `docs/plans/<slug>.report.md`.
-- Parts: once the owner approves a design, each work part gets its own worktree workspace titled `<part>` on branch `work/<part>`, with a worker `tsuburu-<part>`.
+- Parts: `server`, `web` and `mobile` each have a standing worktree workspace on `work/<part>` with an idle worker `tsuburu-<part>` that takes tasks from the conductor. They own disjoint paths (see `paseo.md`).
 - Each handoff gets two read-only reviewers, one focused on verification and one on design.
 - At most two implementers run in parallel.
 - The owner talks to the conductor through an Aside liaison agent.

@@ -6,9 +6,11 @@
 |---|---|---|
 | `conductor` | wks_66e6b4dcab6a5de9 | main checkout |
 | `aside` | wks_8ea43942bff938ce | main checkout |
-| `<part>` | per part | worktree on `work/<part>` |
+| `server` | wks_dbe9985665901a5c | worktree on `work/server` |
+| `web` | wks_599631d3fa244824 | worktree on `work/web` |
+| `mobile` | wks_16676f27226b1628 | worktree on `work/mobile` |
 
-Part workspaces exist only after the owner approves a design that fixes the parts; there are none yet. Handoff workers get a temporary worktree on `agent/<slug>`, archived after merge.
+Parts own disjoint paths: `server` owns `crates/`, `Cargo.toml`, `Cargo.lock`, `rustfmt.toml`, `.cargo/`, `Dockerfile`, `.dockerignore`, `compose.yaml`, `packaging/`, `tools/` and `.github/`; `web` owns `web/`; `mobile` owns `mobile/`. Everything else (`CLAUDE.md`, `docs/`, `.claude/`, `paseo.json`, READMEs, `LICENSE`, `.gitignore`) belongs to the conductor. Parts may be renamed or split when a later design needs it. One-off handoff workers get a temporary worktree on `agent/<slug>`, archived after merge.
 
 ## Agents
 
@@ -16,7 +18,9 @@ Part workspaces exist only after the owner approves a design that fixes the part
 |---|---|---|---|
 | Conductor | 6b23bac5-997e-4a5c-8ae9-b9246c24e6f8 | Opus 5.5 high | `project=tsuburu role=conductor` |
 | Owner liaison | fa93e4c0-86cf-4b26-99bb-1e5d5c9ef87b | Aside | `project=tsuburu role=owner-liaison` |
-| Part worker | `tsuburu-<part>` | Opus 5.5 medium | `project=tsuburu role=worker area=<part>` |
+| Part worker `tsuburu-server` | eeabb687-8ab5-4f6c-9995-d287fe32a7eb | Opus 5.5 medium | `project=tsuburu role=worker area=server` |
+| Part worker `tsuburu-web` | 8719105b-e801-4047-8253-0e5affb5edbf | Opus 5.5 medium | `project=tsuburu role=worker area=web` |
+| Part worker `tsuburu-mobile` | cda8e5f0-5d19-4dd7-91f2-b6b1eefdf929 | Opus 5.5 medium | `project=tsuburu role=worker area=mobile` |
 | Handoff worker | per handoff | Opus 5.5 medium | `project=tsuburu role=worker flow=handoff handoff=<slug>` |
 | Reviewers | per handoff, short-lived | Opus 5.5 high + Fable 5.2 high | `project=tsuburu role=reviewer flow=handoff handoff=<slug>` |
 
