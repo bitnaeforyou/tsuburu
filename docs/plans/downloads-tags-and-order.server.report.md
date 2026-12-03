@@ -60,11 +60,35 @@ New tests:
 
 ## Deviations and choices made
 - NFC: titles are lower-cased but not NFC-normalized on the server. No Unicode-normalization crate is in the workspace, and adding one would change `Cargo.lock`, which is outside this plan's Touches. hitomi titles are NFC in practice. The web part can apply `.normalize('NFC')` to `q` before sending it, as `matchesAsked` used to.
-- A "network-level error" (D2) is taken to mean every fetch failure other than a 404: connection errors, timeouts, and 5xx answers after the fetcher's retries, plus 403 and the like. Any of these stops the run. An unparsable body counts as unavailable.
+- A "network-level error" (D2) is taken to mean every fetch failure other than a 404. After review, this also covers an unparsable gallery body (see Review fixes, item 3). Only a 404 marks a work `Unavailable`.
 - A work whose tags are not known matches a namespaced included term (`female:x`, `artist:x`, …) only if that term appears in the title. In practice it does not, because D1 limits the title fallback to bare terms.
 - Underscores become spaces only in namespaced terms, as in the main search. A bare `-big_breasts` therefore removes nothing.
 - `order=` with an empty value is rejected as an unknown value. Only an absent `order`, `default` or `asc` is accepted.
 - At the hitomi-crate level, `LowestIdFirst` without an included term is ignored: browsing keeps the sort's order. The API refuses that combination before it gets there.
+
+## Review fixes
+Applied after the conductor's code review, as separate commits on work/server. web/ was not touched.
+1. `714f1a6` fix(search): with the ascending order, a language filter and a single list term, a 404 on the per-language term list is read as an empty list. `total` is then 0, as in the default order. New hitomi test: `lowest_number_first_in_a_language_the_term_has_no_list_for_is_empty`. The same commit documents the precondition on `SearchRequest.order`.
+2. `0443dcc` feat(downloads): `DownloadStore::set_tagged_many(&[(i32, Tagged)])` follows the same rules in one write transaction: it skips missing rows and never replaces known tags. `set_tagged` now calls it. New store test: `many_works_are_tagged_at_once_under_the_same_rules`.
+3. `358feda` fix(downloads), covering review items 2-5, 7 and 8:
+   - `fill_from_snapshot` writes through `set_tagged_many`.
+   - Listing, the snapshot fill and matching run inside `spawn_blocking`.
+   - `is_gone` is 404 only. An unparsable body stops the run and leaves the records `Unread` (the D2 amendment).
+   - A `TagFillRunning` drop guard ends the fill-in however its task ends, including a panic or a task dropped before it started.
+   - `tags_of(&Gallery)` replaces the duplicated mapping. The handler is renamed `find`; the route URL is unchanged.
+   - `named()` notes that it mirrors `Config::term_list_url`.
+   - Race found while testing, now fixed: `filling` used to be read after the records. An answer could then pair a stale list with `filling: false`. `filling` is now read before the records (or set true when this request starts the run). So `false` means every write of the run is already in the answer.
+   - Tests:
+     - New: `a_server_error_stops_the_fill_in` (a 500) and `an_unreadable_gallery_stops_the_fill_in_rather_than_marking_it_gone` (an HTML body). Galleries 2-4 hold the workers busy. Galleries 5-8, queued behind them, are never fetched (`expect(0)`). Gallery 1 and galleries 5-8 stay `Unread`, `filling` turns false, and a second search makes no request.
+     - Changed: the 300 ms timing assertion is dropped, since `filling: true` shows the answer did not wait. The comment about the request now says what is checked: the request finishes, and the fill-in lands its tags after it.
+     - The downloads HTTP tests were run 5 times in a row with no failure.
+4. `b87091d` refactor(dialogue): the held answer is a small `Answer` struct with named fields and an `answers(generation, phrase, among, order)` check, instead of a 6-tuple.
+
+Verification after the fixes, each as its own call:
+- `(cd web && npm run build && npm run check && npm test)`: passed (16 files, 177 tests; this branch now carries the cherry-picked web commits).
+- `cargo fmt --all --check`: passed.
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed.
+- `cargo test --workspace`: passed (384 passed, 0 failed, 8 ignored).
 
 ## Needs manual check
 - Live hitomi: one single-tag `order=asc` query, pages 1 and 2. Page 2 should be served from the fetcher cache.
