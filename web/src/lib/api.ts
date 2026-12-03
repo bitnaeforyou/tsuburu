@@ -532,8 +532,12 @@ export type DownloadsFound = {
 /// Searches what is downloaded by title, number and tags, with the main
 /// search's syntax. Answered from what the server has stored, never waiting
 /// on hitomi.
+///
+/// Sent composed: the server lower-cases titles but does not normalise them,
+/// and Hangul typed on some keyboards arrives decomposed.
 export function findDownloads(q: string, signal?: AbortSignal): Promise<DownloadsFound> {
-  return request(`/api/downloads/search?${new URLSearchParams({ q })}`, { signal })
+  const search = new URLSearchParams({ q: q.normalize('NFC') })
+  return request(`/api/downloads/search?${search}`, { signal })
 }
 
 export function downloadStatus(id: number): Promise<DownloadItem> {
