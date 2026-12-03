@@ -128,6 +128,7 @@ describe('the order a search is asked in', () => {
     ['a popularity sort over every source', { scope: 'all', sort: 'today' }, 'default'],
     ['the local snapshot', { scope: 'local' }, 'default'],
     ['dialogue by meaning', { scope: 'dialogue', mode: 'meaning' }, 'default'],
+    ['dialogue with an empty box', { scope: 'dialogue', query: '  ' }, 'default'],
   ])('%s', (_name, changes, expected) => {
     expect(effectiveOrder(asked(changes))).toBe(expected)
   })
@@ -138,5 +139,7 @@ describe('the order a search is asked in', () => {
     expect(canPickOrder(asked({ order: 'default', scope: 'local' }))).toBe(false)
     expect(canPickOrder(asked({ order: 'default', query: '-yaoi' }))).toBe(false)
     expect(canPickOrder(asked({ order: 'default', scope: 'dialogue', mode: 'meaning' }))).toBe(false)
+    expect(canPickOrder(asked({ order: 'default', scope: 'dialogue', query: '' }))).toBe(false)
+    expect(canPickOrder(asked({ order: 'default', scope: 'dialogue', query: '좋아' }))).toBe(true)
   })
 })

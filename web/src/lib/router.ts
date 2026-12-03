@@ -123,12 +123,14 @@ export function toSearch(state: Partial<SearchState> = {}): string {
 ///
 /// Lowest number first is only offered where the server can give it over the
 /// whole answer: a tag search by date that names at least one thing to look
-/// for, or the dialogue asked word for word. Popularity is a ranking, a
-/// browse or a query of exclusions alone has no list to sort, and the local
-/// snapshot and meaning mode keep their own order.
+/// for, or the dialogue asked for a phrase word for word. Popularity is a
+/// ranking, a browse or a query of exclusions alone has no list to sort, and
+/// the local snapshot and meaning mode keep their own order.
 export function effectiveOrder(state: SearchState): Order {
   if (state.order === 'default') return 'default'
-  if (state.scope === 'dialogue') return state.mode === 'words' ? state.order : 'default'
+  if (state.scope === 'dialogue') {
+    return state.mode === 'words' && state.query.trim() !== '' ? state.order : 'default'
+  }
   if (state.scope === 'local' || state.sort !== 'date') return 'default'
   return includesWord(state.query) ? state.order : 'default'
 }

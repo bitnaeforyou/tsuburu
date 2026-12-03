@@ -5,7 +5,7 @@ import { fireEvent, render, waitFor } from '@testing-library/svelte'
 import { t } from '../lib/i18n.svelte'
 import { preferred, remember } from '../lib/preferences'
 import { forget } from '../lib/results.svelte'
-import { defaultSearch, type SearchState } from '../lib/router'
+import { defaultSearch, parse, type SearchState } from '../lib/router'
 import Search from './Search.svelte'
 
 const asked = vi.hoisted(() => ({ search: vi.fn(), dialogue: vi.fn(), local: vi.fn() }))
@@ -48,7 +48,7 @@ const opened = (changes: Partial<SearchState>) =>
   render(Search, { params: { ...defaultSearch, order: 'asc', ...changes } })
 
 const control = (screen: ReturnType<typeof opened>) =>
-  screen.queryByRole('combobox', { name: t('sort.by') })
+  screen.queryByRole('combobox', { name: t('search.order') })
 
 /// The order argument of the last call: `api.search(params, order, signal)`.
 const tagOrder = () => asked.search.mock.lastCall?.[1]
@@ -97,6 +97,13 @@ describe('lowest number first', () => {
     expect(control(screen)).toBeNull()
   })
 
+  test('is not offered for the dialogue with an empty box', async () => {
+    const screen = opened({ scope: 'dialogue', query: '' })
+    await waitFor(() => expect(screen.container.querySelector('.count')).toBeInTheDocument())
+    expect(asked.dialogue).not.toHaveBeenCalled()
+    expect(control(screen)).toBeNull()
+  })
+
   test('is not offered for dialogue by meaning', async () => {
     const screen = opened({ scope: 'dialogue', mode: 'meaning', query: '좋아' })
     await waitFor(() => expect(screen.container.querySelector('.count')).toBeInTheDocument())
@@ -125,5 +132,34 @@ describe('the order control', () => {
     await fireEvent.change(select, { target: { value: 'default' } })
     expect(location.hash).toBe('#/?q=glasses&scope=hitomi&order=default')
     expect(preferred.order).toBe('default')
+  })
+
+  test('names the dialogue\'s default as its best match', async () => {
+    const screen = opened({ scope: 'dialogue', query: '좋아' })
+    await waitFor(() => expect(control(screen)).toBeInTheDocument())
+    expect(screen.getByRole('option', { name: t('search.orderBestMatch') })).toBeInTheDocument()
+  })
+
+  test('names the default of an everywhere search plainly, as it covers both', async () => {
+    const screen = opened({ scope: 'all', query: 'glasses' })
+    await waitFor(() => expect(control(screen)).toBeInTheDocument())
+    expect(screen.getByRole('option', { name: t('search.orderUsual') })).toBeInTheDocument()
+  })
+
+  test('switching back to the default on the same search asks again', async () => {
+    const screen = opened({ scope: 'hitomi', query: 'glasses' })
+    await waitFor(() => expect(asked.search).toHaveBeenCalledTimes(1))
+    expect(tagOrder()).toBe('asc')
+    await screen.rerender({ params: { ...defaultSearch, scope: 'hitomi', query: 'glasses', order: 'default' } })
+    await waitFor(() => expect(asked.search).toHaveBeenCalledTimes(2))
+    expect(tagOrder()).toBe('default')
+  })
+
+  test('an address that says the default wins over a preference for lowest first', async () => {
+    const route = parse('#/?q=glasses&scope=hitomi&order=default')
+    if (route.name !== 'search') throw new Error('not a search')
+    render(Search, { params: route })
+    await waitFor(() => expect(asked.search).toHaveBeenCalled())
+    expect(tagOrder()).toBe('default')
   })
 })

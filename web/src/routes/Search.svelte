@@ -444,7 +444,7 @@
 {#snippet orderControl()}
   {#if orderable}
     <label class="order">
-      <span>{t('sort.by')}</span>
+      <span>{t('search.order')}</span>
       <select value={order} onchange={pickOrder}>
         <option value="default">
           {params.scope === 'dialogue'
