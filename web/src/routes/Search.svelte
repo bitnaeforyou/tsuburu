@@ -1,8 +1,16 @@
 <script lang="ts">
   import * as api from '../lib/api'
   import { i18n, t, number } from '../lib/i18n.svelte'
-  import { defaultSearch, galleryNamed, toGallery, toSearch, type SearchState } from '../lib/router'
-  import { remember as rememberSearch } from '../lib/preferences'
+  import {
+    canPickOrder,
+    defaultSearch,
+    effectiveOrder,
+    galleryNamed,
+    toGallery,
+    toSearch,
+    type SearchState,
+  } from '../lib/router'
+  import { isOrder, remember as rememberSearch } from '../lib/preferences'
   import { library } from '../lib/library.svelte'
   import {
     forget as forgetResults,
@@ -89,6 +97,10 @@
     if (named !== null) location.replace(toGallery(named))
   })
 
+  /// The order this search is asked in, and whether the reader gets to pick.
+  const order = $derived(effectiveOrder(params))
+  const orderable = $derived(canPickOrder(params))
+
   /// What this particular search is, for remembering what it found.
   const key = $derived(
     [
@@ -98,6 +110,7 @@
       params.kind,
       params.scope,
       params.mode,
+      order,
       // The tags come back said in the interface language, so results found
       // in one are not the results of the other.
       i18n.locale,
@@ -285,7 +298,7 @@
         total = hits.length
         return
       } else if (params.scope === 'dialogue') {
-        const found = await api.dialogueSearch(params.query, from, want, controller.signal)
+        const found = await api.dialogueSearch(params.query, from, want, order, controller.signal)
         hits = from === 0 ? found.hits : [...hits, ...found.hits]
         total = found.total
         reachable = found.reachable
@@ -314,6 +327,7 @@
           language: params.language,
           kind: params.kind,
         },
+        order,
         controller.signal,
       )
       total = page.total
@@ -381,8 +395,8 @@
     // the new choice the thing being left out - the address came out
     // identical to the one already showing, nothing navigated, and the
     // change only appeared after going to another screen and back.
-    if (changes.language !== undefined || changes.kind !== undefined) {
-      rememberSearch({ language: changes.language, kind: changes.kind })
+    if (changes.language !== undefined || changes.kind !== undefined || changes.order !== undefined) {
+      rememberSearch({ language: changes.language, kind: changes.kind, order: changes.order })
     }
     location.hash = to
   }
@@ -418,9 +432,32 @@
     return said.join(' · ')
   })
 
+  function pickOrder(event: Event) {
+    const picked = (event.currentTarget as HTMLSelectElement).value
+    if (isOrder(picked)) go({ order: picked })
+  }
+
   // 결과가 좁은데 인기순이면 목록을 크게 훑어야 한다(스펙 3.2절).
   const slowSort = $derived(loading && params.sort !== 'date' && total > 0 && total < 500)
 </script>
+
+{#snippet orderControl()}
+  {#if orderable}
+    <label class="order">
+      <span>{t('sort.by')}</span>
+      <select value={order} onchange={pickOrder}>
+        <option value="default">
+          {params.scope === 'dialogue'
+            ? t('search.orderBestMatch')
+            : params.scope === 'hitomi'
+              ? t('search.orderNewest')
+              : t('search.orderUsual')}
+        </option>
+        <option value="asc">{t('sort.idAsc')}</option>
+      </select>
+    </label>
+  {/if}
+{/snippet}
 
 <AppHeader active="search" />
 <SearchBar
@@ -444,8 +481,9 @@
   {/if}
 
   {#if sectioned}
+    {@render orderControl()}
     {#key generation}
-      <AllResults {params} {localAvailable} {dialogueAvailable} />
+      <AllResults {params} {order} {localAvailable} {dialogueAvailable} />
     {/key}
   {:else}
   <Terms {terms} onpick={(from, to) => go({ query: swapped(params.query, from, to) })} />
@@ -453,7 +491,10 @@
   <!-- One paragraph, always in the page: a live region has to be there
        before its text changes, or the change is not announced. Submitting a
        search swapped the whole grid in silence. -->
-  <p class="count" class:quiet={!counted} role="status">{counted}</p>
+  <div class="above">
+    <p class="count" class:quiet={!counted} role="status">{counted}</p>
+    {@render orderControl()}
+  </div>
 
   {#if slowSort}
     <p class="count">{t('search.slowSort')}</p>
@@ -497,6 +538,23 @@
   .count {
     color: var(--muted);
     margin: 0 0 1rem;
+  }
+
+  .above {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 1rem;
+  }
+
+  .order {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-bottom: 1rem;
+    color: var(--muted);
+    font-size: var(--text-md);
   }
 
   /* Still in the page so it can announce the next change; taking up none of

@@ -1,12 +1,12 @@
 /// The language a reader picks is meant to still be there next time.
 
-import { beforeEach, describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { preferred, remember } from './preferences'
 import { parse, toSearch } from './router'
 
 beforeEach(() => {
   localStorage.clear()
-  remember({ language: 'all', kind: 'all' })
+  remember({ language: 'all', kind: 'all', order: 'default' })
 })
 
 describe('what a reader usually asks for', () => {
@@ -34,5 +34,34 @@ describe('what a reader usually asks for', () => {
     remember({ kind: 'manga' })
     expect(preferred.language).toBe('korean')
     expect(preferred.kind).toBe('manga')
+  })
+})
+
+describe('the order a reader picked', () => {
+  /// The preference as a fresh launch reads it from what was stored.
+  async function launchedWith(stored: string): Promise<typeof preferred> {
+    localStorage.setItem('tsuburu.search', stored)
+    vi.resetModules()
+    return (await import('./preferences')).preferred
+  }
+
+  test('is the source\'s own order until one is picked', async () => {
+    expect((await launchedWith('{"language":"korean"}')).order).toBe('default')
+  })
+
+  test('is read back after a launch', async () => {
+    expect((await launchedWith('{"order":"asc"}')).order).toBe('asc')
+  })
+
+  test('falls back to the default when what was stored is not an order', async () => {
+    expect((await launchedWith('{"order":"desc"}')).order).toBe('default')
+    expect((await launchedWith('{"order":1}')).order).toBe('default')
+  })
+
+  test('is kept beside the language without disturbing it', () => {
+    remember({ language: 'korean' })
+    remember({ order: 'asc' })
+    expect(preferred).toEqual({ language: 'korean', kind: 'all', order: 'asc' })
+    expect(JSON.parse(localStorage.getItem('tsuburu.search') ?? '{}').order).toBe('asc')
   })
 })
