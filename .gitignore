@@ -15,5 +15,5 @@
 *.jks
 *.pem
 
-# Per-worktree data and cache for agent runs, so nothing touches the real per-user folder.
+# Per-worktree data for agent runs, so nothing touches the real per-user folder.
 /.agent-data
