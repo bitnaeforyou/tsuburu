@@ -17,7 +17,7 @@
   - data safety via cargo `[env]` and the hook
   - the signing folder is read only by `publish-release.sh`
   - four pre-approved verification commands, plus test, done and UI-check rules
-  - release steps taken from 127c972 (the nine files, annotated tag, publish-release re-run rule)
+  - release steps taken from the `chore: 0.6.16` commit (the nine files, annotated tag, publish-release re-run rule)
   - origin is described without naming it, and the home-server line is removed.
 - `docs/plans/TEMPLATE.md`:
   - marked public
