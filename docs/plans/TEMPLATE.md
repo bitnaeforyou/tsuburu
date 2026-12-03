@@ -1,7 +1,9 @@
 # <Feature name>
 
+This file is published on the public mirror: no private URLs, account names, emails, home paths or tokens.
+
 - Status: ready-for-implementation
-- Spec: <Outline/Notion URL or "none">
+- Spec: <path under docs/ or "none">
 - Date: YYYY-MM-DD
 - Branch: agent/<slug>
 
@@ -23,11 +25,9 @@ Keep each task small enough to be one reviewable commit. For bug fixes, task 1 i
 2. [ ] ...
 
 ## Verification
-All checks must run in the background. Never take over the screen, cursor, or keyboard focus.
-- Web: `npx playwright test <spec>` (headless)
-- iOS: `xcodebuild test -scheme <Scheme> -destination 'platform=iOS Simulator,name=<Device>'`
-- macOS: unit and snapshot tests only
-- Visual (UI work): headless Playwright or simulator screenshots saved under docs/plans/<slug>.shots/; inspect them against the expected result before reporting
+- The four commands in CLAUDE.md > Verification, all passing.
+- UI work: Paseo `serve` + the headless `playwright` MCP; screenshots go under `.agent-data/shots/` (git-ignored, never committed) and are described in the report.
+- Mobile (only if listed): <exact command>
 - Other: <command>
 
 ## Open questions
