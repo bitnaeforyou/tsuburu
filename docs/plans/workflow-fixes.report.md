@@ -1,6 +1,6 @@
 # Report: workflow-fixes
 
-- Status: done, tasks 1–8 (one UI check could not run; see below)
+- Status: done, tasks 1–8 and the review fixes (one UI check could not run; see below)
 - Plan: docs/plans/workflow-fixes.md
 - Branch: agent/workflow-fixes
 
@@ -9,8 +9,8 @@
 - Tasks 1–6 are done, in small commits on this branch.
 - `.cargo/config.toml` gains `[env] TSUBURU_DATA_DIR = { value = ".agent-data/data", relative = true }`. `.claude/settings.json` gains a SessionStart hook that creates `.agent-data/data` and writes `export TSUBURU_DATA_DIR=...` to `$CLAUDE_ENV_FILE`.
 - `.claude/settings.json`: dropped `Bash(npx playwright test*)` and replaced the deny list exactly as the plan gives it.
-- `paseo.json`: setup no longer creates a cache folder. `serve` rebuilds `web/` and sets only `TSUBURU_DATA_DIR="$PASEO_WORKTREE_PATH/.agent-data/data"`.
-  - `$PASEO_WORKTREE_PATH` is set for workspace scripts. I checked this with a temporary, uncommitted probe `serve` command that dumped `PASEO_*` variable names. The variable was present and equal to the worktree path, so there is no `$PWD` fallback.
+- `paseo.json`: setup no longer creates a cache folder. `serve` rebuilds `web/` and sets only `TSUBURU_DATA_DIR="${PASEO_WORKTREE_PATH:-$PWD}/.agent-data/data"`.
+  - `$PASEO_WORKTREE_PATH` is set for workspace scripts. I checked this with a temporary, uncommitted probe `serve` command that dumped `PASEO_*` variable names. The variable was present and equal to the worktree path. The `$PWD` fallback was added in review, for workspaces on the main checkout.
 - `CLAUDE.md` rewritten:
   - correct crate list
   - an "everything tracked is public" section
@@ -31,6 +31,38 @@
   - Task 8 was added to the plan in its own commit.
   - The review JSON inputs were never in `docs/plans/`; they stay untracked under `.agent-data/reviews/`.
 - The committed copy of the plan uses placeholders in its grep patterns.
+
+## Review fixes
+
+Both reviewers found no blockers. These fixes were applied as separate commits:
+
+1. `.claude/settings.json` deny list:
+   - `Bash(*Application Support/la.tsuburu*)` became `Bash(*Support/la.tsuburu*)`, which matches both the quoted and the backslash-escaped spelling.
+   - Added `Read(~/Library/Application Support/la.tsuburu.tsuburu/**)` and `Bash(git -C * push*mirror*)`.
+2. The SessionStart hook writes to `$CLAUDE_ENV_FILE` only when it is set.
+   - Run by hand with `CLAUDE_PROJECT_DIR=$PWD CLAUDE_ENV_FILE=$(mktemp)`: exit 0, and the file got the one `export` line.
+   - Run with `env -u CLAUDE_ENV_FILE`: exit 0, no output, and `.agent-data/data` was still created.
+3. `paseo.json` serve uses `${PASEO_WORKTREE_PATH:-$PWD}`.
+4. `CLAUDE.md`:
+   - Data safety now warns against running the `mobile/` shell on the desktop. I verified this first: `mobile/src-tauri/src/lib.rs:48` always sets `TSUBURU_DATA_DIR` to `app_data_dir()`, and the Tauri identifier `la.tsuburu.tsuburu` matches `ProjectDirs::from("la", "tsuburu", "tsuburu")`, so on a desktop that is the real per-user folder.
+   - It also says to run tests only through cargo from inside a checkout, and requires a path inside a checkout's `.agent-data/`.
+   - Layout is trimmed to "the rest are feature crates", and the `npm ci` note is folded into the Verification intro.
+   - Result: 43 lines and 664 words, down from 45 lines and 669 words.
+5. The slip is now worded neutrally:
+   - `docs/context/decisions.md` says only that it was fixed forward.
+   - The commit id and the line pointer are gone from the plan's title, Goal and Context.
+   - The plan's closing note and this report no longer describe what the slip was.
+6. `docs/context/paseo.md`: the reviewers' labels gain `project=tsuburu`, and bypassPermissions is stated once for all agents.
+7. `docs/plans/TEMPLATE.md` Branch line: `agent/<slug> (handoff) or work/<part> (part worker)`.
+
+Checks after the review fixes, each its own Bash call (no source changed, so no cargo or npm run):
+
+| Command | Result |
+|---|---|
+| `python3 -m json.tool .claude/settings.json >/dev/null && python3 -m json.tool paseo.json >/dev/null` | pass |
+| Private-string `git grep` over tracked files | empty |
+| `git log --format=%B main..HEAD` grepped for the account name, home prefix, mail provider and an email pattern | empty |
+| `wc -lw CLAUDE.md` | 43 lines, 664 words |
 
 ## Tests
 
@@ -68,7 +100,12 @@ Each command ran as its own Bash call from the worktree root. The session's shel
 - **Hook not seen in a fresh session.** No new Claude Code session started in this worktree during the work. Next session, `echo "$TSUBURU_DATA_DIR"` should print `<worktree>/.agent-data/data`.
 - **Per-user folder.** The conductor compares it before and after, as the plan says.
 
+## Follow-ups (not done, out of scope)
+
+- A Rust fix so the mobile shell sets `TSUBURU_DATA_DIR` only when it is unset, or only under a mobile `cfg`. This needs its own plan.
+- The README line about where dev runs store data.
+- The headless `playwright` MCP needs Chrome, which is a global install for the owner to decide on.
+
 ## Open questions
 
-- `CLAUDE.md` is 45 lines; the old one was 39. The extra lines are the required public-tracking section, the release file list and the `docs/context/` pointer.
-- A future `serve` or SessionStart run in a worktree created before this change keeps any old `.agent-data/cache` folder. It is harmless and git-ignored.
+None.
