@@ -59,6 +59,59 @@ pub struct Download {
     /// Every page of the work, whether or not it is on disk yet.
     pub pages: Vec<DownloadedPage>,
     pub added_at: u64,
+    #[serde(default)]
+    pub tagged: Tagged,
+}
+
+/// What is known of a downloaded work's tags and names.
+///
+/// [`Tagged::Unread`] is not "no tags": it is what every record written
+/// before tags were kept reads as, and it means nobody has looked yet. A
+/// search must not treat such a work as having been checked against a tag.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Tagged {
+    #[default]
+    Unread,
+    Known(Tags),
+    /// hitomi no longer has the work, or answered with something that could
+    /// not be read. Asking again would get the same answer.
+    Unavailable,
+}
+
+impl Tagged {
+    pub fn is_known(&self) -> bool {
+        matches!(self, Tagged::Known(_))
+    }
+}
+
+/// A work's lists exactly as hitomi gives them: gendered tags keep their
+/// `female:` or `male:` prefix.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tags {
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub series: Vec<String>,
+    #[serde(default)]
+    pub characters: Vec<String>,
+}
+
+/// The part of a record a search reads.
+///
+/// Kept apart from [`Download`] so finding a work never parses page lists
+/// or looks at the files on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Listed {
+    pub id: i32,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub tagged: Tagged,
 }
 
 /// What a gallery has on disk right now.
@@ -184,6 +237,53 @@ impl DownloadStore {
             Some(v) => Ok(Some(serde_json::from_str(v.value())?)),
             None => Ok(None),
         }
+    }
+
+    /// Records what is known of a work's tags, unless that is already known.
+    ///
+    /// Read and written in one transaction, so a work removed meanwhile is
+    /// not brought back as a record without pages, and a download that has
+    /// just stored the gallery's own lists is not overwritten by an older
+    /// answer. Returns whether anything was written.
+    pub fn set_tagged(&self, id: i32, tagged: Tagged) -> Result<bool, DownloadError> {
+        let tx = begin_write(&self.db)?;
+        let written = {
+            let mut galleries = tx.open_table(GALLERIES).map_err(db_err)?;
+            let current = galleries.get(id).map_err(db_err)?.map(|v| v.value().to_string());
+            match current {
+                None => false,
+                Some(json) => {
+                    let mut download: Download = serde_json::from_str(&json)?;
+                    if download.tagged.is_known() {
+                        false
+                    } else {
+                        download.tagged = tagged;
+                        galleries
+                            .insert(id, serde_json::to_string(&download)?.as_str())
+                            .map_err(db_err)?;
+                        true
+                    }
+                }
+            }
+        };
+        tx.commit().map_err(db_err)?;
+        Ok(written)
+    }
+
+    /// Every work's id, title and tags, without touching the disk beyond
+    /// the database.
+    pub fn list_tagged(&self) -> Result<Vec<Listed>, DownloadError> {
+        let tx = self.db.begin_read().map_err(db_err)?;
+        let galleries = tx.open_table(GALLERIES).map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in galleries.iter().map_err(db_err)? {
+            let (_, value) = row.map_err(db_err)?;
+            match serde_json::from_str(value.value()) {
+                Ok(listed) => out.push(listed),
+                Err(err) => tracing::warn!(%err, "skipping an unreadable download record"),
+            }
+        }
+        Ok(out)
     }
 
     /// Forgets a gallery and deletes any page no other gallery still wants.
@@ -317,7 +417,57 @@ mod tests {
                 })
                 .collect(),
             added_at: now_millis(),
+            tagged: Tagged::Unread,
         }
+    }
+
+    fn known(tags: &[&str]) -> Tagged {
+        Tagged::Known(Tags {
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            ..Tags::default()
+        })
+    }
+
+    #[test]
+    fn a_record_written_before_tags_were_kept_reads_as_unread() {
+        let (store, _d) = store();
+        let old = r#"{"id":5,"title":"Old","pages":[],"added_at":1}"#;
+        let tx = begin_write(&store.db).unwrap();
+        tx.open_table(GALLERIES).unwrap().insert(5, old).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(store.get(5).unwrap().unwrap().tagged, Tagged::Unread);
+        let listed = store.list_tagged().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].id, listed[0].title.as_deref()), (5, Some("Old")));
+        assert_eq!(listed[0].tagged, Tagged::Unread);
+    }
+
+    #[test]
+    fn tags_are_set_once_and_never_replaced_when_known() {
+        let (store, _d) = store();
+        store.put(&download(1, &['a'])).unwrap();
+
+        assert!(store.set_tagged(1, Tagged::Unavailable).unwrap());
+        assert_eq!(store.get(1).unwrap().unwrap().tagged, Tagged::Unavailable);
+        assert!(store.set_tagged(1, known(&["glasses"])).unwrap());
+        assert!(!store.set_tagged(1, Tagged::Unavailable).unwrap());
+        assert!(!store.set_tagged(1, known(&["other"])).unwrap());
+
+        let record = store.get(1).unwrap().unwrap();
+        assert_eq!(record.tagged, known(&["glasses"]));
+        assert_eq!(record.pages.len(), 1, "the rest of the record is kept");
+    }
+
+    #[test]
+    fn tagging_a_removed_work_does_not_bring_it_back() {
+        let (store, _d) = store();
+        store.put(&download(1, &['a'])).unwrap();
+        assert!(store.remove(1).unwrap());
+
+        assert!(!store.set_tagged(1, known(&["glasses"])).unwrap());
+        assert_eq!(store.get(1).unwrap(), None);
+        assert!(store.list_tagged().unwrap().is_empty());
     }
 
     #[test]

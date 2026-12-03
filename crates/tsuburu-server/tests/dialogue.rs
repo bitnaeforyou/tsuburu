@@ -359,6 +359,7 @@ fn stored(id: i32, hash: &str) -> tsuburu_downloads::Download {
             height: 200,
         }],
         added_at: 1,
+        tagged: tsuburu_downloads::Tagged::Unread,
     }
 }
 
