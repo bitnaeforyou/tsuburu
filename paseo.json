@@ -2,14 +2,14 @@
   "worktree": {
     "setup": [
       "for env_file in \"$PASEO_SOURCE_CHECKOUT_PATH\"/.env*; do [ -f \"$env_file\" ] && cp -n \"$env_file\" . ; done; true",
-      "mkdir -p .agent-data/data .agent-data/cache",
+      "mkdir -p .agent-data/data",
       "cd web && npm ci && npm run build"
     ]
   },
   "scripts": {
     "serve": {
       "type": "service",
-      "command": "TSUBURU_DATA_DIR=\"$PWD/.agent-data/data\" TSUBURU_CACHE_DIR=\"$PWD/.agent-data/cache\" cargo run -p tsuburu -- serve --port \"$PASEO_PORT\" --no-open --warm-levels 0"
+      "command": "(cd web && npm run build) && TSUBURU_DATA_DIR=\"$PASEO_WORKTREE_PATH/.agent-data/data\" cargo run -p tsuburu -- serve --port \"$PASEO_PORT\" --no-open --warm-levels 0"
     }
   }
 }
