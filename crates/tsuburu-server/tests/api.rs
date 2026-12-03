@@ -219,6 +219,51 @@ async fn popularity_sort_reorders_search_results() {
     assert_eq!(body["ids"], serde_json::json!([100, 300, 200]));
 }
 
+/// hitomi lists by date added; a stub whose date order is not the order of
+/// the numbers shows the ascending order is computed, not read off a list.
+async fn glasses_stub() -> MockServer {
+    let server = hitomi_stub().await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/tag/female:glasses-all.nozomi"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(nozomi(&[200, 300, 100])))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn lowest_number_first_sorts_the_whole_result() {
+    let server = glasses_stub().await;
+    let (status, newest) = get_json(app(&server), "/api/search?q=female:glasses").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(newest["ids"], serde_json::json!([200, 300, 100]));
+    let (_, explicit) = get_json(app(&server), "/api/search?q=female:glasses&order=default").await;
+    assert_eq!(explicit["ids"], newest["ids"], "`default` is today's order");
+
+    let (status, first) =
+        get_json(app(&server), "/api/search?q=female:glasses&order=asc&limit=2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["ids"], serde_json::json!([100, 200]));
+    assert_eq!(first["total"], newest["total"]);
+    let (_, second) =
+        get_json(app(&server), "/api/search?q=female:glasses&order=asc&limit=2&offset=2").await;
+    assert_eq!(second["ids"], serde_json::json!([300]));
+}
+
+#[tokio::test]
+async fn lowest_number_first_is_refused_where_it_has_no_meaning() {
+    let server = glasses_stub().await;
+    for (uri, why) in [
+        ("/api/search?q=female:glasses&sort=week&order=asc", "a popularity sort"),
+        ("/api/search?q=&order=asc", "nothing searched for"),
+        ("/api/search?q=female:glasses&order=desc", "an unknown order"),
+    ] {
+        let (status, body) = get_json(app(&server), uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{why}");
+        assert!(body["message"].is_string(), "{why}");
+    }
+}
+
 #[tokio::test]
 async fn unknown_term_returns_an_empty_page() {
     let server = hitomi_stub().await;
