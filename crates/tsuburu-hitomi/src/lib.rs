@@ -225,6 +225,8 @@ pub struct SearchRequest<'a> {
     pub query: &'a Query,
     pub filters: &'a Filters,
     pub sort: Sort,
+    /// [`Order::LowestIdFirst`] is meant for the date sort with at least one
+    /// included term; the HTTP layer refuses anything else before it gets here.
     pub order: Order,
     pub offset: usize,
     pub limit: usize,
@@ -299,7 +301,14 @@ pub async fn search_page(
     };
     let mut ids = match &language_list {
         Some(url) => {
-            let mut ids = nozomi::decode_ids(&nozomi::all_ids(fetcher, url).await?);
+            let listed = match nozomi::all_ids(fetcher, url).await {
+                Ok(bytes) => bytes,
+                // hitomi has no list for a name with no works in that
+                // language; that is an empty answer, as the date order gives.
+                Err(SearchError::Fetch(FetchError::Status(404))) => Vec::new(),
+                Err(err) => return Err(err),
+            };
+            let mut ids = nozomi::decode_ids(&listed);
             for term in &query.exclude {
                 ids = difference(&ids, &search_term(fetcher, cfg, version, term, None).await?);
             }
@@ -680,6 +689,26 @@ mod tests {
         )
         .await;
         assert_eq!(newest.total, page.total, "both orders count the same works");
+    }
+
+    #[tokio::test]
+    async fn lowest_number_first_in_a_language_the_term_has_no_list_for_is_empty() {
+        let cfg = Config::default();
+        let fetcher = glasses_lists(&cfg);
+        let english = Filters { language: Some("english".into()), ..Filters::default() };
+        let english_dates = cfg.sort_list_url(Sort::Date, "english");
+        let fetcher = fetcher.insert(&english_dates, nozomi(&[90, 80]));
+
+        let lowest =
+            glasses(&fetcher, &cfg, Asked { filters: english.clone(), ..Asked::default() }).await;
+        let newest = glasses(
+            &fetcher,
+            &cfg,
+            Asked { filters: english, order: Order::BySort, ..Asked::default() },
+        )
+        .await;
+        assert!(lowest.ids.is_empty());
+        assert_eq!((lowest.total, newest.total), (0, 0));
     }
 
     #[test]
