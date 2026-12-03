@@ -2,7 +2,7 @@
 
 This file is published on the public mirror: no private URLs, account names, emails, home paths or tokens.
 
-- Status: ready-for-implementation (design reviewed by two reviewers; their blockers and majors are folded in below)
+- Status: implemented (design and code reviewed; amendments below)
 - Spec: none
 - Date: 2026-12-03
 - Branch: work/server (server part), work/web (web part)
@@ -63,6 +63,12 @@ Web part (tsuburu-web, branch work/web; code against the contract, mock the API 
 - Server part: the four commands in CLAUDE.md > Verification.
 - Web part: `(cd web && npm run build && npm run check && npm test)`.
 - Conductor after merging both to main: the four commands on main; Paseo `serve` and curl against live hitomi: one single-tag query with `order=asc` pages 1 and 2 (ascending, page 2 served without refetching the list), one with a popularity sort + asc (400), one dialogue query with `order=asc` if a corpus is present, one downloads search (the Paseo data dir has no old downloads, so the fill-in is covered only by the server tests; say so). Headless `playwright` MCP pass if Chrome is available, otherwise noted. Screenshots, if any, stay in `.agent-data/shots/`.
+
+## Amendments after code review
+- D2: only a 404 is a durable "unavailable". A gallery body that cannot be parsed stops the run like a network error and leaves the record not read yet, so a hitomi format change or a captive portal cannot mark every old download for good. The snapshot fill writes in one transaction, and the search runs off the async runtime.
+- D7: scope `dialogue` also needs a non-blank query. Scope `all` keeps the date-sort rule, because its tag preview does send the sort.
+- D8: the control has its own label key (`search.order`: Order / 순서 / 順序) so it is not named like the filters' sort select.
+- With a language filter, a missing per-language list for a single term means no works (as in the default order), not a network error.
 
 ## Open questions
 None blocking. Recorded defaults the owner may revisit: D5 (exact first in dialogue ascending), D2 (automatic background fill-in), D6 (one shared order), D4 (no highest-number-first), D7 (order applies in scope `all` previews).
