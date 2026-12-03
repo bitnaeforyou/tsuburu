@@ -105,6 +105,7 @@ export const en = {
   'search.sortYear': 'Popular this year',
   'search.orderUsual': 'Usual order',
   'search.orderBestMatch': 'Best match',
+  'search.order': 'Order',
   'search.orderNewest': 'Newest first',
   'search.language': 'Language',
   'search.type': 'Type',

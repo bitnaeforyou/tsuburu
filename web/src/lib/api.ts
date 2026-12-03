@@ -374,8 +374,8 @@ export type DialoguePage = {
 
 export function dialogueSearch(
   q: string,
-  offset = 0,
-  limit = 25,
+  offset: number,
+  limit: number,
   order: Order,
   signal?: AbortSignal,
 ): Promise<DialoguePage> {
