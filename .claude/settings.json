@@ -17,5 +17,17 @@
       "Read(~/.tsuburu-signing/**)",
       "Bash(git push mirror*)"
     ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mkdir -p \"$CLAUDE_PROJECT_DIR/.agent-data/data\" && echo \"export TSUBURU_DATA_DIR=\\\"$CLAUDE_PROJECT_DIR/.agent-data/data\\\"\" >> \"$CLAUDE_ENV_FILE\""
+          }
+        ]
+      }
+    ]
   }
 }
