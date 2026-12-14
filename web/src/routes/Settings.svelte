@@ -9,6 +9,7 @@
   import Backup from '../lib/Backup.svelte'
   import { toDialogue } from '../lib/router'
   import { forget as forgetResults } from '../lib/results.svelte'
+  import { splitTags } from '../lib/tags'
 
   const LANGUAGES = ['all', 'korean', 'japanese', 'english']
   const KINDS = ['all', 'doujinshi', 'manga']
@@ -370,10 +371,10 @@
 
   async function addHome(event: SubmitEvent) {
     event.preventDefault()
-    const tag = homeDraft.trim()
-    if (!tag) return
+    const added = splitTags(homeDraft).filter((tag) => !home.includes(tag))
     homeDraft = ''
-    await saveHome([...home, tag])
+    if (!added.length) return
+    await saveHome([...home, ...added])
   }
 
   let kept = $state<api.KeptCards | null>(null)
