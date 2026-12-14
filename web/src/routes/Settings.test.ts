@@ -1,4 +1,4 @@
-/// Adding first-screen tags, several at once with `or`.
+/// Adding first-screen and hidden tags, several at once with `or`.
 
 import { tick } from 'svelte'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
@@ -9,6 +9,9 @@ import Settings from './Settings.svelte'
 /// Stands in for `PUT /api/home`: answers with what it was sent.
 const saving = vi.hoisted(() => vi.fn(async (tags: string[]) => ({ tags })))
 const stored = vi.hoisted(() => ({ tags: [] as string[] }))
+/// Stands in for `PUT /api/hidden`: answers with what it was sent.
+const hiding = vi.hoisted(() => vi.fn(async (tags: string[]) => ({ tags })))
+const hidden = vi.hoisted(() => ({ tags: [] as string[] }))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
@@ -17,7 +20,7 @@ vi.mock('../lib/Card.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Backup.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/api', async (original) => {
   const real = await original<typeof import('../lib/api')>()
-  // Every other section stays loading; only the first-screen tags answer.
+  // Every other section stays loading; only the first-screen and hidden tags answer.
   const pending = Object.fromEntries(
     Object.entries(real).map(([name, value]) => [
       name,
@@ -28,6 +31,8 @@ vi.mock('../lib/api', async (original) => {
     ...pending,
     homeTags: async () => ({ tags: stored.tags }),
     setHomeTags: (tags: string[]) => saving(tags),
+    hiddenTags: async () => ({ tags: hidden.tags }),
+    setHiddenTags: (tags: string[]) => hiding(tags),
   }
 })
 
@@ -38,10 +43,10 @@ async function settle() {
   }
 }
 
-async function add(draft: string) {
+async function add(draft: string, label = t('home.add')) {
   const screen = render(Settings)
   await settle()
-  const input = screen.getByLabelText(t('home.add'))
+  const input = screen.getByLabelText(label)
   await fireEvent.input(input, { target: { value: draft } })
   await fireEvent.submit(input.closest('form')!)
   await settle()
@@ -76,5 +81,31 @@ describe('adding first-screen tags', () => {
   test('sends nothing for a draft of only or', async () => {
     await add(' or ')
     expect(saving).not.toHaveBeenCalled()
+  })
+})
+
+describe('adding hidden tags', () => {
+  beforeEach(() => {
+    hiding.mockClear()
+    hidden.tags = []
+  })
+
+  test('hides every tag joined by or in one save', async () => {
+    hidden.tags = ['yaoi']
+    await add('guro or tag:scat', t('hidden.add'))
+    expect(hiding).toHaveBeenCalledTimes(1)
+    expect(hiding).toHaveBeenCalledWith(['yaoi', 'guro', 'tag:scat'])
+  })
+
+  test('skips tags already hidden', async () => {
+    hidden.tags = ['guro']
+    await add('guro OR yaoi', t('hidden.add'))
+    expect(hiding).toHaveBeenCalledWith(['guro', 'yaoi'])
+  })
+
+  test('sends nothing when every tag is already hidden', async () => {
+    hidden.tags = ['a', 'b']
+    await add('b or a', t('hidden.add'))
+    expect(hiding).not.toHaveBeenCalled()
   })
 })

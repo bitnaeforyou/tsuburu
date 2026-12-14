@@ -342,10 +342,10 @@
 
   async function addHidden(event: SubmitEvent) {
     event.preventDefault()
-    const tag = hiddenDraft.trim()
-    if (!tag) return
+    const added = splitTags(hiddenDraft).filter((tag) => !hidden.includes(tag))
     hiddenDraft = ''
-    await saveHidden([...hidden, tag])
+    if (!added.length) return
+    await saveHidden([...hidden, ...added])
   }
 
   let home = $state<string[]>([])
@@ -926,7 +926,7 @@
     <h2>{t('hidden.title')}</h2>
     <p class="muted small">{t('hidden.note')}</p>
     <form class="row" onsubmit={addHidden}>
-      <input bind:value={hiddenDraft} placeholder="yaoi" aria-label={t('hidden.add')} />
+      <input bind:value={hiddenDraft} placeholder="yaoi or guro" aria-label={t('hidden.add')} />
       <button type="submit" disabled={hiddenBusy || !hiddenDraft.trim()}>
         {t('hidden.addButton')}
       </button>

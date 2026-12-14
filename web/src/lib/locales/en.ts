@@ -325,7 +325,7 @@ export const en = {
   'sort.idDesc': 'Highest number first',
   'sort.idAsc': 'Lowest number first',
   'hidden.title': 'Tags never to show',
-  'hidden.note': 'Works tagged with any of these are left out of every search and every list, however they were asked for. hitomi has no such setting; this one is yours and stays on this computer.',
+  'hidden.note': 'Works tagged with any of these are left out of every search and every list, however they were asked for. hitomi has no such setting; this one is yours and stays on this computer. Add several at once by joining them with or.',
   'hidden.add': 'Tag to hide',
   'hidden.addButton': 'Hide it',
   'hidden.remove': 'Stop hiding {tag}',
