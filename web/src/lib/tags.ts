@@ -11,3 +11,12 @@ export function split(tag: string): Tag {
   if (tag.startsWith('male:')) return { word: tag.slice(5), who: 'male' }
   return { word: tag, who: null }
 }
+
+/// A bare `or` between words, so `tag:color` or `female:horns` stay whole.
+const OR = /(?:^|\s)or(?=\s|$)/gi
+
+/// Several tags typed as one draft, `a or b`, in the order given and each once.
+export function splitTags(draft: string): string[] {
+  const parts = draft.split(OR).map((part) => part.trim())
+  return [...new Set(parts.filter((part) => part !== ''))]
+}
