@@ -323,7 +323,7 @@ export const ja: Messages = {
   'sort.idDesc': '番号の大きい順',
   'sort.idAsc': '番号の小さい順',
   'hidden.title': '絶対に表示しないタグ',
-  'hidden.note': 'ここに書いたタグが付いた作品は、どう検索してもすべての一覧から外れます。hitomi にはない設定で、このコンピュータにだけ残ります。',
+  'hidden.note': 'ここに書いたタグが付いた作品は、どう検索してもすべての一覧から外れます。hitomi にはない設定で、このコンピュータにだけ残ります。or でつなげば一度に複数追加できます。',
   'hidden.add': '隠すタグ',
   'hidden.addButton': '隠す',
   'hidden.remove': '{tag} の非表示を解除',

@@ -323,7 +323,7 @@ export const ko: Messages = {
   'sort.idDesc': '번호 큰 순',
   'sort.idAsc': '번호 작은 순',
   'hidden.title': '절대 안 보여줄 태그',
-  'hidden.note': '여기 적힌 태그가 붙은 작품은 어떻게 검색하든 모든 목록에서 빠집니다. hitomi에는 없는 설정이고, 이 컴퓨터에만 남습니다.',
+  'hidden.note': '여기 적힌 태그가 붙은 작품은 어떻게 검색하든 모든 목록에서 빠집니다. hitomi에는 없는 설정이고, 이 컴퓨터에만 남습니다. 여러 개는 or로 이어 한 번에 추가할 수 있습니다.',
   'hidden.add': '숨길 태그',
   'hidden.addButton': '숨기기',
   'hidden.remove': '{tag} 숨김 해제',
