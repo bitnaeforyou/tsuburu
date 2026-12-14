@@ -897,7 +897,7 @@
     <h2>{t('home.title')}</h2>
     <p class="muted small">{t('home.note')}</p>
     <form class="row" onsubmit={addHome}>
-      <input bind:value={homeDraft} placeholder="female:glasses" aria-label={t('home.add')} />
+      <input bind:value={homeDraft} placeholder="female:glasses or tag:full_color" aria-label={t('home.add')} />
       <button type="submit" disabled={homeBusy || !homeDraft.trim()}>
         {t('home.addButton')}
       </button>
