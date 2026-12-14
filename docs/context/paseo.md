@@ -29,3 +29,7 @@ All agents run in bypassPermissions mode. Reviewers are archived after their rep
 ## Message route
 
 Owner <-> Aside liaison <-> conductor. Anything the owner must see or approve goes through the liaison.
+
+## Pushing
+
+The conductor may push `main` to `origin` once the work is verified (the Verification commands in `CLAUDE.md` pass), reviewed where the workflow calls for review, and a `git grep` over tracked files for private strings (account names, emails, home paths, private URLs, tokens) comes back empty. Pushing `main` to `origin` also publishes it through the `Mirror` workflow. Tags, releases and anything else that touches the mirror go to the owner through the Aside liaison.
