@@ -1,6 +1,8 @@
 #!/bin/sh
-# Double-click this file. If macOS refuses the first time, right-click it and
-# choose Open instead — that is the one-time permission for an unsigned app.
+# Double-click this file. If macOS refuses the first time, that is the
+# one-time permission for an unsigned app: on macOS 15 and later click Done,
+# then System Settings > Privacy & Security > Open Anyway within about an hour;
+# on macOS 14 and earlier, right-click it and choose Open instead.
 #
 # It clears the quarantine flag the browser puts on downloads, then starts
 # tsuburu. Nothing is installed and nothing outside this folder is touched.
