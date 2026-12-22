@@ -62,9 +62,13 @@ impl AllowedHosts {
     /// # Errors
     ///
     /// [`InvalidHostName`] for the first entry no `Host` could ever equal:
-    /// one with a scheme, a path, a wildcard, a bracketed address, a space
-    /// inside, or a character other than an ASCII letter, digit, `-`, `.` or
-    /// `_` (a browser sends a non-ASCII name in its `xn--` form).
+    /// one with a scheme, a path, a wildcard, a space inside, or a character
+    /// other than an ASCII letter, digit, `-`, `.` or `_` (a browser sends a
+    /// non-ASCII name in its `xn--` form); one with an empty label, such as
+    /// the `.tsuburu.lan` other tools read as "and its subdomains" (a single
+    /// trailing dot is kept); one whose last label is all digits, which a
+    /// browser reads as an address. An IP address, with or without brackets
+    /// or a port, is refused too: every address is answered already.
     pub fn parse<I, S>(entries: I) -> Result<Self, InvalidHostName>
     where
         I: IntoIterator<Item = S>,
@@ -77,8 +81,8 @@ impl AllowedHosts {
                 continue;
             }
             let name = host_of(entry).to_ascii_lowercase();
-            if entry.starts_with('[') || name.is_empty() || !name.chars().all(is_name_char) {
-                return Err(InvalidHostName { entry: entry.to_string() });
+            if let Some(reason) = why_never_matched(entry, &name) {
+                return Err(InvalidHostName { entry: entry.to_string(), reason });
             }
             names.push(name);
         }
@@ -105,10 +109,38 @@ fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')
 }
 
+/// Why no `Host` would ever equal `name`, the port-less `entry`, if so.
+fn why_never_matched(entry: &str, name: &str) -> Option<NeverMatched> {
+    // `fe80::1` loses its last group to port stripping, so it is tried whole.
+    if entry.parse::<std::net::IpAddr>().is_ok() || name.parse::<std::net::IpAddr>().is_ok() {
+        return Some(NeverMatched::IpAddress);
+    }
+    if entry.starts_with('[') || name.is_empty() || !name.chars().all(is_name_char) {
+        return Some(NeverMatched::NotAName);
+    }
+    let labels = name.strip_suffix('.').unwrap_or(name);
+    if labels.split('.').any(str::is_empty) {
+        return Some(NeverMatched::EmptyLabel);
+    }
+    if labels.rsplit('.').next().is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit())) {
+        return Some(NeverMatched::NumericLastLabel);
+    }
+    None
+}
+
 /// An entry given to [`AllowedHosts::parse`] that is not a bare host name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidHostName {
     entry: String,
+    reason: NeverMatched,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NeverMatched {
+    NotAName,
+    EmptyLabel,
+    NumericLastLabel,
+    IpAddress,
 }
 
 impl InvalidHostName {
@@ -120,13 +152,31 @@ impl InvalidHostName {
 
 impl std::fmt::Display for InvalidHostName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "`{}` can never match a request's host; give a bare host name such as \
-             tsuburu.example.lan, without a scheme, path, wildcard or brackets \
-             (a non-ASCII name in its xn-- form)",
-            self.entry
-        )
+        let entry = &self.entry;
+        match self.reason {
+            NeverMatched::NotAName => write!(
+                f,
+                "`{entry}` can never match a request's host; give a bare host name such as \
+                 tsuburu.example.lan, without a scheme, path, wildcard or brackets \
+                 (a non-ASCII name in its xn-- form)"
+            ),
+            NeverMatched::EmptyLabel => write!(
+                f,
+                "`{entry}` has an empty label, so it can never match a request's host; \
+                 subdomains are not matched, so list each name on its own, such as \
+                 tsuburu.example.lan"
+            ),
+            NeverMatched::NumericLastLabel => write!(
+                f,
+                "`{entry}` ends in a number, so a browser never sends it as a name; give a \
+                 host name such as tsuburu.example.lan, not a port"
+            ),
+            NeverMatched::IpAddress => write!(
+                f,
+                "`{entry}` is an IP address, which needs no entry: every address is already \
+                 answered"
+            ),
+        }
     }
 }
 
@@ -530,14 +580,52 @@ mod tests {
             "*.lan",
             "\u{3064}\u{3076}\u{308b}.lan",
             "tsu buru.lan",
-            "[fe80::1]",
+            "[tsuburu.lan]",
         ] {
             let err = AllowedHosts::parse(["ok.lan", entry]).unwrap_err();
             let text = err.to_string();
             assert!(text.contains(entry), "{entry}: {text}");
             assert!(text.contains("tsuburu.example.lan"), "{entry}: {text}");
         }
-        assert!(AllowedHosts::parse(["xn--l8j5f.lan", "my_app", "10.0.0.2"]).is_ok());
+        assert!(AllowedHosts::parse(["xn--l8j5f.lan", "my_app", "tsuburu.lan."]).is_ok());
+    }
+
+    /// `.tsuburu.lan` is how other tools say "and its subdomains"; here no
+    /// name with an empty label is ever sent, so it would match nothing.
+    #[test]
+    fn an_entry_with_an_empty_label_is_refused() {
+        for entry in [".tsuburu.lan", "a..lan", ".", "tsuburu.lan.."] {
+            let err = AllowedHosts::parse([entry]).unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(entry), "{entry}: {text}");
+            assert!(text.contains("subdomains are not matched"), "{entry}: {text}");
+        }
+        let trailing_dot = AllowedHosts::parse(["tsuburu.lan."]).unwrap();
+        assert!(trailing_dot.admits("tsuburu.lan."));
+        assert!(!trailing_dot.admits("tsuburu.lan"));
+    }
+
+    /// A browser reads a host ending in a number as an IPv4 address, or
+    /// refuses it, so it never sends one as a name.
+    #[test]
+    fn an_entry_ending_in_a_number_is_refused() {
+        for entry in ["8443", "tsuburu.1", "tsuburu.1."] {
+            let err = AllowedHosts::parse([entry]).unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(entry), "{entry}: {text}");
+            assert!(text.contains("not a port"), "{entry}: {text}");
+        }
+        assert!(AllowedHosts::parse(["tsuburu.lan1", "1tsuburu.lan"]).is_ok());
+    }
+
+    #[test]
+    fn an_ip_address_entry_is_refused_as_needless() {
+        for entry in ["fe80::1", "[fe80::1]", "[fe80::1]:8420", "192.168.1.5", "192.168.1.5:8420"] {
+            let err = AllowedHosts::parse([entry]).unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(entry), "{entry}: {text}");
+            assert!(text.contains("every address is already answered"), "{entry}: {text}");
+        }
     }
 
     #[test]
