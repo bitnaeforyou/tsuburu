@@ -29,7 +29,7 @@ services:
     # an unprivileged port, and nothing in it should gain privileges later.
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=256m
     cap_drop:
       - ALL
     security_opt:
