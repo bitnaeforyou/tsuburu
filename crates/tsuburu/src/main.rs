@@ -29,6 +29,13 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
 
+        /// A name to answer to when listening on the network, besides any
+        /// IP address and `localhost` - the name a reverse proxy forwards,
+        /// for one. Repeat it for more; names in `TSUBURU_ALLOW_HOSTS`,
+        /// comma-separated, count too. Ignored when listening on loopback.
+        #[arg(long = "allow-host", value_name = "NAME")]
+        allow_hosts: Vec<String>,
+
         /// 브라우저를 자동으로 열지 않는다.
         #[arg(long)]
         no_open: bool,
@@ -99,6 +106,7 @@ async fn main() -> Result<()> {
     let command = cli.command.unwrap_or(Command::Serve {
         port: 8420,
         host: "127.0.0.1".into(),
+        allow_hosts: Vec::new(),
         no_open: false,
         warm_levels: WARM_LEVELS,
     });
@@ -108,8 +116,9 @@ async fn main() -> Result<()> {
     let cfg = Config::default();
 
     match command {
-        Command::Serve { port, host, no_open, warm_levels } => {
-            serve(cfg, host, port, no_open, warm_levels).await?;
+        Command::Serve { port, host, allow_hosts, no_open, warm_levels } => {
+            let allowed_hosts = allowed_host_names(&allow_hosts, allow_hosts_env()?.as_deref());
+            serve(cfg, Listen { host, port, allowed_hosts }, no_open, warm_levels).await?;
         }
 
         Command::Search { query, limit } => {
@@ -265,14 +274,46 @@ async fn main() -> Result<()> {
 /// 2면 300개 남짓을 받는다.
 const WARM_LEVELS: usize = 2;
 
-async fn serve(
-    cfg: Config,
+/// Names to answer to on a network besides those given with `--allow-host`,
+/// comma-separated. Read once at start, so a container sets it in its
+/// environment.
+const ALLOW_HOSTS_ENV: &str = "TSUBURU_ALLOW_HOSTS";
+
+/// The value of [`ALLOW_HOSTS_ENV`], if it is set.
+fn allow_hosts_env() -> Result<Option<String>> {
+    match std::env::var(ALLOW_HOSTS_ENV) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("{ALLOW_HOSTS_ENV} is not valid UTF-8")
+        }
+    }
+}
+
+/// The names given with `--allow-host`, followed by the comma-separated ones
+/// in `env`, the value of [`ALLOW_HOSTS_ENV`]. Blank entries are dropped.
+fn allowed_host_names(flags: &[String], env: Option<&str>) -> Vec<String> {
+    let from_env = env.into_iter().flat_map(|value| value.split(','));
+    flags
+        .iter()
+        .map(String::as_str)
+        .chain(from_env)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Where the server listens and which names it answers to there.
+struct Listen {
     host: String,
     port: u16,
-    no_open: bool,
-    warm_levels: usize,
-) -> Result<()> {
+    allowed_hosts: Vec<String>,
+}
+
+async fn serve(cfg: Config, listen: Listen, no_open: bool, warm_levels: usize) -> Result<()> {
     use std::sync::Arc;
+    let Listen { host, port, allowed_hosts } = listen;
 
     // Opening the stores, the sweep and the model is the same work on a
     // desktop and on a phone, so it lives in one place.
@@ -295,7 +336,9 @@ async fn serve(
     let listener = bind(&host, port).await?;
     let addr = listener.local_addr().context("could not read the local address")?;
     let reach = reach_of(addr);
-    let app = tsuburu_server::router(Arc::clone(&state), reach);
+    let allowed_hosts = tsuburu_server::guard::AllowedHosts::new(&allowed_hosts);
+    let app =
+        tsuburu_server::router_with_allowed_hosts(Arc::clone(&state), reach, allowed_hosts.clone());
 
     // 상위 노드 예열은 배경에서 돌린다. 서버 기동을 막지 않는다.
     if warm_levels > 0 {
@@ -308,6 +351,8 @@ async fn serve(
     println!("tsuburu is running at {url}");
     if reach == tsuburu_server::guard::Reach::Network {
         println!("listening on {addr} - anything that can reach this machine can open it");
+    } else if !allowed_hosts.is_empty() {
+        println!("--allow-host and {ALLOW_HOSTS_ENV} change nothing on loopback; ignoring them");
     }
     println!("press ctrl+c to stop");
 
@@ -635,6 +680,44 @@ mod tests {
 
     fn at(addr: &str) -> SocketAddr {
         addr.parse().unwrap()
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn allow_host_can_be_given_more_than_once() {
+        let cli = Cli::try_parse_from([
+            "tsuburu",
+            "serve",
+            "--allow-host",
+            "tsuburu.lan",
+            "--allow-host=proxy.example",
+        ])
+        .unwrap();
+        let Some(Command::Serve { allow_hosts, .. }) = cli.command else {
+            panic!("not serve");
+        };
+        assert_eq!(allow_hosts, names(&["tsuburu.lan", "proxy.example"]));
+
+        let cli = Cli::try_parse_from(["tsuburu", "serve"]).unwrap();
+        let Some(Command::Serve { allow_hosts, .. }) = cli.command else {
+            panic!("not serve");
+        };
+        assert!(allow_hosts.is_empty());
+    }
+
+    #[test]
+    fn the_flag_and_the_environment_are_combined() {
+        let flags = names(&["tsuburu.lan"]);
+        assert_eq!(
+            allowed_host_names(&flags, Some("proxy.example, other.lan,,")),
+            names(&["tsuburu.lan", "proxy.example", "other.lan"])
+        );
+        assert_eq!(allowed_host_names(&flags, None), names(&["tsuburu.lan"]));
+        assert_eq!(allowed_host_names(&[], Some("a.lan")), names(&["a.lan"]));
+        assert!(allowed_host_names(&[], Some(" , ")).is_empty());
     }
 
     #[test]
