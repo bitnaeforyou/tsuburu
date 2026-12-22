@@ -189,11 +189,13 @@ jobs:
           path: mobile/dist/*.ipa
 
   release:
-    needs: [build, image, ios]
-    # Each half of the pair skips what the other half builds, so a skipped
-    # job is the normal case and only a failed one stops the release.
+    needs: [where, build, image, ios]
+    # Only the public half builds anything to publish; the private half's
+    # APK goes up from the maintainer's machine, so there this job would
+    # find nothing and fail. On the public half a failed build stops it.
     if: >-
-      always() && startsWith(github.ref, 'refs/tags/')
+      always() && needs.where.outputs.public == 'true'
+      && startsWith(github.ref, 'refs/tags/')
       && needs.build.result != 'failure' && needs.image.result != 'failure'
       && needs.ios.result != 'failure'
     runs-on: ubuntu-latest
