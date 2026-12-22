@@ -11,6 +11,7 @@
   import Keyword from './routes/Keyword.svelte'
   import AgeGate from './lib/AgeGate.svelte'
   import { i18n } from './lib/i18n.svelte'
+  import { stopHiddenModel } from './lib/meaning'
 
   let route = $state<Route>(parse(location.hash))
 
@@ -19,6 +20,10 @@
     document.documentElement.lang = i18n.locale
   })
   let confirmed = $state(kept('tsuburu.age') === 'ok')
+
+  $effect(() => {
+    stopHiddenModel().catch((cause) => console.warn('the hidden meaning model could not be switched off', cause))
+  })
 
   $effect(() => {
     const onHash = () => (route = parse(location.hash))

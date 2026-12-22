@@ -2,6 +2,7 @@
   import { untrack } from 'svelte'
   import type { Mode, Scope, Sort, SearchState } from './router'
   import * as api from './api'
+  import { meaningSearchOffered } from './meaning'
   import { kindName, number, t, type Key } from './i18n.svelte'
   import ViewToggle from './ViewToggle.svelte'
   import { forget, recent, remember as rememberSearch } from './recent'
@@ -270,7 +271,7 @@
       {/if}
 
       <!-- Only the dialogue can be asked either way, so only there is it asked. -->
-      {#if params.scope === 'dialogue'}
+      {#if meaningSearchOffered && params.scope === 'dialogue'}
         <label>
           <span>{t('dialogue.mode')}</span>
           <select

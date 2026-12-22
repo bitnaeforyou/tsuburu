@@ -43,6 +43,7 @@ export const ko: Messages = {
 
   'settings.advanced': '거의 쓸 일 없는 것들',
   'settings.advancedNote': '남이 만들어 둔 코퍼스, 그리고 위의 것 대신 직접 돌리는 임베딩 서버.',
+  'settings.advancedNoteCorpus': '남이 만들어 둔 코퍼스.',
 
   'common.loading': '불러오는 중…',
   'common.loadMore': '더 보기',

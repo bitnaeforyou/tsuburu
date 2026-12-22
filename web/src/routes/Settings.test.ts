@@ -158,3 +158,12 @@ describe('the update panel', () => {
     expect(screen.queryByText(t('update.none'))).toBeNull()
   })
 })
+
+describe('meaning search', () => {
+  test('has no switch while it is not offered', async () => {
+    const screen = render(Settings)
+    await settle()
+    expect(screen.queryByText(t('model.title'))).toBeNull()
+    expect(screen.queryByText(t('dialogue.pack'))).toBeNull()
+  })
+})

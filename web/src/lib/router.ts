@@ -3,6 +3,7 @@
 // 정렬과 필터도 해시에 담는다. 그래야 뒤로가기와 새로고침, 링크 공유가
 // 사용자가 기대하는 대로 동작한다.
 
+import { meaningSearchOffered } from './meaning'
 import { isOrder, preferred, type Order } from './preferences'
 
 export type Sort = 'date' | 'today' | 'week' | 'month' | 'year'
@@ -41,7 +42,7 @@ export type Route =
   | { name: 'keyword'; word: string }
 
 const SORTS: Sort[] = ['date', 'today', 'week', 'month', 'year']
-const MODES: Mode[] = ['words', 'meaning']
+const MODES: Mode[] = meaningSearchOffered ? ['words', 'meaning'] : ['words']
 const SCOPES: Scope[] = ['all', 'hitomi', 'local', 'dialogue']
 
 function asScope(value: string | null): Scope {

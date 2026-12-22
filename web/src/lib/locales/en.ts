@@ -44,6 +44,7 @@ export const en = {
   'settings.advanced': 'Things you almost certainly do not need',
   'settings.advancedNote':
     'A corpus somebody else built, and an embedding server of your own instead of the one above.',
+  'settings.advancedNoteCorpus': 'A corpus somebody else built.',
 
   'common.loading': 'Loading…',
   'common.loadMore': 'Load more',

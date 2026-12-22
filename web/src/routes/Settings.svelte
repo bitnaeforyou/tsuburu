@@ -8,6 +8,7 @@
   import ErrorNote from '../lib/ErrorNote.svelte'
   import Backup from '../lib/Backup.svelte'
   import { toDialogue } from '../lib/router'
+  import { meaningSearchOffered } from '../lib/meaning'
   import { forget as forgetResults } from '../lib/results.svelte'
   import { splitTags } from '../lib/tags'
 
@@ -62,6 +63,7 @@
   // saying so. Asked unconditionally: turning it on answers before the first
   // byte moves, so what it says at that moment is no guide to what to do next.
   $effect(() => {
+    if (!meaningSearchOffered) return
     void refreshModel()
     const timer = setInterval(() => void refreshModel(), 1000)
     return () => clearInterval(timer)
@@ -125,7 +127,7 @@
   }
 
   $effect(() => {
-    void api.getPack().then((p) => (pack = p)).catch(() => {})
+    if (meaningSearchOffered) void api.getPack().then((p) => (pack = p)).catch(() => {})
     void loadCache()
   })
 
@@ -517,7 +519,7 @@
        whether anybody builds a model server for this machine - nobody does
        for a phone. Hiding it with the sweep gave the right answer for the
        wrong reason, and would go on hiding it if a phone build appeared. -->
-  {#if !model || model.supported}
+  {#if meaningSearchOffered && (!model || model.supported)}
     <section class="panel switch">
         <div class="row">
           <div>
@@ -738,7 +740,7 @@
               {t('dialogue.cacheSummary', {
                 works: number(cache.total),
                 size: formatBytes(cache.bytes),
-              })}{cache.vectors > 0
+              })}{meaningSearchOffered && cache.vectors > 0
                 ? ` · ${t('dialogue.cacheVectors', { n: number(cache.vectors) })}`
                 : ''}
             </span>
@@ -833,7 +835,9 @@
   {#if !status || status.recognition}
     <details class="advanced">
       <summary>{t('settings.advanced')}</summary>
-      <p class="muted small">{t('settings.advancedNote')}</p>
+      <p class="muted small">
+        {meaningSearchOffered ? t('settings.advancedNote') : t('settings.advancedNoteCorpus')}
+      </p>
       <form onsubmit={submitArtifact}>
         <h2>{t('dialogue.artifact')}</h2>
         <p class="muted small">{t('dialogue.artifactNote')}</p>
@@ -864,32 +868,34 @@
           <p class="muted small">{artifactResult}</p>
         {/if}
       </form>
-      <form onsubmit={(e) => { e.preventDefault(); void savePack() }}>
-        <h2>{t('dialogue.pack')}</h2>
-        <p class="muted small">{t('dialogue.packNote')}</p>
-        {#if pack}
-          <div class="row">
-            <input bind:value={pack.url} aria-label={t('dialogue.packUrl')} />
-            <input bind:value={pack.model} aria-label={t('dialogue.packModel')} />
-            <button type="submit" disabled={packBusy}>{t('dialogue.packSave')}</button>
-          </div>
-        {/if}
-        {#if packBusy}
-          <p class="muted small">{t('dialogue.packAsking')}</p>
-        {:else if packCheck}
-          <p class="muted small">
-            {packCheck.ok ? '✓' : '✗'}
-            {t('dialogue.packResult', {
-              cosine: packCheck.cosine.toFixed(3),
-              gallery: packCheck.sample_gallery,
-              page: packCheck.sample_page + 1,
-              note: packCheck.note,
-            })}
-          </p>
-        {:else if packError}
-          <p class="muted small">{packError}</p>
-        {/if}
-      </form>
+      {#if meaningSearchOffered}
+        <form onsubmit={(e) => { e.preventDefault(); void savePack() }}>
+          <h2>{t('dialogue.pack')}</h2>
+          <p class="muted small">{t('dialogue.packNote')}</p>
+          {#if pack}
+            <div class="row">
+              <input bind:value={pack.url} aria-label={t('dialogue.packUrl')} />
+              <input bind:value={pack.model} aria-label={t('dialogue.packModel')} />
+              <button type="submit" disabled={packBusy}>{t('dialogue.packSave')}</button>
+            </div>
+          {/if}
+          {#if packBusy}
+            <p class="muted small">{t('dialogue.packAsking')}</p>
+          {:else if packCheck}
+            <p class="muted small">
+              {packCheck.ok ? '✓' : '✗'}
+              {t('dialogue.packResult', {
+                cosine: packCheck.cosine.toFixed(3),
+                gallery: packCheck.sample_gallery,
+                page: packCheck.sample_page + 1,
+                note: packCheck.note,
+              })}
+            </p>
+          {:else if packError}
+            <p class="muted small">{packError}</p>
+          {/if}
+        </form>
+      {/if}
     </details>
   {/if}
 
