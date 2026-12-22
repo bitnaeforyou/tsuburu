@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Only the two directories files leave the app from: exported shards and
+     backups for the share sheet, and a fetched update for the installer.
+     Both sit under the app's cache directory, which is TSUBURU_CACHE_DIR. -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-  <external-path name="my_images" path="." />
-  <cache-path name="my_cache_images" path="." />
+  <cache-path name="shards" path="shards/" />
+  <cache-path name="update" path="update/" />
 </paths>

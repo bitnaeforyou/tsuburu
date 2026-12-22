@@ -505,8 +505,8 @@ impl Updater {
 
     /// Fetches the phone package and opens the installer on it.
     ///
-    /// It goes in the cache directory because that is the one place the
-    /// `FileProvider` in the Android project is already told it may share
+    /// It goes in `update` under the cache directory because that is one of
+    /// the two places the `FileProvider` in the Android project may share
     /// from, and because a package that has been installed is rubbish.
     #[cfg(target_os = "android")]
     async fn hand_to_installer(self: &Arc<Self>) -> Result<Applied, UpdateError> {

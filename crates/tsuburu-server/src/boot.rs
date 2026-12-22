@@ -126,8 +126,8 @@ pub async fn assemble(cfg: Config) -> Result<Arc<AppState>, BootError> {
 ///
 /// On a phone there is no folder a reader can open - an app's own storage is
 /// reachable by nothing else on the device - so the file leaves through the
-/// share sheet, and the one directory the file provider may serve out of is
-/// the cache. Staging it there also means a phone short of space reclaims
+/// share sheet, and the file provider serves only this `shards` directory
+/// (and the update's) out of the cache. Staging it there also means a phone short of space reclaims
 /// copies of files that have already been sent somewhere, which costs an
 /// export rather than any data.
 fn shards_dir(data: &std::path::Path) -> std::path::PathBuf {

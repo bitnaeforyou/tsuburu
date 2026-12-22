@@ -48,9 +48,9 @@ pub fn run() {
                 unsafe { std::env::set_var("TSUBURU_DATA_DIR", &dir) };
                 tracing::info!(path = %dir.display(), "keeping things here");
             }
-            // The update puts the package it fetched here: it is the one
-            // directory the FileProvider is allowed to share out of, which is
-            // how the system installer gets to read it.
+            // Exported files and a fetched update are staged under here, in
+            // the `shards` and `update` directories the FileProvider may share
+            // out of, which is how the share sheet and the installer read them.
             if let Ok(dir) = app.path().app_cache_dir() {
                 std::fs::create_dir_all(&dir).ok();
                 // SAFETY: as above - nothing else is running yet.

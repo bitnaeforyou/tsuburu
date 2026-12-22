@@ -20,6 +20,10 @@ use tsuburu_host::android::{
 
 const PACKAGE: &str = "application/vnd.android.package-archive";
 
+/// `PackageManager.MATCH_DEFAULT_ONLY | PackageManager.MATCH_SYSTEM_ONLY`:
+/// only what `startActivity` would accept, and only from the system image.
+const SYSTEM_DEFAULT_ONLY: i32 = 0x0001_0000 | 0x0010_0000;
+
 /// Opens the installer on `apk`.
 ///
 /// Says whether the installer was opened. A reader who has not allowed this
@@ -76,17 +80,75 @@ fn ask(env: &mut JNIEnv, apk: &Path) -> Result<bool, String> {
         &[JValue::Object(&uri), JValue::Object(&kind)],
     )
     .map_err(|e| e.to_string())?;
+    // Addressed to the system installer by name. Left implicit, any app that
+    // claims the package type could be picked, and the read grant would hand
+    // it the package.
+    let installer = system_installer(env, &context, &intent)?;
+    let installer = text(env, &installer)?;
+    env.call_method(
+        &intent,
+        "setPackage",
+        "(Ljava/lang/String;)Landroid/content/Intent;",
+        &[JValue::Object(&installer)],
+    )
+    .map_err(|e| e.to_string())?;
     add_flags(env, &intent, GRANT_READ | NEW_TASK)?;
 
     start(env, &context, &intent)?;
     Ok(true)
 }
 
-fn may_install(env: &mut JNIEnv, context: &JObject) -> Result<bool, String> {
-    let packages = env
-        .call_method(context, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])
+/// The package of the installer that came with the phone.
+///
+/// Its name differs between vendors (`com.android.packageinstaller`,
+/// `com.google.android.packageinstaller`, ...), so it is asked for rather
+/// than written down. Seeing it at all on Android 11 and later takes the
+/// `<queries>` entry in the manifest.
+fn system_installer(
+    env: &mut JNIEnv,
+    context: &JObject,
+    intent: &JObject,
+) -> Result<String, String> {
+    let packages = package_manager(env, context)?;
+    let found = env
+        .call_method(
+            &packages,
+            "queryIntentActivities",
+            "(Landroid/content/Intent;I)Ljava/util/List;",
+            &[JValue::Object(intent), JValue::Int(SYSTEM_DEFAULT_ONLY)],
+        )
         .and_then(|value| value.l())
         .map_err(|e| e.to_string())?;
+    let count = env
+        .call_method(&found, "size", "()I", &[])
+        .and_then(|value| value.i())
+        .map_err(|e| e.to_string())?;
+    if count == 0 {
+        return Err("this phone has no system installer to open the update with".into());
+    }
+    let first = env
+        .call_method(&found, "get", "(I)Ljava/lang/Object;", &[JValue::Int(0)])
+        .and_then(|value| value.l())
+        .map_err(|e| e.to_string())?;
+    let activity = env
+        .get_field(&first, "activityInfo", "Landroid/content/pm/ActivityInfo;")
+        .and_then(|value| value.l())
+        .map_err(|e| e.to_string())?;
+    let name = env
+        .get_field(&activity, "packageName", "Ljava/lang/String;")
+        .and_then(|value| value.l())
+        .map_err(|e| e.to_string())?;
+    env.get_string(&name.into()).map(Into::into).map_err(|e| e.to_string())
+}
+
+fn package_manager<'a>(env: &mut JNIEnv<'a>, context: &JObject) -> Result<JObject<'a>, String> {
+    env.call_method(context, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])
+        .and_then(|value| value.l())
+        .map_err(|e| e.to_string())
+}
+
+fn may_install(env: &mut JNIEnv, context: &JObject) -> Result<bool, String> {
+    let packages = package_manager(env, context)?;
     // Only Android 8 and later asks; below it the permission alone is enough
     // and the method is not there to be called.
     match env.call_method(&packages, "canRequestPackageInstalls", "()Z", &[]) {
