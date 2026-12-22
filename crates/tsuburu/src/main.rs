@@ -370,7 +370,7 @@ async fn bind(host: &str, port: u16) -> Result<tokio::net::TcpListener> {
 /// Who can reach a server bound to `addr`. Read from the bound socket rather
 /// than from `--host`, so a name such as `localhost` counts by what it bound.
 fn reach_of(addr: std::net::SocketAddr) -> tsuburu_server::guard::Reach {
-    if addr.ip().is_loopback() {
+    if addr.ip().to_canonical().is_loopback() {
         tsuburu_server::guard::Reach::ThisMachine
     } else {
         tsuburu_server::guard::Reach::Network
@@ -379,14 +379,23 @@ fn reach_of(addr: std::net::SocketAddr) -> tsuburu_server::guard::Reach {
 
 /// The address to print and open for a server bound to `addr`.
 ///
-/// Nobody can open `http://0.0.0.0/`, so a wider bind is opened by its
-/// loopback address. A listener on `::1` alone does not answer `127.0.0.1`.
+/// Nobody can open `http://0.0.0.0/`, so an unspecified bind is opened by a
+/// loopback address it answers; any other bind is opened by itself, since a
+/// listener on one address does not answer another.
 fn url_for(addr: std::net::SocketAddr) -> String {
-    if addr.ip() == std::net::Ipv6Addr::LOCALHOST {
-        format!("http://[::1]:{}/", addr.port())
-    } else {
-        format!("http://127.0.0.1:{}/", addr.port())
-    }
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let open = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => {
+            SocketAddr::new(Ipv4Addr::LOCALHOST.into(), addr.port())
+        }
+        // `[::1]` rather than `127.0.0.1`: Windows binds `[::]` IPv6-only by
+        // default, while `::1` answers on every platform once `[::]` is bound.
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            SocketAddr::new(Ipv6Addr::LOCALHOST.into(), addr.port())
+        }
+        _ => addr,
+    };
+    format!("http://{open}/")
 }
 
 /// 포맷 변경과 네트워크 오류를 구분해 안내한다(스펙 7절).
@@ -611,13 +620,16 @@ mod tests {
         assert_eq!(reach_of(at("0.0.0.0:8420")), Reach::Network);
         assert_eq!(reach_of(at("[::]:8420")), Reach::Network);
         assert_eq!(reach_of(at("192.168.1.5:8420")), Reach::Network);
+        assert_eq!(reach_of(at("[::ffff:127.0.0.1]:8420")), Reach::ThisMachine);
     }
 
     #[test]
-    fn the_address_to_open_is_one_the_listener_answers() {
+    fn the_bound_address_is_opened_unless_it_is_unspecified() {
         assert_eq!(url_for(at("127.0.0.1:8420")), "http://127.0.0.1:8420/");
-        assert_eq!(url_for(at("0.0.0.0:8420")), "http://127.0.0.1:8420/");
-        assert_eq!(url_for(at("192.168.1.5:8420")), "http://127.0.0.1:8420/");
+        assert_eq!(url_for(at("127.0.0.2:8420")), "http://127.0.0.2:8420/");
+        assert_eq!(url_for(at("192.168.1.5:8420")), "http://192.168.1.5:8420/");
         assert_eq!(url_for(at("[::1]:8421")), "http://[::1]:8421/");
+        assert_eq!(url_for(at("0.0.0.0:8420")), "http://127.0.0.1:8420/");
+        assert_eq!(url_for(at("[::]:8420")), "http://[::1]:8420/");
     }
 }
