@@ -182,7 +182,7 @@ async fn search_word(
     // A term that names who it is about, or an artist, has no key in the
     // index; hitomi keeps it as a list instead.
     if let Some(url) = cfg.term_list_url(&word.to_lowercase(), "all") {
-        let listed = nozomi::missing_term_is_empty(nozomi::all_ids(fetcher, &url).await)?;
+        let listed = nozomi::empty_if_missing(nozomi::all_ids(fetcher, &url).await)?;
         let mut ids = nozomi::decode_ids(&listed);
         if let Some(limit) = limit {
             ids.truncate(limit);
@@ -278,7 +278,7 @@ pub async fn search_page(
         // couple of hundred bytes rather than the whole of it.
         if let Some(url) = cfg.term_list_url(&term.to_lowercase(), language) {
             let total =
-                nozomi::missing_term_is_empty(nozomi::count_without(fetcher, &url, hidden).await)?;
+                nozomi::empty_if_missing(nozomi::count_without(fetcher, &url, hidden).await)?;
             // A list hitomi does not have counts as none, and asking it for a
             // page as well would only be answered 404 a second time.
             if total == 0 {
@@ -308,7 +308,7 @@ pub async fn search_page(
     };
     let mut ids = match &language_list {
         Some(url) => {
-            let listed = nozomi::missing_term_is_empty(nozomi::all_ids(fetcher, url).await)?;
+            let listed = nozomi::empty_if_missing(nozomi::all_ids(fetcher, url).await)?;
             let mut ids = nozomi::decode_ids(&listed);
             for term in &query.exclude {
                 ids = difference(&ids, &search_term(fetcher, cfg, version, term, None).await?);

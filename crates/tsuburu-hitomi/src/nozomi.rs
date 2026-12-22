@@ -119,14 +119,16 @@ impl Config {
     }
 }
 
-/// Reads a term's own list as no works when hitomi has no list of that name.
+/// Turns the 404 hitomi answers for a term list it does not carry into no
+/// works, and leaves every other result as it was.
 ///
-/// hitomi answers 404 for a tag, artist or series it does not carry, and in
-/// a language a name has no works in, which is an answer, the same one a bare
-/// word missing from the index gives. Every other failure is hitomi not
-/// answering and stays an error. Only for [`Config::term_list_url`] lists:
-/// a sort or type list that is gone is not "nothing found".
-pub fn missing_term_is_empty<T: Default>(read: Result<T, SearchError>) -> Result<T, SearchError> {
+/// hitomi answers 404 for a tag, artist, group, series or character it does
+/// not carry, and in a language a name has no works in, which is an answer,
+/// the same one a bare word missing from the index gives. Every other failure
+/// is hitomi not answering and stays an error. Only for lists built by
+/// [`Config::term_list_url`]: a sort or type list that is gone is not
+/// "nothing found".
+pub(crate) fn empty_if_missing<T: Default>(read: Result<T, SearchError>) -> Result<T, SearchError> {
     match read {
         Err(SearchError::Fetch(FetchError::Status(404))) => Ok(T::default()),
         other => other,
@@ -302,11 +304,11 @@ mod tests {
     #[test]
     fn only_a_missing_term_list_reads_as_no_works() {
         let status = |code| Err::<usize, _>(SearchError::Fetch(FetchError::Status(code)));
-        assert_eq!(missing_term_is_empty(status(404)).unwrap(), 0);
+        assert_eq!(empty_if_missing(status(404)).unwrap(), 0);
         for code in [403, 500, 503] {
-            assert!(missing_term_is_empty(status(code)).is_err(), "{code}");
+            assert!(empty_if_missing(status(code)).is_err(), "{code}");
         }
-        assert_eq!(missing_term_is_empty(Ok::<usize, SearchError>(7)).unwrap(), 7);
+        assert_eq!(empty_if_missing(Ok::<usize, SearchError>(7)).unwrap(), 7);
     }
 
     #[test]
