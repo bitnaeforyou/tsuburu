@@ -366,15 +366,33 @@ jobs:
             : > message.md
           fi
           # The message is bilingual: English first, then the same notes under
-          # a line that is exactly `## 한국어`. Each half gets the download
-          # guide in its own language, so the Korean one is not left pointing
-          # at English instructions.
-          awk '$0 == "## 한국어" { exit } { print }' message.md > notes.md
-          awk 'seen && (NF || started) { started = 1; print } $0 == "## 한국어" { seen = 1 }' message.md > korean.md
+          # a `## 한국어` line. Each half gets the download guide in its own
+          # language, so the Korean one is not left pointing at English
+          # instructions. A message written on Windows arrives with CRs, and a
+          # stray trailing space is invisible in an editor; either would
+          # otherwise drop the Korean half into the English one unnoticed.
+          # The heading is found once, so the split and the Korean tail
+          # cannot disagree about whether it is there.
+          tr -d '\r' < message.md > message.tmp && mv message.tmp message.md
+          heading="$(awk '{ line = $0; sub(/[ \t]+$/, "", line) } line == "## 한국어" { print NR; exit }' message.md)"
+          : > notes.md
+          if [ -n "$heading" ]; then
+            printf '한국어 안내는 아래에 있습니다.\n\n' >> notes.md
+            head -n "$((heading - 1))" message.md >> notes.md
+            tail -n "+$((heading + 1))" message.md | awk 'NF || started { started = 1; print }' > korean.md
+          else
+            cat message.md >> notes.md
+            if LC_ALL=C.UTF-8 grep -q '[가-힣]' message.md; then
+              echo "::warning::$GITHUB_REF_NAME has Korean notes but no '## 한국어' line; they stay in the English half"
+            fi
+          fi
           # The public README, wherever this runs: the private side publishes
           # a release too, and its own address would be a dead link to anyone
           # reading it.
-          readme_ko="$(sed -n 's/^repository = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)/blob/main/README.ko.md#install"
+          repository="$(sed -n 's/^repository = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ -z "$repository" ]; then
+            echo "::warning::no repository in Cargo.toml; the release notes carry no README link"
+          fi
           cat >> notes.md <<'TAIL'
 
           ---
@@ -393,7 +411,7 @@ jobs:
           | **iPhone** | `…unsigned.ipa` | sign it yourself, below |
 
           These builds are not signed, so each system warns once the first
-          time. Windows: *More info → Run anyway*. macOS: open
+          time. Windows: *More info → Run anyway*. macOS: try to open
           `Start tsuburu.command` once, then *System Settings › Privacy &
           Security › Open Anyway* within about an hour; on macOS 14 and
           earlier, right-click it and choose *Open*.
@@ -420,7 +438,10 @@ jobs:
 
           </details>
           TAIL
-          if grep -qx '## 한국어' message.md; then
+          if [ -n "$repository" ]; then
+            printf '\n[Install guide with pictures](%s)\n' "$repository/blob/main/README.md#install" >> notes.md
+          fi
+          if [ -n "$heading" ]; then
           printf '\n## 한국어\n\n' >> notes.md
           cat korean.md >> notes.md
           cat >> notes.md <<'TAIL'
@@ -441,13 +462,13 @@ jobs:
           | **iPhone** | `…unsigned.ipa` | 직접 서명, 아래 참고 |
 
           코드 서명이 없는 빌드라 처음 한 번 경고가 뜹니다. Windows: *추가
-          정보 → 실행*. macOS: `Start tsuburu.command`를 한 번 연 뒤 1시간
+          정보 → 실행*. macOS: `Start tsuburu.command`를 한 번 열어 본 뒤 1시간
           안에 *시스템 설정 › 개인정보 보호 및 보안 › 그래도 열기*. macOS 14
           이하라면 마우스 오른쪽 버튼으로 클릭하고 *열기*.
 
           iPhone 패키지는 누구의 서명도 없습니다. Apple은 Apple 계정으로만
           앱을 서명하게 하고, 저희 계정의 서명은 여러분 기기에서 통하지
-          않습니다. 폰의 **AltStore**나 **SideStore**, 또는 컴퓨터의
+          않습니다. 휴대폰의 **AltStore**나 **SideStore**, 또는 컴퓨터의
           **Sideloadly**로 본인 계정으로 서명하세요. 무료 Apple ID는 7일마다,
           유료는 1년마다 다시 서명해야 합니다.
 
@@ -455,8 +476,8 @@ jobs:
           <summary><code>SHA256SUMS</code> 두 파일은 무엇인가요</summary>
 
           tsuburu가 업데이트가 진짜인지 아는 방법입니다. `SHA256SUMS`는 위
-          파일 각각의 값을, `SHA256SUMS.sig`는 이 계정에 한 번도 올라온 적
-          없는 키로 그 목록을 서명한 것입니다. 프로그램은 자기를 교체하기
+          파일 각각의 값을 적은 목록이고, `SHA256SUMS.sig`는 이 계정에 한
+          번도 올라온 적 없는 키로 그 목록을 서명한 것입니다. 프로그램은 자기를 교체하기
           전에 둘 다 확인하므로, 배포 계정을 빼앗는 것만으로는 다른
           tsuburu를 넘길 수 없습니다. 직접 확인하려면:
 
@@ -466,7 +487,9 @@ jobs:
 
           </details>
           TAIL
-          printf '\n[그림이 있는 설치 안내](%s)\n' "$readme_ko" >> notes.md
+          if [ -n "$repository" ]; then
+            printf '\n[그림이 있는 설치 안내](%s)\n' "$repository/blob/main/README.ko.md#install" >> notes.md
+          fi
           fi
 
       - uses: softprops/action-gh-release@v2
