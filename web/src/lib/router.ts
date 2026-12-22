@@ -68,6 +68,14 @@ function decodeName(encoded: string): string {
   }
 }
 
+/// The page an address opens at. Anything but a whole number names no page the
+/// reader could index, so the work opens as if none had been given.
+function pageIn(value: string | null): number | null {
+  if (!value) return null
+  const page = Number(value)
+  return Number.isInteger(page) ? page : null
+}
+
 export function parse(hash: string): Route {
   const path = hash.replace(/^#/, '') || '/'
   const [head, rawParams] = path.split('?', 2)
@@ -75,8 +83,7 @@ export function parse(hash: string): Route {
   const params = new URLSearchParams(rawParams ?? '')
   const gallery = /^\/g\/(\d+)$/.exec(head)
   if (gallery) {
-    const page = params.get('p')
-    return { name: 'gallery', id: Number(gallery[1]), page: page ? Number(page) : null }
+    return { name: 'gallery', id: Number(gallery[1]), page: pageIn(params.get('p')) }
   }
   if (head === '/favorites') return { name: 'favorites' }
   if (head === '/history') return { name: 'history' }

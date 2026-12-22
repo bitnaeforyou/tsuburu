@@ -156,3 +156,23 @@ describe('a name in the address that is not valid percent-encoding', () => {
     expect(parse(toArtist('a b%'))).toEqual({ name: 'artist', artist: 'a b%' })
   })
 })
+
+describe('a page in a gallery address', () => {
+  const page = (hash: string) => {
+    const route = parse(hash)
+    if (route.name !== 'gallery') throw new Error(`not a gallery: ${hash}`)
+    return route.page
+  }
+
+  test('is read when it is a whole number', () => {
+    expect(page('#/g/1?p=0')).toBe(0)
+    expect(page('#/g/1?p=12')).toBe(12)
+    expect(page('#/g/1')).toBeNull()
+  })
+
+  test('is left out when it is not a whole number', () => {
+    expect(page('#/g/1?p=1.5')).toBeNull()
+    expect(page('#/g/1?p=x')).toBeNull()
+    expect(page('#/g/1?p=Infinity')).toBeNull()
+  })
+})
