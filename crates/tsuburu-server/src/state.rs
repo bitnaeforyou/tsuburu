@@ -125,7 +125,7 @@ impl AppState {
             downloads: None,
             download_jobs: Default::default(),
             model: tsuburu_embed::runner::Runner::new(
-                tsuburu_store::data_dir().unwrap_or_else(|_| std::env::temp_dir()).join("model"),
+                tsuburu_store::data_dir().ok().map(|dir| dir.join("model")),
             ),
             updater: tsuburu_update::Updater::new(),
             corpus: crate::corpus::Corpus::new(),

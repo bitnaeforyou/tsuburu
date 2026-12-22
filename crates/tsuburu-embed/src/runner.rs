@@ -85,11 +85,16 @@ pub enum RunError {
     Start(String),
     #[error("the model did not answer in time")]
     Silent,
+    #[error("there is no data directory to keep the model in")]
+    NoDataDir,
 }
 
 /// Owns the files, the child process and what to tell the interface.
 pub struct Runner {
-    dir: PathBuf,
+    /// `None` when there is no data directory. The feature is then off for
+    /// good: the fallback used to be the shared temp directory, where any
+    /// other account can leave a `llama-server` for this one to run.
+    dir: Option<PathBuf>,
     progress: Mutex<Progress>,
     child: Mutex<Option<Child>>,
     port: Mutex<Option<u16>>,
@@ -101,7 +106,7 @@ pub struct Runner {
 }
 
 impl Runner {
-    pub fn new(dir: PathBuf) -> Arc<Self> {
+    pub fn new(dir: Option<PathBuf>) -> Arc<Self> {
         Arc::new(Self {
             dir,
             progress: Mutex::new(Progress::Off),
@@ -131,10 +136,16 @@ impl Runner {
             .then(|| format!("http://127.0.0.1:{port}/v1/embeddings"))
     }
 
+    /// Whether the switch should be drawn at all: a build exists for this
+    /// computer and there is somewhere of this program's own to keep it.
+    pub fn available(&self) -> bool {
+        supported() && self.dir.is_some()
+    }
+
     /// Whether a reader has asked for this, which outlives the process: it was
     /// switched on, so it should be on again next time without being asked.
     pub fn wanted(&self) -> bool {
-        self.dir.join("wanted").is_file()
+        self.dir.as_ref().is_some_and(|dir| dir.join("wanted").is_file())
     }
 
     /// Brings the model back up if it was left on and its files are here.
@@ -148,33 +159,38 @@ impl Runner {
     /// Whether both halves are already on disk, so switching on costs nothing
     /// but the time to read the weights.
     pub fn kept(&self) -> bool {
-        self.model_path().is_file() && self.server_path().is_some_and(|p| p.is_file())
+        self.model_path().is_some_and(|p| p.is_file())
+            && self.server_path().is_some_and(|p| p.is_file())
     }
 
     /// What is on disk, whether or not it is running.
     pub fn bytes_kept(&self) -> u64 {
-        std::fs::metadata(self.model_path()).map(|m| m.len()).unwrap_or(0)
+        self.model_path().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len())
     }
 
-    fn model_path(&self) -> PathBuf {
-        self.dir.join(MODEL_FILE)
+    fn model_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|dir| dir.join(MODEL_FILE))
     }
 
     /// Everything unpacked from one release, under one name.
-    fn runtime_dir(&self) -> PathBuf {
-        self.dir.join(format!("llama-{LLAMA}"))
+    fn runtime_dir(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|dir| dir.join(format!("llama-{LLAMA}")))
     }
 
     fn server_path(&self) -> Option<PathBuf> {
-        find_server(&self.runtime_dir())
+        find_server(&self.runtime_dir()?)
     }
 
     pub fn enable(self: &Arc<Self>) {
         if self.progress().is_busy() || self.progress() == Progress::Ready {
             return;
         }
-        let _ = std::fs::create_dir_all(&self.dir);
-        let _ = std::fs::write(self.dir.join("wanted"), b"");
+        let Some(dir) = &self.dir else {
+            self.set(Progress::Failed { error: RunError::NoDataDir.to_string() });
+            return;
+        };
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join("wanted"), b"");
         let me = Arc::clone(self);
         let rising = tokio::spawn(async move {
             if let Err(error) = me.bring_up().await {
@@ -188,7 +204,9 @@ impl Runner {
     }
 
     pub fn disable(&self) {
-        let _ = std::fs::remove_file(self.dir.join("wanted"));
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_file(dir.join("wanted"));
+        }
         if let Ok(mut held) = self.rising.lock()
             && let Some(rising) = held.take()
         {
@@ -212,26 +230,28 @@ impl Runner {
     }
 
     async fn bring_up(self: &Arc<Self>) -> Result<(), RunError> {
-        std::fs::create_dir_all(&self.dir)
-            .map_err(|e| RunError::Fetch(self.dir.display().to_string(), e.to_string()))?;
+        let dir = self.dir.clone().ok_or(RunError::NoDataDir)?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| RunError::Fetch(dir.display().to_string(), e.to_string()))?;
 
         let server = match self.server_path() {
             Some(path) if path.is_file() => path,
-            _ => self.fetch_server().await?,
+            _ => self.fetch_server(&dir).await?,
         };
-        if !self.model_path().is_file() {
-            self.fetch("model", MODEL_URL, &self.model_path(), MODEL_BYTES).await?;
+        let model = dir.join(MODEL_FILE);
+        if !model.is_file() {
+            self.fetch("model", MODEL_URL, &model, MODEL_BYTES).await?;
         }
 
         self.set(Progress::Starting);
-        self.start(&server).await
+        self.start(&server, &model).await
     }
 
     /// The llama.cpp build for this computer, unpacked beside the weights.
-    async fn fetch_server(self: &Arc<Self>) -> Result<PathBuf, RunError> {
+    async fn fetch_server(self: &Arc<Self>, dir: &Path) -> Result<PathBuf, RunError> {
         let asset = asset_name().ok_or(RunError::Unsupported)?;
         let url = format!("{LLAMA_URL}/{LLAMA}/{asset}");
-        let archive = self.dir.join(&asset);
+        let archive = dir.join(&asset);
         self.fetch("server", &url, &archive, 0).await?;
 
         // Both tarballs and zips: every platform tsuburu runs on has a tar
@@ -242,7 +262,7 @@ impl Runner {
         // whether they have one: the tarballs hold a llama-<tag>/ folder and
         // the Windows zip is flat, so unpacking where it stands would spray
         // thirty DLLs beside the weights.
-        let into = self.runtime_dir();
+        let into = dir.join(format!("llama-{LLAMA}"));
         std::fs::create_dir_all(&into)
             .map_err(|e| RunError::Unpack(asset.clone(), e.to_string()))?;
         let status = Command::new(system_tar())
@@ -324,13 +344,13 @@ impl Runner {
         Ok(())
     }
 
-    async fn start(self: &Arc<Self>, server: &Path) -> Result<(), RunError> {
+    async fn start(self: &Arc<Self>, server: &Path, model: &Path) -> Result<(), RunError> {
         let port = free_port().ok_or_else(|| RunError::Start("no free port".into()))?;
         let mut command = Command::new(server);
         alone(&mut command);
         let child = command
             .arg("-m")
-            .arg(self.model_path())
+            .arg(model)
             .args(["--host", "127.0.0.1"])
             .args(["--port", &port.to_string()])
             // Embeddings only, and Qwen3 pools the last token rather than the
@@ -432,7 +452,7 @@ fn asset_name() -> Option<String> {
 /// nothing that would run if there were. Asked before the switch is drawn: a
 /// switch that can only fail is worse than no switch, and this one failed
 /// after the reader had decided they wanted it.
-pub fn supported() -> bool {
+fn supported() -> bool {
     asset_name().is_some()
 }
 
@@ -530,17 +550,34 @@ mod tests {
     #[test]
     fn nothing_is_running_before_it_is_switched_on() {
         let dir = tempfile::tempdir().unwrap();
-        let runner = Runner::new(dir.path().to_path_buf());
+        let runner = Runner::new(Some(dir.path().to_path_buf()));
         assert_eq!(runner.progress(), Progress::Off);
         assert!(runner.url().is_none());
         assert!(!runner.kept());
         assert_eq!(runner.bytes_kept(), 0);
     }
 
+    /// With no data directory there is no place of this program's own to
+    /// keep a model server in, and a shared one is a place somebody else
+    /// may have put one.
+    #[test]
+    fn without_a_data_directory_the_model_is_not_offered() {
+        let runner = Runner::new(None);
+        assert!(!runner.available());
+        assert!(!runner.wanted());
+        assert!(!runner.kept());
+        runner.resume();
+        assert_eq!(runner.progress(), Progress::Off);
+
+        runner.enable();
+        assert!(matches!(runner.progress(), Progress::Failed { .. }));
+        assert!(runner.url().is_none());
+    }
+
     #[test]
     fn being_switched_on_outlives_the_program() {
         let dir = tempfile::tempdir().unwrap();
-        let runner = Runner::new(dir.path().to_path_buf());
+        let runner = Runner::new(Some(dir.path().to_path_buf()));
         assert!(!runner.wanted());
 
         std::fs::write(dir.path().join("wanted"), b"").unwrap();
