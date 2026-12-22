@@ -56,7 +56,11 @@ pub async fn only_this_machine(
         && let Some(host) = &host
         && !reachable_by_name(host)
     {
-        return refuse("this server answers to its address, not to a name").into_response();
+        return refuse(
+            "this server answers only to this machine's own loopback address or localhost; \
+             a forwarded or LAN address is refused",
+        )
+        .into_response();
     }
 
     let is_read = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);

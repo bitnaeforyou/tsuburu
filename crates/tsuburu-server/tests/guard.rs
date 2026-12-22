@@ -272,3 +272,22 @@ async fn a_server_on_this_machine_answers_only_to_loopback() {
         assert_ne!(status_for_host(host).await, StatusCode::FORBIDDEN, "{host}");
     }
 }
+
+/// The refusal says what the server does answer to, which is true whether the
+/// `Host` it turned away was a name or an address.
+#[tokio::test]
+async fn a_refused_host_is_told_what_this_server_answers_to() {
+    for host in ["0.0.0.0:8420", "192.168.1.5:8420", "evil.example"] {
+        let request = Request::builder()
+            .uri("/api/history")
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap();
+        let response = respond(request).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host}");
+        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.contains("loopback address or localhost"), "{host}: {text}");
+        assert!(!text.contains("not to a name"), "{host}: {text}");
+    }
+}
