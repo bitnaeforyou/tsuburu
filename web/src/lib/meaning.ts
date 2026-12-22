@@ -5,7 +5,9 @@ import * as api from './api'
  * benchmark in `docs/plans/meaning-search-bench.md` found its answers not good
  * enough to put in front of a reader. Setting this back to true brings back the
  * Settings switch, the pack form, the "in my own words" mode and addresses that
- * ask for it.
+ * ask for it. Flip it together with `MEANING_SEARCH_OFFERED` in
+ * `crates/tsuburu-embed/src/lib.rs`, which keeps the server from resuming the
+ * model and from embedding read pages.
  */
 export const meaningSearchOffered = false
 

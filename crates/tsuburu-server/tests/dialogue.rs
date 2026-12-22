@@ -535,6 +535,35 @@ async fn a_page_that_cannot_be_read_says_so() {
     assert!(store.text(44).unwrap().is_none());
 }
 
+/// While meaning search is hidden, no page text leaves for a pack server a
+/// reader saved before it was hidden.
+#[tokio::test]
+async fn a_read_page_is_not_sent_to_a_saved_pack_while_meaning_search_is_hidden() {
+    let embedder = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "data": [{ "embedding": vec![0.1f32; 1024] }] }),
+            ),
+        )
+        .expect(0)
+        .mount(&embedder)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store) = reading_grinder(&dir);
+    let saved = serde_json::json!({
+        "url": format!("{}/v1/embeddings", embedder.uri()),
+        "model": "Qwen3-Embedding-4B",
+    });
+    store.set_embedder(&saved.to_string()).unwrap();
+
+    grinder.recognise_read_page(45, 0, vec![1, 2, 3].into(), "korean").await;
+
+    assert!(store.text(45).unwrap().is_some(), "the page itself is still filed");
+    assert!(store.vector(45, 0).unwrap().is_none());
+    embedder.verify().await;
+}
+
 #[tokio::test]
 async fn reading_the_same_page_again_does_not_double_it() {
     let dir = tempfile::tempdir().unwrap();

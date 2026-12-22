@@ -318,6 +318,11 @@ impl Grinder {
     }
 
     async fn embed_read_page(&self, gallery: i32, page: u16, text: &str) {
+        // A pack saved before meaning search was hidden has no switch left to
+        // see or clear it, so nothing read may leave for it.
+        if !tsuburu_embed::MEANING_SEARCH_OFFERED {
+            return;
+        }
         let Ok(Some(json)) = self.store.embedder() else { return };
         // The setting holds the address and the model; the width is the
         // index's, which is what the default carries. Read as the type that

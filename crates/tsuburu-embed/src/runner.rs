@@ -175,9 +175,10 @@ impl Runner {
     }
 
     /// Brings the model back up if it was left on and its files are here.
-    /// Nothing is fetched: this is only for a switch that was already thrown.
+    /// Nothing is fetched: this is only for a switch that was already thrown,
+    /// and only while meaning search is offered at all.
     pub fn resume(self: &Arc<Self>) {
-        if self.wanted() && self.kept() {
+        if crate::MEANING_SEARCH_OFFERED && self.wanted() && self.kept() {
             self.enable();
         }
     }
@@ -868,6 +869,29 @@ mod tests {
 
         runner.disable();
         assert!(!runner.wanted());
+    }
+
+    /// While meaning search is hidden, a model a reader once switched on must
+    /// not come back at launch, even with every file it needs on disk.
+    #[tokio::test]
+    async fn a_hidden_feature_does_not_resume_a_wanted_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Arc::new(Runner::new(Some(dir.path().to_path_buf())));
+        std::fs::write(dir.path().join("wanted"), b"").unwrap();
+        std::fs::write(dir.path().join(MODEL_FILE), b"weights").unwrap();
+        let runtime = dir.path().join(format!("llama-{LLAMA}"));
+        std::fs::create_dir_all(&runtime).unwrap();
+        let exe = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+        std::fs::write(runtime.join(exe), b"").unwrap();
+        assert!(runner.wanted());
+        assert!(runner.kept());
+
+        runner.resume();
+
+        assert_eq!(runner.progress(), Progress::Off);
+        assert!(runner.url().is_none());
+        assert!(runner.wanted(), "the marker is kept for when the feature returns");
+        assert!(runner.kept(), "nothing downloaded is deleted");
     }
 
     /// The three archives do not agree on where they put it, and the reader
