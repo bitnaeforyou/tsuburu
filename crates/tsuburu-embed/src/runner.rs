@@ -268,9 +268,13 @@ impl Runner {
             let _ = std::fs::remove_file(&model);
         }
         if !model.is_file() {
-            let weights =
-                Pinned { name: MODEL_FILE.into(), url: MODEL_URL.into(), sha256: MODEL_SHA256 };
-            self.fetch("model", &weights, &model, MODEL_BYTES).await?;
+            let weights = Pinned {
+                name: MODEL_FILE.into(),
+                url: MODEL_URL.into(),
+                sha256: MODEL_SHA256,
+                bytes: MODEL_BYTES,
+            };
+            self.fetch("model", &weights, &model).await?;
             mark_verified(&model, MODEL_SHA256);
         }
 
@@ -307,7 +311,7 @@ impl Runner {
     ) -> Result<PathBuf, RunError> {
         let asset = pinned.name.clone();
         let archive = dir.join(&asset);
-        self.fetch("server", pinned, &archive, 0).await?;
+        self.fetch("server", pinned, &archive).await?;
 
         // Both tarballs and zips: every platform tsuburu runs on has a tar
         // that reads either, which is a great deal less than a decompressor
@@ -351,29 +355,61 @@ impl Runner {
     /// The check covers the resumed file as a whole, not only the part
     /// fetched this time. A mismatch deletes what arrived, so the next try
     /// starts clean rather than resuming onto the wrong bytes.
+    ///
+    /// A partial file already at the full size (left when the check before
+    /// the rename was cut short) is checked rather than resumed, and so is
+    /// one the server refuses to resume; either is kept on a match and
+    /// otherwise fetched again from the start.
     async fn fetch(
         self: &Arc<Self>,
         what: &str,
         pinned: &Pinned,
         to: &Path,
-        expected: u64,
     ) -> Result<(), RunError> {
         let part = to.with_extension("part");
-        let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        if part_len(&part) >= pinned.bytes && self.settle(what, pinned, &part, to).await? {
+            return Ok(());
+        }
+        if self.download(what, pinned, &part).await? == Download::Refused {
+            if self.settle(what, pinned, &part, to).await? {
+                return Ok(());
+            }
+            if self.download(what, pinned, &part).await? == Download::Refused {
+                return Err(RunError::Fetch(what.into(), "the server refused the range".into()));
+            }
+        }
+        if self.settle(what, pinned, &part, to).await? {
+            Ok(())
+        } else {
+            Err(RunError::Digest(pinned.name.clone()))
+        }
+    }
 
+    /// Appends the rest of the file to `part`, or writes it afresh when the
+    /// server sends the whole file.
+    async fn download(
+        self: &Arc<Self>,
+        what: &str,
+        pinned: &Pinned,
+        part: &Path,
+    ) -> Result<Download, RunError> {
+        let have = part_len(part);
         let mut request = self.client.get(&pinned.url);
         if have > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
         }
         let response =
             request.send().await.map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
+        if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            return Ok(Download::Refused);
+        }
         let resuming = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         if !response.status().is_success() {
             return Err(RunError::Fetch(what.into(), format!("answered {}", response.status())));
         }
 
+        let total = pinned.bytes;
         let mut done = if resuming { have } else { 0 };
-        let total = response.content_length().map(|len| done + len).unwrap_or(expected).max(done);
         self.set(Progress::Fetching { what: what.into(), done, total });
 
         let mut file = tokio::fs::OpenOptions::new()
@@ -381,7 +417,7 @@ impl Runner {
             .write(true)
             .append(resuming)
             .truncate(!resuming)
-            .open(&part)
+            .open(part)
             .await
             .map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
 
@@ -389,6 +425,13 @@ impl Runner {
         let mut since = 0u64;
         while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
             let chunk = chunk.map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
+            // The digest pins the length, so a body that runs past it is not
+            // the file and is not written down past that point.
+            if done + chunk.len() as u64 > total {
+                drop(file);
+                let _ = std::fs::remove_file(part);
+                return Err(RunError::Digest(pinned.name.clone()));
+            }
             file.write_all(&chunk)
                 .await
                 .map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
@@ -398,23 +441,33 @@ impl Runner {
             // of locking for a bar that moves in pixels.
             if since > 4 << 20 {
                 since = 0;
-                self.set(Progress::Fetching { what: what.into(), done, total: total.max(done) });
+                self.set(Progress::Fetching { what: what.into(), done, total });
             }
         }
         file.flush().await.map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
-        drop(file);
+        Ok(Download::Whole)
+    }
 
-        let checking = part.clone();
+    /// Renames `part` to `to` when it hashes to the pinned digest and says
+    /// so; deletes it otherwise.
+    async fn settle(
+        &self,
+        what: &str,
+        pinned: &Pinned,
+        part: &Path,
+        to: &Path,
+    ) -> Result<bool, RunError> {
+        let checking = part.to_path_buf();
         let digest = tokio::task::spawn_blocking(move || sha256_of(&checking))
             .await
             .map_err(|e| RunError::Fetch(what.into(), e.to_string()))?
             .map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
         if digest != pinned.sha256 {
-            let _ = std::fs::remove_file(&part);
-            return Err(RunError::Digest(pinned.name.clone()));
+            let _ = std::fs::remove_file(part);
+            return Ok(false);
         }
-        std::fs::rename(&part, to).map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
-        Ok(())
+        std::fs::rename(part, to).map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
+        Ok(true)
     }
 
     async fn start(self: &Arc<Self>, server: &Path, model: &Path) -> Result<(), RunError> {
@@ -503,49 +556,69 @@ fn find_server(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// A file to fetch and the SHA-256 its bytes must come to.
+/// A file to fetch, the SHA-256 its bytes must come to and how many there are.
 #[derive(Debug, Clone, PartialEq)]
 struct Pinned {
     name: String,
     url: String,
     sha256: &'static str,
+    bytes: u64,
 }
 
 /// Which published build belongs to a computer. Plain CPU builds throughout:
 /// the others want a driver stack that may not be there, and on Apple silicon
 /// this one uses the GPU anyway.
 ///
-/// The digests are the ones GitHub reports for the assets of the pinned
-/// release. A release asset can be replaced under the same tag, so the name
+/// The digests and sizes are the ones GitHub reports for the assets of the
+/// pinned release. A release asset can be replaced under the same tag, so the name
 /// alone does not say what will arrive.
 fn asset_for(os: &str, arch: &str) -> Option<Pinned> {
-    let (platform, sha256) = match (os, arch) {
+    let (platform, sha256, bytes) = match (os, arch) {
         ("macos", "aarch64") => (
             "macos-arm64.tar.gz",
             "8a73ca6eea9cd609dbe837b80bda422d12567db121474945b6153ef95e00deba",
+            11_153_526,
         ),
-        ("macos", "x86_64") => {
-            ("macos-x64.tar.gz", "228ec29867b5d05e36bba321c50b0391cf4523cde99e5c68676f7077c0ff3683")
-        }
+        ("macos", "x86_64") => (
+            "macos-x64.tar.gz",
+            "228ec29867b5d05e36bba321c50b0391cf4523cde99e5c68676f7077c0ff3683",
+            11_199_683,
+        ),
         ("linux", "x86_64") => (
             "ubuntu-x64.tar.gz",
             "c65a5c1894f290290e92ffdc557c69796c563617568de10922a038f1d4454b87",
+            16_815_332,
         ),
         ("linux", "aarch64") => (
             "ubuntu-arm64.tar.gz",
             "fae241805bea4303b5eb934d772e062e819899fe4a8e53d928cefefaceaee811",
+            13_440_595,
         ),
-        ("windows", "x86_64") => {
-            ("win-cpu-x64.zip", "a264c8480a16a1578d2e3abc8319d1741760dc22d29759594582bcdc01532c6e")
-        }
+        ("windows", "x86_64") => (
+            "win-cpu-x64.zip",
+            "a264c8480a16a1578d2e3abc8319d1741760dc22d29759594582bcdc01532c6e",
+            18_429_013,
+        ),
         ("windows", "aarch64") => (
             "win-cpu-arm64.zip",
             "b6405a3cc2c332948c9af3fd47242f188890bbb67e036d9d691684005dfcf6aa",
+            11_995_334,
         ),
         _ => return None,
     };
     let name = format!("llama-{LLAMA}-bin-{platform}");
-    Some(Pinned { url: format!("{LLAMA_URL}/{LLAMA}/{name}"), name, sha256 })
+    Some(Pinned { url: format!("{LLAMA_URL}/{LLAMA}/{name}"), name, sha256, bytes })
+}
+
+#[derive(Debug, PartialEq)]
+enum Download {
+    Whole,
+    /// The server answered 416 to the resume range.
+    Refused,
+}
+
+fn part_len(part: &Path) -> u64 {
+    std::fs::metadata(part).map(|m| m.len()).unwrap_or(0)
 }
 
 fn server_asset() -> Option<Pinned> {
@@ -810,16 +883,24 @@ mod tests {
         server
     }
 
+    fn pinned_at(server: &wiremock::MockServer) -> Pinned {
+        Pinned {
+            name: "archive".into(),
+            url: format!("{}/a", server.uri()),
+            sha256: HELLO,
+            bytes: 5,
+        }
+    }
+
     #[tokio::test]
     async fn a_download_that_is_not_the_pinned_file_is_deleted_rather_than_kept() {
         let server = serving(b"something else").await;
         let dir = tempfile::tempdir().unwrap();
         let runner = Runner::new(Some(dir.path().to_path_buf()));
-        let pinned =
-            Pinned { name: "archive".into(), url: format!("{}/a", server.uri()), sha256: HELLO };
+        let pinned = pinned_at(&server);
         let to = dir.path().join("archive.tar.gz");
 
-        let got = runner.fetch("server", &pinned, &to, 0).await;
+        let got = runner.fetch("server", &pinned, &to).await;
         assert!(matches!(got, Err(RunError::Digest(_))), "{got:?}");
         assert!(!to.exists());
         assert!(!to.with_extension("part").exists(), "nothing is left to resume onto");
@@ -830,11 +911,77 @@ mod tests {
         let server = serving(b"hello").await;
         let dir = tempfile::tempdir().unwrap();
         let runner = Runner::new(Some(dir.path().to_path_buf()));
-        let pinned =
-            Pinned { name: "archive".into(), url: format!("{}/a", server.uri()), sha256: HELLO };
+        let pinned = pinned_at(&server);
         let to = dir.path().join("archive.tar.gz");
 
-        runner.fetch("server", &pinned, &to, 0).await.unwrap();
+        runner.fetch("server", &pinned, &to).await.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_body_longer_than_the_pinned_file_is_not_written_past_its_size() {
+        let server = serving(b"hello and a great deal more").await;
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::new(Some(dir.path().to_path_buf()));
+        let pinned = pinned_at(&server);
+        let to = dir.path().join("archive.tar.gz");
+
+        let got = runner.fetch("server", &pinned, &to).await;
+        assert!(matches!(got, Err(RunError::Digest(_))), "{got:?}");
+        assert!(!to.exists());
+        assert!(!to.with_extension("part").exists());
+    }
+
+    #[tokio::test]
+    async fn a_whole_partial_file_that_is_the_pinned_file_is_kept_without_fetching() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(416))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::new(Some(dir.path().to_path_buf()));
+        let pinned = pinned_at(&server);
+        let to = dir.path().join("archive.tar.gz");
+        std::fs::write(to.with_extension("part"), b"hello").unwrap();
+
+        runner.fetch("server", &pinned, &to).await.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_whole_partial_file_that_is_not_the_pinned_file_is_fetched_again() {
+        let server = serving(b"hello").await;
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::new(Some(dir.path().to_path_buf()));
+        let pinned = pinned_at(&server);
+        let to = dir.path().join("archive.tar.gz");
+        std::fs::write(to.with_extension("part"), b"jello, and more").unwrap();
+
+        runner.fetch("server", &pinned, &to).await.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_partial_file_the_server_will_not_resume_is_fetched_again() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::header_exists("range"))
+            .respond_with(wiremock::ResponseTemplate::new(416))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(b"hello"))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::new(Some(dir.path().to_path_buf()));
+        let pinned = pinned_at(&server);
+        let to = dir.path().join("archive.tar.gz");
+        std::fs::write(to.with_extension("part"), b"jel").unwrap();
+
+        runner.fetch("server", &pinned, &to).await.unwrap();
         assert_eq!(std::fs::read(&to).unwrap(), b"hello");
     }
 
