@@ -58,13 +58,16 @@ pub async fn only_this_machine(
         return refuse("this server answers to its address, not to a name").into_response();
     }
 
-    // A read cannot be replayed into a change, and the rule above is what
-    // stops one being read by somebody else - except for the reads that set
-    // work going, which are held to the same rule as a change.
     let is_read = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    let held =
-        !is_read || (*request.method() != Method::OPTIONS && causes_work(request.uri().path()));
-    if held && !came_from_here(headers, host.as_deref()) {
+    let accepted = match Area::of(request.uri().path()) {
+        Area::Api => Some(ITS_OWN_PAGES),
+        Area::Images => Some(ITS_OWN_PAGES_OR_THE_READER),
+        Area::Pages if !is_read => Some(ITS_OWN_PAGES_OR_THE_READER),
+        Area::Pages => None,
+    };
+    if let Some(accepted) = accepted
+        && !came_from_here(headers, host.as_deref(), accepted)
+    {
         return refuse("this only takes requests from its own pages").into_response();
     }
 
@@ -88,50 +91,70 @@ pub async fn forbid_framing(mut response: Response) -> Response {
     response
 }
 
-/// Whether a read makes the server do something: fetch from hitomi or the
-/// embedder, write to the library or the snapshot, or recognise a page.
+/// Which part of the server a path asks for, as far as who may ask.
 ///
-/// A page elsewhere cannot read what these answer, but an `<img>` pointed at
-/// one still sets the work going. The interface asks for all of them from its
-/// own origin, so holding them to [`came_from_here`] costs it nothing. Kept as
-/// a list rather than a prefix so a new read is a decision, not an accident.
-fn causes_work(path: &str) -> bool {
-    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    matches!(
-        segments.as_slice(),
-        ["api", "search" | "cards" | "words"]
-            | ["api", "gallery", _]
-            | ["api", "series", _]
-            | ["api", "dialogue", "status" | "phrase"]
-            | ["api", "dialogue", "pack", "check"]
-            | ["api", "downloads", "search"]
-            | ["img", _]
-            | ["tn", _]
-            | ["tn", "wide", _]
-    ) || matches!(segments.as_slice(), ["api", "artists", name] if *name != "following")
-        // Whether a work is downloaded shows in the status alone.
-        || matches!(segments.as_slice(), ["api", "downloads", id] if *id != "search")
+/// Held by prefix, not route by route, so a new handler is guarded the day it
+/// is added. A page elsewhere cannot read what the API answers, but an
+/// `<img>` pointed at it still sets the work going: a fetch from hitomi, a
+/// write to the library, a scan of the snapshot. The interface asks for all of
+/// it from its own origin, so holding it costs the interface nothing.
+///
+/// This rests on Fetch Metadata. Where the browser sends none - a plain-HTTP
+/// address on a local network, which is how the container is usually opened,
+/// and WebKit before 16.4 - a read from another site carries neither
+/// `Sec-Fetch-Site` nor `Origin` and cannot be told from a client that is not
+/// a browser. Such reads stay open until the server hands its pages a
+/// per-run token; changes are still held to the `Origin` comparison there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Area {
+    Api,
+    Images,
+    /// The interface itself: `/` and its files, which a link from anywhere
+    /// may open.
+    Pages,
 }
 
-/// Whether a request that changes something was made by this program's own
-/// interface rather than by a page somewhere else.
+impl Area {
+    fn of(path: &str) -> Self {
+        if path.starts_with("/api/") {
+            Self::Api
+        } else if path.starts_with("/img/") || path.starts_with("/tn/") {
+            Self::Images
+        } else {
+            Self::Pages
+        }
+    }
+}
+
+/// The interface reaches its API only by `fetch` and by links on its own
+/// pages, both `same-origin`. `none` is left out: it also marks a navigation
+/// the browser started from outside, a link in a mail for one, and it stays
+/// `none` across the redirects that follow, so another site can cause it.
+const ITS_OWN_PAGES: &[&str] = &["same-origin"];
+
+/// `none` added: a typed address or a bookmark, and an image opened in a tab
+/// of its own. `same-site` is never here: for an address the site ignores the
+/// port, so every other program serving pages on this machine would count as
+/// this one.
+const ITS_OWN_PAGES_OR_THE_READER: &[&str] = &["same-origin", "none"];
+
+/// Whether a request was made by this program's own interface rather than by
+/// a page somewhere else, given the `Sec-Fetch-Site` values `accepted` here.
 ///
 /// `Sec-Fetch-Site` is the browser's own answer and is asked first: behind a
 /// proxy the `Host` is whatever the proxy decided to forward, so comparing
-/// `Origin` against it refuses the very setup it was meant to allow. Anything
-/// that does not send it is held to the older comparison, and something that
-/// sends neither is not a browser and cannot be a page on another site.
+/// `Origin` against it refuses the very setup it was meant to allow. A value
+/// that is there but cannot be read is refused rather than taken as absent.
+/// Anything that does not send it is held to the older comparison, and
+/// something that sends neither is not a browser and cannot be a page on
+/// another site.
 ///
 /// An `Origin` that names nobody (`null`) is a browser hiding where the page
 /// is, which a page on another site can ask for. It is taken only for a body
 /// no page can send to another origin without a preflight.
-fn came_from_here(headers: &HeaderMap, host: Option<&str>) -> bool {
-    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
-        // `none` is a request the user made themselves - a typed address, a
-        // bookmark - which no other page can cause. `same-site` is not here:
-        // for an address the site ignores the port, so every other program
-        // serving pages on this machine would count as this one.
-        return matches!(site.trim(), "same-origin" | "none");
+fn came_from_here(headers: &HeaderMap, host: Option<&str>, accepted: &[&str]) -> bool {
+    if let Some(site) = headers.get("sec-fetch-site") {
+        return site.to_str().is_ok_and(|site| accepted.contains(&site.trim()));
     }
     if !headers.contains_key(header::ORIGIN) {
         return true;
@@ -242,57 +265,45 @@ mod tests {
         headers.insert(header::ORIGIN, "https://tsuburu.example.com".parse().unwrap());
         // Host rewritten to the container by the proxy: the old comparison
         // fails, and used to refuse.
-        assert!(!came_from_here(&headers, Some("172.18.0.3:8420")));
+        assert!(!came_from_here(&headers, Some("172.18.0.3:8420"), ITS_OWN_PAGES));
 
         headers.insert("sec-fetch-site", "same-origin".parse().unwrap());
-        assert!(came_from_here(&headers, Some("172.18.0.3:8420")));
+        assert!(came_from_here(&headers, Some("172.18.0.3:8420"), ITS_OWN_PAGES));
     }
 
     #[test]
     fn a_page_on_another_site_is_still_refused() {
         let mut headers = HeaderMap::new();
         headers.insert("sec-fetch-site", "cross-site".parse().unwrap());
-        assert!(!came_from_here(&headers, Some("127.0.0.1:8420")));
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420"), ITS_OWN_PAGES));
 
         // And with no help from the browser, the old comparison still holds.
         let mut older = HeaderMap::new();
         older.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
-        assert!(!came_from_here(&older, Some("127.0.0.1:8420")));
+        assert!(!came_from_here(&older, Some("127.0.0.1:8420"), ITS_OWN_PAGES));
     }
 
     #[test]
-    fn the_reads_that_cause_work_are_named_one_by_one() {
-        for path in [
-            "/api/search",
-            "/api/cards",
-            "/api/words",
-            "/api/gallery/1",
-            "/api/artists/someone",
-            "/api/series/something",
-            "/api/dialogue/status",
-            "/api/dialogue/phrase",
-            "/api/dialogue/pack/check",
-            "/api/downloads/search",
-            "/api/downloads/1",
-            "/img/a.avif",
-            "/tn/a.avif",
-            "/tn/wide/a.avif",
-        ] {
-            assert!(causes_work(path), "{path}");
+    fn the_api_and_the_images_are_held_by_prefix() {
+        for path in ["/api/history", "/api/meta/search", "/api/update", "/api/x/y/z"] {
+            assert_eq!(Area::of(path), Area::Api, "{path}");
         }
-        for path in [
-            "/",
-            "/index.html",
-            "/api/history",
-            "/api/favorites",
-            "/api/artists/following",
-            "/api/downloads",
-            "/api/dialogue/pack",
-            "/api/dialogue/shards/x.tsd",
-            "/api/update",
-        ] {
-            assert!(!causes_work(path), "{path}");
+        for path in ["/img/a.avif", "/tn/a.avif", "/tn/wide/a.avif"] {
+            assert_eq!(Area::of(path), Area::Images, "{path}");
         }
+        for path in ["/", "/index.html", "/assets/index.js", "/api", "/apix/y"] {
+            assert_eq!(Area::of(path), Area::Pages, "{path}");
+        }
+    }
+
+    /// A present value the browser did not write is refused, not ignored.
+    #[test]
+    fn an_unreadable_fetch_site_is_not_taken_as_none_given() {
+        let mut headers = HeaderMap::new();
+        headers.insert("sec-fetch-site", HeaderValue::from_bytes(b"same-origin\xff").unwrap());
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420"), ITS_OWN_PAGES_OR_THE_READER));
+        headers.insert("sec-fetch-site", "cross-site, same-origin".parse().unwrap());
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420"), ITS_OWN_PAGES_OR_THE_READER));
     }
 
     /// Another port on the same address is the same site to a browser, and
@@ -303,15 +314,18 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("sec-fetch-site", "same-site".parse().unwrap());
         headers.insert(header::ORIGIN, "http://127.0.0.1:5173".parse().unwrap());
-        assert!(!came_from_here(&headers, Some("127.0.0.1:8420")));
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420"), ITS_OWN_PAGES));
     }
 
-    /// Typing the address, or opening a bookmark. No page caused it.
+    /// Typing the address, or opening a bookmark. No page caused it, but a
+    /// navigation from outside the browser is `none` as well, so the API does
+    /// not take it.
     #[test]
-    fn something_the_reader_did_themselves_is_not_a_forgery() {
+    fn something_the_reader_did_themselves_opens_images_but_not_the_api() {
         let mut headers = HeaderMap::new();
         headers.insert("sec-fetch-site", "none".parse().unwrap());
-        assert!(came_from_here(&headers, Some("tsuburu.example.com")));
+        assert!(came_from_here(&headers, Some("tsuburu.example.com"), ITS_OWN_PAGES_OR_THE_READER));
+        assert!(!came_from_here(&headers, Some("tsuburu.example.com"), ITS_OWN_PAGES));
     }
 
     #[test]
@@ -328,12 +342,12 @@ mod tests {
     fn a_page_with_no_origin_of_its_own_is_not_treated_as_this_one() {
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "null".parse().unwrap());
-        assert!(!came_from_here(&headers, Some("127.0.0.1:8420")));
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420"), ITS_OWN_PAGES));
 
         headers.insert(header::CONTENT_TYPE, "text/plain;charset=UTF-8".parse().unwrap());
-        assert!(!came_from_here(&headers, Some("127.0.0.1:8420")));
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420"), ITS_OWN_PAGES));
         headers.insert(header::CONTENT_TYPE, "application/x-www-form-urlencoded".parse().unwrap());
-        assert!(!came_from_here(&headers, Some("127.0.0.1:8420")));
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420"), ITS_OWN_PAGES));
     }
 
     /// This program's own page sets `no-referrer`, and a browser without
@@ -345,13 +359,13 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "null".parse().unwrap());
         headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-        assert!(came_from_here(&headers, Some("127.0.0.1:8420")));
+        assert!(came_from_here(&headers, Some("127.0.0.1:8420"), ITS_OWN_PAGES));
         headers.insert(header::CONTENT_TYPE, "application/octet-stream".parse().unwrap());
-        assert!(came_from_here(&headers, Some("127.0.0.1:8420")));
+        assert!(came_from_here(&headers, Some("127.0.0.1:8420"), ITS_OWN_PAGES));
     }
 
     #[test]
     fn something_that_names_no_origin_at_all_is_not_a_browser() {
-        assert!(came_from_here(&HeaderMap::new(), Some("127.0.0.1:8420")));
+        assert!(came_from_here(&HeaderMap::new(), Some("127.0.0.1:8420"), ITS_OWN_PAGES));
     }
 }

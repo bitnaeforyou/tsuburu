@@ -98,28 +98,61 @@ async fn a_page_elsewhere_cannot_make_the_server_do_work_by_reading() {
     }
 }
 
-/// The interface's own fetches and images are same-origin; a typed address
-/// or a bookmark is `none`; a client that is not a browser says nothing.
+/// The interface's own fetches and images are same-origin; an image opened in
+/// a tab of its own is `none`; a client that is not a browser says nothing.
 #[tokio::test]
 async fn the_interface_and_the_reader_still_get_them() {
     for uri in reads_that_cause_work() {
-        for headers in
-            [&[("sec-fetch-site", "same-origin")][..], &[("sec-fetch-site", "none")], &[]]
-        {
+        for headers in [&[("sec-fetch-site", "same-origin")][..], &[]] {
             let said = status("GET", &uri, headers).await;
             assert_ne!(said, StatusCode::FORBIDDEN, "GET {uri} with {headers:?}");
         }
     }
+    for uri in [format!("/img/{HASH}.avif"), format!("/tn/{HASH}.avif")] {
+        let said = status("GET", &uri, &[("sec-fetch-site", "none")]).await;
+        assert_ne!(said, StatusCode::FORBIDDEN, "GET {uri} opened on its own");
+    }
 }
 
-/// A link from somewhere else still opens the program, and reads that cause
-/// nothing stay open to anyone allowed to reach the server at all.
+/// The interface reaches its API only by fetch, which is always same-origin,
+/// so every request there from anywhere else is refused, whatever it asks for.
+#[tokio::test]
+async fn the_api_answers_only_its_own_pages() {
+    for uri in ["/api/history", "/api/favorites", "/api/update", "/api/model", "/api/meta/search"] {
+        for site in ["cross-site", "same-site", "none"] {
+            for method in ["GET", "HEAD", "OPTIONS"] {
+                let said = status(method, uri, &[("sec-fetch-site", site)]).await;
+                assert_eq!(said, StatusCode::FORBIDDEN, "{method} {uri} from {site}");
+            }
+        }
+    }
+}
+
+/// A value the browser did not write is not taken as no value at all.
+#[tokio::test]
+async fn a_fetch_site_that_cannot_be_read_is_refused() {
+    for site in ["somewhere-else", "same-origin, cross-site"] {
+        let said = status("GET", "/api/history", &[("sec-fetch-site", site)]).await;
+        assert_eq!(said, StatusCode::FORBIDDEN, "{site}");
+    }
+    let request = Request::builder()
+        .uri("/api/history")
+        .header(header::HOST, HOST)
+        .header("sec-fetch-site", axum::http::HeaderValue::from_bytes(b"same-origin\xff").unwrap())
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
+}
+
+/// A link from somewhere else still opens the program and loads its files.
 #[tokio::test]
 async fn other_reads_are_left_alone() {
-    for uri in ["/", "/api/history", "/api/favorites", "/api/update", "/api/model"] {
+    for uri in ["/", "/index.html"] {
         let said = status("GET", uri, &[("sec-fetch-site", "cross-site")]).await;
         assert_ne!(said, StatusCode::FORBIDDEN, "GET {uri}");
     }
+    let said = status("GET", "/api/history", &[("sec-fetch-site", "cross-site")]).await;
+    assert_eq!(said, StatusCode::FORBIDDEN);
 }
 
 async fn headers_of(uri: &str, headers: &[(&str, &str)]) -> axum::http::HeaderMap {
