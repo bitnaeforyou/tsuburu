@@ -41,6 +41,20 @@ jobs:
           MIRROR_REPO: ${{ secrets.MIRROR_REPO }}
         run: echo "yes=${{ env.MIRROR_REPO != '' }}" >> "$GITHUB_OUTPUT"
 
+      # Whatever reaches the mirror is public. Only main and release tags are
+      # meant to be, so a run started by hand on any other ref stops here
+      # instead of publishing that ref.
+      - name: Refuse anything but main or a release tag
+        if: steps.configured.outputs.yes == 'true'
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main | refs/tags/v*) ;;
+            *)
+              echo "::error::only refs/heads/main or a refs/tags/v* tag is mirrored, not $GITHUB_REF"
+              exit 1
+              ;;
+          esac
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.configured.outputs.yes == 'true'
         with:
@@ -55,6 +69,16 @@ jobs:
           # in the push URL: the push would go out as the Actions bot and be
           # refused by the other account.
           persist-credentials: false
+
+      # A tag carries its whole history across, so a tag on a commit that never
+      # reached main would publish that history. It has to be on main first.
+      - name: Refuse a tag that is not on main
+        if: steps.configured.outputs.yes == 'true' && startsWith(github.ref, 'refs/tags/')
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+            echo "::error::$GITHUB_REF_NAME points at a commit that is not on main; push main first"
+            exit 1
+          }
 
       # The mirror is the copy people download, so its release notes are the
       # ones a reader is offered on an update - and they live in the tag.
@@ -121,8 +145,11 @@ jobs:
           git config user.email "$MIRROR_EMAIL"
           git tag -f -a "$GITHUB_REF_NAME" -F "$RUNNER_TEMP/tag.txt" HEAD
 
+      # Only a run for main moves the public main. A tag run used to push its
+      # own commit there too, which rewound main whenever it finished after a
+      # newer branch run; the branch run for the same push carries main.
       - name: Push
-        if: steps.configured.outputs.yes == 'true'
+        if: steps.configured.outputs.yes == 'true' && github.ref == 'refs/heads/main'
         env:
           MIRROR_REPO: ${{ secrets.MIRROR_REPO }}
           MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}
