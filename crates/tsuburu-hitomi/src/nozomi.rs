@@ -72,16 +72,46 @@ impl Filters {
     }
 }
 
+/// Whether `word` can name a language or a kind in a list's file name.
+///
+/// hitomi's own are plain lowercase words (`korean`, `artistcg`); anything
+/// else would put a path of the caller's choosing into the address.
+pub fn is_list_word(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// `text` as part of one path segment.
+///
+/// Only what would end the segment, begin a query or fragment, or be read as
+/// an escape is encoded, plus spaces and control characters. Everything else,
+/// such as the `:` in `female:x`, brackets and non-ASCII letters, goes in as
+/// written, which is how hitomi's own page asks for the same files.
+fn path_segment(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '/' | '\\' | '?' | '#' | '%' | ' ') || c.is_control() {
+            let mut bytes = [0; 4];
+            for b in c.encode_utf8(&mut bytes).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 impl Config {
     fn nozomi_url(&self, path: &str) -> String {
         format!("{}://{}/{path}", self.scheme, self.ltn_domain)
     }
 
     pub fn sort_list_url(&self, sort: Sort, language: &str) -> String {
-        self.nozomi_url(&sort.path(language))
+        self.nozomi_url(&sort.path(&path_segment(language)))
     }
 
     pub fn type_list_url(&self, kind: &str, language: &str) -> String {
+        let (kind, language) = (path_segment(kind), path_segment(language));
         self.nozomi_url(&format!("type/{kind}-{language}.nozomi"))
     }
 
@@ -114,7 +144,8 @@ impl Config {
     /// language. The name goes in as written and lowercased, with its spaces
     /// percent-encoded: `amano-ameno` and `amanoameno` are both 404.
     pub fn name_list_url(&self, namespace: &str, name: &str, language: &str) -> String {
-        let escaped = name.to_lowercase().replace(' ', "%20");
+        let escaped = path_segment(&name.to_lowercase());
+        let language = path_segment(language);
         self.nozomi_url(&format!("{namespace}/{escaped}-{language}.nozomi"))
     }
 }
@@ -295,6 +326,41 @@ mod tests {
         assert_eq!(cfg.term_list_url("nonsense:x", "all"), None);
         assert_eq!(cfg.term_list_url("artist:", "all"), None);
         assert_eq!(cfg.term_list_url("artist:   ", "all"), None);
+    }
+
+    /// A name is one path segment however it is written: nothing in it can
+    /// end the segment, start a query or step out of the directory.
+    #[test]
+    fn a_name_stays_inside_its_own_segment() {
+        let cfg = Config::default();
+        let url = cfg.name_list_url("artist", "a/../b?c#d%e\\f", "all");
+        let segment = url.split_once("/artist/").unwrap().1;
+        assert!(!segment.contains(['/', '?', '#', '\\']), "{segment}");
+        assert_eq!(segment, "a%2F..%2Fb%3Fc%23d%25e%5Cf-all.nozomi");
+    }
+
+    /// What hitomi's own names look like reaches the same address it always
+    /// did: spaces as `%20`, and everything else as written.
+    #[test]
+    fn an_ordinary_name_is_asked_for_as_before() {
+        let cfg = Config::default();
+        let tail = |name: &str| {
+            cfg.name_list_url("artist", name, "korean").split_once("/artist/").unwrap().1.to_owned()
+        };
+        assert_eq!(tail("amano ameno"), "amano%20ameno-korean.nozomi");
+        assert_eq!(tail("female:big breasts"), "female:big%20breasts-korean.nozomi");
+        assert_eq!(tail("d.va (overwatch)"), "d.va%20(overwatch)-korean.nozomi");
+        assert_eq!(tail("\u{3042}"), "\u{3042}-korean.nozomi");
+    }
+
+    #[test]
+    fn a_list_filter_is_a_plain_word() {
+        for word in ["korean", "japanese", "all", "doujinshi", "artistcg", "gamecg"] {
+            assert!(is_list_word(word), "{word}");
+        }
+        for word in ["", "../x", "a/b", "Korean", "a b", "a%2f", "x?y", "\u{e9}"] {
+            assert!(!is_list_word(word), "{word:?}");
+        }
     }
 
     fn nozomi(ids: &[i32]) -> Vec<u8> {

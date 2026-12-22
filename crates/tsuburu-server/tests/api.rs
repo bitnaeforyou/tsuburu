@@ -188,6 +188,25 @@ async fn an_unknown_sort_is_rejected() {
     assert!(body["message"].as_str().unwrap().contains("nonsense"));
 }
 
+/// A language or a kind is a word hitomi uses in a file name, and nothing
+/// that could make the file name a path.
+#[tokio::test]
+async fn a_filter_that_is_not_a_plain_word_is_rejected() {
+    let server = hitomi_stub().await;
+    for uri in [
+        "/api/search?q=&kind=../galleriesindex/x",
+        "/api/search?q=&language=..%2Fx",
+        "/api/search?q=naruto&language=korean%3Fx",
+        "/api/artists/someone?language=../x",
+        "/api/series/something?language=a%2Fb",
+    ] {
+        let (status, _) = get_json(app(&server), uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    // Nothing was asked of hitomi on the way to those refusals.
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn language_filter_selects_a_different_list() {
     let server = hitomi_stub().await;

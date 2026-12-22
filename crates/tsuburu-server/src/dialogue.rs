@@ -280,12 +280,12 @@ pub async fn hunt(
     State(state): State<Arc<AppState>>,
     Json(body): Json<HuntBody>,
 ) -> Result<Json<EnqueueResponse>, ApiError> {
+    let filters = tsuburu_hitomi::Filters {
+        language: crate::api::list_filter(body.language, "language")?,
+        kind: crate::api::list_filter(body.kind, "kind")?,
+    };
     let grinder = grinder(&state)?;
     let (_terms, query) = crate::api::asked_for(&body.q);
-    let filters = tsuburu_hitomi::Filters {
-        language: body.language.filter(|s| !s.is_empty() && s != "all"),
-        kind: body.kind.filter(|s| !s.is_empty() && s != "all"),
-    };
     if query.include.is_empty() && filters.is_empty() {
         return Err(ApiError::bad_request("narrow the hunt with a term or a filter"));
     }

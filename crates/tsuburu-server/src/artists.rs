@@ -65,7 +65,7 @@ async fn from_hitomi(
     params: &WorksParams,
     limit: usize,
 ) -> Result<(usize, Vec<i32>, Vec<(String, usize)>), ApiError> {
-    let language = params.language.as_deref().filter(|l| !l.is_empty()).unwrap_or("all");
+    let language = params.language.as_deref().unwrap_or("all");
     let url = state.cfg.name_list_url(namespace, name, language);
     let fetcher = state.fetcher.as_ref();
     let total = tsuburu_hitomi::nozomi::count(fetcher, &url).await.unwrap_or(0);
@@ -102,6 +102,8 @@ pub async fn series(
     if name.is_empty() {
         return Err(ApiError::bad_request("give a series name"));
     }
+    let params =
+        WorksParams { language: crate::api::list_filter(params.language, "language")?, ..params };
     let limit = params.limit.clamp(1, MAX_LIMIT);
     let (total, ids, languages) = from_hitomi(&state, "series", &name, &params, limit).await?;
     Ok(Json(ArtistResponse { name, total, ids, following: false, languages }))
@@ -117,6 +119,8 @@ pub async fn works(
     if name.is_empty() {
         return Err(ApiError::bad_request("give an artist name"));
     }
+    let params =
+        WorksParams { language: crate::api::list_filter(params.language, "language")?, ..params };
     let limit = params.limit.clamp(1, MAX_LIMIT);
     let following =
         state.store.as_ref().and_then(|s| s.follows_artist(&name).ok()).unwrap_or(false);
@@ -129,7 +133,7 @@ pub async fn works(
     };
     let meta = Arc::clone(meta);
     let offset = params.offset;
-    let language = params.language.filter(|l| !l.is_empty() && l != "all");
+    let language = params.language;
 
     let query = MetaQuery {
         terms: vec![format!("artist:{name}")],

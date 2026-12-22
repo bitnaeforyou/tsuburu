@@ -52,6 +52,18 @@ fn default_limit() -> usize {
     25
 }
 
+/// A language or kind filter as the API was given it: absent, empty and `all`
+/// are no filter, and anything else has to be a word hitomi could use in a
+/// list's file name.
+pub(crate) fn list_filter(said: Option<String>, what: &str) -> Result<Option<String>, ApiError> {
+    match said {
+        None => Ok(None),
+        Some(word) if word.is_empty() || word == "all" => Ok(None),
+        Some(word) if tsuburu_hitomi::nozomi::is_list_word(&word) => Ok(Some(word)),
+        Some(_) => Err(ApiError::bad_request(format!("not a {what} hitomi lists"))),
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct SearchResponse {
     pub total: usize,
@@ -105,8 +117,8 @@ pub async fn search(
             .ok_or_else(|| ApiError::bad_request(format!("unknown sort `{name}`")))?,
     };
     let filters = tsuburu_hitomi::Filters {
-        language: params.language.filter(|s| !s.is_empty() && s != "all"),
-        kind: params.kind.filter(|s| !s.is_empty() && s != "all"),
+        language: list_filter(params.language, "language")?,
+        kind: list_filter(params.kind, "kind")?,
     };
 
     // 검색어가 없어도 필터나 정렬만으로 둘러볼 수 있다. 다만 제외어만 준 것은

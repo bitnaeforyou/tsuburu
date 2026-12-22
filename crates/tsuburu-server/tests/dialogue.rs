@@ -547,3 +547,14 @@ async fn reading_the_same_page_again_does_not_double_it() {
     let text = store.text(43).unwrap().unwrap();
     assert_eq!(text.iter().map(|p| p.page).collect::<Vec<_>>(), [0, 1]);
 }
+
+#[tokio::test]
+async fn a_hunt_narrowed_by_something_that_is_not_a_plain_word_is_rejected() {
+    for body in [
+        serde_json::json!({ "q": "glasses", "kind": "../galleriesindex/x" }),
+        serde_json::json!({ "q": "glasses", "language": "korean/x" }),
+    ] {
+        let (status, _) = call(app(None), "POST", "/api/dialogue/hunt", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+}
