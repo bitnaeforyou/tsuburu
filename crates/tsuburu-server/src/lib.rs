@@ -31,8 +31,9 @@ pub use state::AppState;
 /// 한꺼번에 요청해 hitomi에 그대로 부하가 간다.
 pub const MAX_LIMIT: usize = 100;
 
-/// A shard of a whole language is a few hundred megabytes at most.
-const SHARD_UPLOAD_LIMIT: usize = 1024 * 1024 * 1024;
+/// A packed shard is smaller than what it unpacks to, and no more than that
+/// is taken in.
+const SHARD_UPLOAD_LIMIT: usize = tsuburu_dialogue::shard::UNPACKED_LIMIT as usize;
 
 /// The whole interface and API.
 ///

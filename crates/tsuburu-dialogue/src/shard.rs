@@ -53,9 +53,17 @@ pub struct Shard {
 
 /// The most a shard may come to once unpacked.
 ///
-/// The largest this program makes is a few tens of megabytes; this is room
-/// for one far larger than that and still far below what refusing protects.
-const UNPACKED_LIMIT: u64 = 512 * 1024 * 1024;
+/// The largest published shard unpacks to about 90 MB; this is room for one
+/// well over twice that and still far below what refusing protects.
+pub const UNPACKED_LIMIT: u64 = 256 * 1024 * 1024;
+
+/// The most strings (lines and object keys) a shard may hold.
+///
+/// The byte cap alone does not bound memory: an empty line is three bytes of
+/// JSON and a 24-byte `String` once parsed, so a shard at the byte cap could
+/// come to gigabytes. The largest published shard holds about 3.8 million;
+/// this allows over twice that.
+const MAX_STRINGS: usize = 10_000_000;
 
 impl Shard {
     pub fn encode(&self) -> Result<Vec<u8>, ShardError> {
@@ -87,6 +95,11 @@ impl Shard {
         let mut room = DeflateDecoder::new(&bytes[6..]).take(UNPACKED_LIMIT + 1);
         room.read_to_end(&mut json).map_err(|e| ShardError::Corrupt(e.to_string()))?;
         if json.len() as u64 > UNPACKED_LIMIT {
+            return Err(ShardError::TooBig);
+        }
+        // Counted before anything is built. Every string has two quotes; an
+        // escaped quote inside one only makes this count higher.
+        if memchr::memchr_iter(b'"', &json).count() / 2 > MAX_STRINGS {
             return Err(ShardError::TooBig);
         }
         serde_json::from_slice(&json).map_err(|e| ShardError::Corrupt(e.to_string()))
@@ -136,6 +149,33 @@ mod tests {
         assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig)));
     }
     use super::*;
+
+    /// Small in JSON, large once parsed: an empty line is three bytes of
+    /// JSON and a whole `String` in memory.
+    #[test]
+    fn a_shard_of_more_lines_than_this_will_hold_is_refused() {
+        let lines = MAX_STRINGS + 1_000_000;
+        let mut json = Vec::with_capacity(lines * 3 + 128);
+        json.extend_from_slice(
+            br#"{"first_id":0,"last_id":0,"entries":[{"gallery_id":1,"pages":[{"page":0,"lines":["#,
+        );
+        for at in 0..lines {
+            if at > 0 {
+                json.push(b',');
+            }
+            json.extend_from_slice(br#""""#);
+        }
+        json.extend_from_slice(b"]}]}]}");
+        assert!((json.len() as u64) < UNPACKED_LIMIT, "under the byte cap on its own");
+
+        let mut out = Vec::new();
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&VERSION.to_be_bytes());
+        let mut packer = DeflateEncoder::new(Vec::new(), Compression::fast());
+        packer.write_all(&json).unwrap();
+        out.extend_from_slice(&packer.finish().unwrap());
+        assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig)));
+    }
 
     fn sample() -> Shard {
         Shard {
