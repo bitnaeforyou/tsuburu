@@ -143,6 +143,11 @@ impl AppState {
         self
     }
 
+    pub fn with_model(mut self, model: Arc<tsuburu_embed::runner::Runner>) -> Self {
+        self.model = model;
+        self
+    }
+
     pub fn with_shards_dir(mut self, dir: std::path::PathBuf) -> Self {
         self.shards_dir = Some(dir);
         self

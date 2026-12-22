@@ -44,3 +44,4 @@ tsuburu-hitomi = { path = "../tsuburu-hitomi", features = ["mock"] }
 tsuburu-downloads = { path = "../tsuburu-downloads" }
 tsuburu-dialogue = { path = "../tsuburu-dialogue" }
 tsuburu-ocr = { path = "../tsuburu-ocr" }
+tsuburu-embed = { path = "../tsuburu-embed", features = ["fake"] }

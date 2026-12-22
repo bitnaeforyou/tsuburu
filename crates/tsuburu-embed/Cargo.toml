@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Lets other crates' tests stand in a model that is already serving.
+fake = []
+
 [dependencies]
 tsuburu-net = { path = "../tsuburu-net" }
 thiserror = { workspace = true }

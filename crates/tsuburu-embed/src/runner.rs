@@ -141,6 +141,18 @@ impl Runner {
         })
     }
 
+    /// A runner that reports the model up and answering on `port` with `key`,
+    /// without fetching or starting anything.
+    #[cfg(any(test, feature = "fake"))]
+    pub fn serving_at(port: u16, key: &str) -> Arc<Self> {
+        let runner = Self::new(None);
+        runner.set(Progress::Ready);
+        if let Ok(mut serving) = runner.serving.lock() {
+            *serving = Some(Serving { port, key: key.to_string() });
+        }
+        runner
+    }
+
     pub fn progress(&self) -> Progress {
         self.progress.lock().map(|p| p.clone()).unwrap_or(Progress::Off)
     }
