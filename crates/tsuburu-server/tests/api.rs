@@ -286,6 +286,24 @@ async fn a_tag_hitomi_does_not_have_is_an_empty_page() {
     assert_eq!(body["ids"], serde_json::json!([]));
 }
 
+/// The cheap path learns from the count alone that the list is not there,
+/// so it does not ask hitomi a second time for a page of it.
+#[tokio::test]
+async fn a_missing_tag_costs_one_list_request() {
+    let server = hitomi_stub().await;
+    let (status, _) = get_json(app(&server), "/api/search?q=female:zz_no_such_tag_qx").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let list_requests = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().starts_with("/tag/female:zz"))
+        .count();
+    assert_eq!(list_requests, 1);
+}
+
 #[tokio::test]
 async fn a_missing_tag_is_empty_in_every_order_and_language() {
     let server = glasses_stub().await;

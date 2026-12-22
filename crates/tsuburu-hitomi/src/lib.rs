@@ -279,9 +279,12 @@ pub async fn search_page(
         if let Some(url) = cfg.term_list_url(&term.to_lowercase(), language) {
             let total =
                 nozomi::missing_term_is_empty(nozomi::count_without(fetcher, &url, hidden).await)?;
-            let ids = nozomi::missing_term_is_empty(
-                nozomi::page_without(fetcher, &url, hidden, offset, limit).await,
-            )?;
+            // A list hitomi does not have counts as none, and asking it for a
+            // page as well would only be answered 404 a second time.
+            if total == 0 {
+                return Ok(SearchPage { total, ids: Vec::new() });
+            }
+            let ids = nozomi::page_without(fetcher, &url, hidden, offset, limit).await?;
             return Ok(SearchPage { total, ids });
         }
         let key = hash_term(&term.to_lowercase());
