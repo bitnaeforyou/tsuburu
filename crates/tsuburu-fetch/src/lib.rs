@@ -294,10 +294,15 @@ impl HttpFetcher {
         let whole_file = response.status().as_u16() != 206;
         check_status(response.status().as_u16())?;
 
-        let bytes = match range.as_ref().filter(|_| whole_file) {
+        let bytes = match &range {
             // Only the bytes up to the end of the range are of any use.
-            Some(asked) if asked.end <= limit => read_prefix(response, asked.end).await?,
-            Some(_) => return Err(FetchError::TooLarge(limit)),
+            Some(asked) if whole_file && asked.end <= limit => {
+                read_prefix(response, asked.end).await?
+            }
+            Some(_) if whole_file => return Err(FetchError::TooLarge(limit)),
+            Some(asked) => {
+                read_at_most(response, asked.end.saturating_sub(asked.start).min(limit)).await?
+            }
             None => read_at_most(response, limit).await?,
         };
 
@@ -497,6 +502,18 @@ mod tests {
         // A whole file answered to a small range is read only as far as the
         // range, so its size does not matter.
         assert_eq!(fetcher.get_range(&url, 2..6).await.unwrap(), b"xxxx");
+    }
+
+    /// A partial answer is kept in the range cache, so it is held to the
+    /// length that was asked for.
+    #[tokio::test]
+    async fn a_partial_answer_longer_than_the_range_is_refused() {
+        let server = serving(vec![b'x'; 100], 206).await;
+        let fetcher = HttpFetcher::new(FetchConfig::default()).unwrap();
+        let url = format!("{}/idx", server.uri());
+
+        assert!(matches!(fetcher.get_range(&url, 0..10).await, Err(FetchError::TooLarge(10))));
+        assert_eq!(fetcher.get_range(&url, 0..100).await.unwrap().len(), 100);
     }
 
     #[tokio::test]
