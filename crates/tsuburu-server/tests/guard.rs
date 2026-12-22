@@ -18,6 +18,10 @@ const HOST: &str = "127.0.0.1:8420";
 
 /// The stub has to outlive the request, so it is handed back beside the app.
 async fn app() -> (axum::Router, MockServer) {
+    app_reached_by(Reach::ThisMachine).await
+}
+
+async fn app_reached_by(reach: Reach) -> (axum::Router, MockServer) {
     let hitomi = MockServer::start().await;
     let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
     let cfg = Config {
@@ -28,7 +32,7 @@ async fn app() -> (axum::Router, MockServer) {
         content_domain: format!("localhost:{}", hitomi.address().port()),
         ..Config::default()
     };
-    (router(Arc::new(AppState::new(fetcher, cfg)), Reach::ThisMachine), hitomi)
+    (router(Arc::new(AppState::new(fetcher, cfg)), reach), hitomi)
 }
 
 async fn respond(request: Request<Body>) -> axum::response::Response {
@@ -289,5 +293,35 @@ async fn a_refused_host_is_told_what_this_server_answers_to() {
         let text = String::from_utf8(body.to_vec()).unwrap();
         assert!(text.contains("loopback address or localhost"), "{host}: {text}");
         assert!(!text.contains("not to a name"), "{host}: {text}");
+    }
+}
+
+/// Nobody can open a page at `0.0.0.0` or `[::]` on purpose, yet a connection
+/// there reaches a listener on loopback, and browsers send no Fetch Metadata
+/// to it. A server put on a network keeps every name it is given but not
+/// these.
+#[tokio::test]
+async fn a_server_on_a_network_refuses_an_unspecified_address() {
+    let (app, _hitomi) = app_reached_by(Reach::Network).await;
+    let paths = ["/api/history", "/api/cards?ids=1", &format!("/tn/{HASH}.avif"), "/"];
+    for host in ["0.0.0.0", "0.0.0.0:8420", "[::]", "[::]:8420"] {
+        for path in paths {
+            let request = Request::builder()
+                .uri(path)
+                .header(header::HOST, host)
+                .body(Body::empty())
+                .unwrap();
+            let said = app.clone().oneshot(request).await.unwrap().status();
+            assert_eq!(said, StatusCode::FORBIDDEN, "{host} {path}");
+        }
+    }
+    for host in ["tsuburu.example.com", "192.168.1.5:8420", "127.0.0.1:8420"] {
+        let request = Request::builder()
+            .uri("/api/history")
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap();
+        let said = app.clone().oneshot(request).await.unwrap().status();
+        assert_ne!(said, StatusCode::FORBIDDEN, "{host}");
     }
 }

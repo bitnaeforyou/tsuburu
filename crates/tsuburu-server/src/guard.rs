@@ -38,7 +38,8 @@ pub enum Reach {
     /// program on this machine, and a name pointed here is a trick.
     ThisMachine,
     /// Bound wider, so it is meant to be opened from somewhere else and
-    /// will arrive under whatever name that somewhere uses.
+    /// will arrive under whatever name that somewhere uses. Only `0.0.0.0`
+    /// and `[::]` are refused as a `Host`; see [`Area`] for what stays open.
     Network,
 }
 
@@ -52,15 +53,20 @@ pub async fn only_this_machine(
     // a browser, which is the only thing either of these guards is about.
     let host = authority(headers, header::HOST)
         .or_else(|| request.uri().authority().map(|a| a.as_str().to_ascii_lowercase()));
-    if reach == Reach::ThisMachine
-        && let Some(host) = &host
-        && !reachable_by_name(host)
-    {
-        return refuse(
-            "this server answers only to this machine's own loopback address or localhost; \
-             a forwarded or LAN address is refused",
-        )
-        .into_response();
+    if let Some(host) = &host {
+        let refusal = match reach {
+            Reach::ThisMachine if !reachable_by_name(host) => Some(
+                "this server answers only to this machine's own loopback address or localhost; \
+                 a forwarded or LAN address is refused",
+            ),
+            Reach::Network if is_unspecified(host) => {
+                Some("this server is not opened at 0.0.0.0 or [::]; use its own address or name")
+            }
+            _ => None,
+        };
+        if let Some(why) = refusal {
+            return refuse(why).into_response();
+        }
     }
 
     let is_read = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
@@ -113,12 +119,15 @@ pub async fn forbid_framing(mut response: Response) -> Response {
 /// write to the library, a scan of the snapshot. The interface asks for all of
 /// it from its own origin, so holding it costs the interface nothing.
 ///
-/// This rests on Fetch Metadata. Where the browser sends none - a plain-HTTP
-/// address on a local network, which is how the container is usually opened,
-/// and WebKit before 16.4 - a read from another site carries neither
-/// `Sec-Fetch-Site` nor `Origin` and cannot be told from a client that is not
-/// a browser. Such reads stay open until the server hands its pages a
-/// per-run token; changes are still held to the `Origin` comparison there.
+/// This rests on Fetch Metadata. Where the browser sends none, a read from
+/// another site carries neither `Sec-Fetch-Site` nor `Origin` and cannot be
+/// told from a client that is not a browser. Under [`Reach::ThisMachine`]
+/// only loopback and `localhost` get this far, and browsers send it there.
+/// Under [`Reach::Network`] `0.0.0.0` and `[::]` are refused before this, but
+/// two cases stay open: a plain-HTTP address on a local network, which is how
+/// the container is usually opened, and WebKit before 16.4 under any address.
+/// Such reads stay open until the server hands its pages a per-run token;
+/// changes are still held to the `Origin` comparison there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Area {
     Api,
@@ -230,15 +239,30 @@ fn authority(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
 /// browsers send no Fetch Metadata there, and an IPv4-mapped spelling is not
 /// one every browser counts as loopback.
 fn reachable_by_name(authority: &str) -> bool {
-    let host = match authority.rsplit_once(':') {
+    let host = host_of(authority);
+    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether `authority` is `0.0.0.0` or `[::]`, which a connection can be made
+/// to but no page can sensibly be opened at, so nobody types it on purpose.
+/// The IPv4-mapped spelling of `0.0.0.0` counts too.
+fn is_unspecified(authority: &str) -> bool {
+    host_of(authority)
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.to_canonical().is_unspecified())
+}
+
+/// The host of a `host:port`, without its port and without the brackets an
+/// IPv6 address is written in.
+fn host_of(authority: &str) -> &str {
+    match authority.rsplit_once(':') {
         // `[::1]:8420`, and a bare `[::1]`.
         _ if authority.starts_with('[') => {
             authority.split(']').next().map_or(authority, |h| &h[1..])
         }
         Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
         _ => authority,
-    };
-    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +291,16 @@ mod tests {
         assert!(!reachable_by_name("[::ffff:127.0.0.1]:8420"));
         assert!(!reachable_by_name("192.168.1.5:8420"));
         assert!(!reachable_by_name("[fe80::1]"));
+    }
+
+    #[test]
+    fn an_unspecified_address_is_recognised_however_it_is_written() {
+        for authority in ["0.0.0.0", "0.0.0.0:8420", "[::]", "[::]:8420", "[::ffff:0.0.0.0]:8420"] {
+            assert!(is_unspecified(authority), "{authority}");
+        }
+        for authority in ["127.0.0.1:8420", "[::1]", "localhost", "0.0.0.0.example", "10.0.0.1"] {
+            assert!(!is_unspecified(authority), "{authority}");
+        }
     }
 
     #[test]
