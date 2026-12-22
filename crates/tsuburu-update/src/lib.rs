@@ -15,6 +15,7 @@ mod android;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -116,6 +117,12 @@ const LISTING_LIMIT: u64 = 8 * 1024 * 1024;
 /// The most a release archive or package may be. The phone package, the
 /// largest, is under a hundred megabytes.
 const PACKAGE_LIMIT: u64 = 512 * 1024 * 1024;
+
+/// How long fetching any one release file may take as a whole. The read
+/// timeout only bounds the gap between bytes; this bounds the transfer, so
+/// a trickle cannot keep the update fetching for ever. At this length the
+/// largest package still arrives over a link of a few hundred kilobits.
+const TRANSFER_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 /// The key that says a release is ours.
 ///
@@ -285,19 +292,26 @@ enum Applied {
 pub struct Updater {
     progress: Mutex<Progress>,
     client: reqwest::Client,
+    /// How long one file, from request to last byte, may take.
+    deadline: Duration,
 }
 
 impl Updater {
     pub fn new() -> Arc<Self> {
+        Self::with_deadline(TRANSFER_DEADLINE)
+    }
+
+    fn with_deadline(deadline: Duration) -> Arc<Self> {
         Arc::new(Self {
             progress: Mutex::new(Progress::Idle),
+            deadline,
             client: reqwest::Client::builder()
                 .user_agent(concat!("tsuburu/", env!("CARGO_PKG_VERSION")))
                 // A stalled transfer with no deadline left the update showing
                 // as fetching for ever, and it cannot be asked for again
                 // while it says that.
-                .connect_timeout(std::time::Duration::from_secs(20))
-                .read_timeout(std::time::Duration::from_secs(120))
+                .connect_timeout(Duration::from_secs(20))
+                .read_timeout(Duration::from_secs(120))
                 .build()
                 .unwrap_or_default(),
         })
@@ -357,16 +371,20 @@ impl Updater {
     async fn latest(&self) -> Result<Option<Release>, UpdateError> {
         let repo = RELEASES.ok_or(UpdateError::Unpublished)?;
         let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-        let response = self
-            .client
-            .get(url)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-            .map_err(|e| UpdateError::Unreachable(e.to_string()))?
-            .error_for_status()
-            .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
-        let listing = read_at_most(response, LISTING_LIMIT, "the release listing").await?;
+        let listing = self
+            .within("the release listing", async {
+                let response = self
+                    .client
+                    .get(url)
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .await
+                    .map_err(|e| UpdateError::Unreachable(e.to_string()))?
+                    .error_for_status()
+                    .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
+                read_at_most(response, LISTING_LIMIT, "the release listing").await
+            })
+            .await?;
         let release: Release = serde_json::from_slice(&listing)
             .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
 
@@ -553,19 +571,46 @@ impl Updater {
 
     /// One of the two small files that say what a release is.
     async fn body(self: &Arc<Self>, url: &str) -> Result<Vec<u8>, UpdateError> {
-        let response = self
-            .client
-            .get(url)
-            .send()
+        self.within(url, async {
+            let response = self
+                .client
+                .get(url)
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
+            read_at_most(response, SMALL_FILE_LIMIT, url).await
+        })
+        .await
+    }
+
+    /// Gives up on `work` once it passes the deadline for one file.
+    async fn within<T>(
+        &self,
+        what: &str,
+        work: impl Future<Output = Result<T, UpdateError>>,
+    ) -> Result<T, UpdateError> {
+        tokio::time::timeout(self.deadline, work)
             .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
-        read_at_most(response, SMALL_FILE_LIMIT, url).await
+            .map_err(|_| UpdateError::Unreachable(format!("{what} took too long")))?
     }
 
     /// Streams a file to `to`, refusing and removing it once it passes
-    /// `limit` bytes.
+    /// `limit` bytes or the deadline for one file.
     async fn fetch_at_most(
+        self: &Arc<Self>,
+        url: &str,
+        to: &Path,
+        limit: u64,
+    ) -> Result<(), UpdateError> {
+        let fetched = self.within(url, self.stream_at_most(url, to, limit)).await;
+        if fetched.is_err() {
+            let _ = std::fs::remove_file(to);
+        }
+        fetched
+    }
+
+    async fn stream_at_most(
         self: &Arc<Self>,
         url: &str,
         to: &Path,
@@ -594,8 +639,6 @@ impl Updater {
             let chunk = chunk.map_err(|e| UpdateError::Unreachable(e.to_string()))?;
             done += chunk.len() as u64;
             if done > limit {
-                drop(file);
-                let _ = std::fs::remove_file(to);
                 return Err(UpdateError::TooLarge(url.to_string()));
             }
             file.write_all(&chunk).await.map_err(|e| UpdateError::Replace(e.to_string()))?;
@@ -926,6 +969,35 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         let updater = Updater::new();
         let got = updater.body(&format!("{}/SHA256SUMS", server.uri())).await;
         assert!(matches!(got, Err(UpdateError::TooLarge(_))), "{got:?}");
+    }
+
+    async fn slow_to_answer() -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_bytes(vec![b'x'; 8])
+                    .set_delay(std::time::Duration::from_secs(5)),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// A per-read timeout alone lets a server that sends a little at a time
+    /// keep the update fetching for ever.
+    #[tokio::test]
+    async fn a_transfer_that_runs_past_its_deadline_is_given_up_and_removed() {
+        let server = slow_to_answer().await;
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("tsuburu.zip");
+        let updater = Updater::with_deadline(std::time::Duration::from_millis(100));
+
+        let got = updater.fetch_at_most(&format!("{}/x.zip", server.uri()), &to, 64).await;
+        assert!(matches!(got, Err(UpdateError::Unreachable(_))), "{got:?}");
+        assert!(!to.exists());
+        let got = updater.body(&format!("{}/SHA256SUMS", server.uri())).await;
+        assert!(matches!(got, Err(UpdateError::Unreachable(_))), "{got:?}");
     }
 
     #[tokio::test]
