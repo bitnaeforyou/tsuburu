@@ -65,6 +65,17 @@ pub const UNPACKED_LIMIT: u64 = 256 * 1024 * 1024;
 /// this allows over twice that.
 const MAX_STRINGS: usize = 10_000_000;
 
+/// The most arrays and objects a shard may hold.
+///
+/// Derived structs read from JSON arrays as well as objects, so a page can
+/// be written with no strings at all; this bounds the entries and pages
+/// themselves. Each entry and each page opens at least one array or object
+/// in either form, and the largest published shard holds about 146 thousand
+/// pages, so about 300 thousand of these; two million leaves room for a
+/// shard several times that while keeping a hostile one to tens of
+/// megabytes once parsed.
+const MAX_CONTAINERS: usize = 2_000_000;
+
 impl Shard {
     pub fn encode(&self) -> Result<Vec<u8>, ShardError> {
         let json = serde_json::to_vec(self).map_err(|e| ShardError::Corrupt(e.to_string()))?;
@@ -100,6 +111,12 @@ impl Shard {
         // Counted before anything is built. Every string has two quotes; an
         // escaped quote inside one only makes this count higher.
         if memchr::memchr_iter(b'"', &json).count() / 2 > MAX_STRINGS {
+            return Err(ShardError::TooBig);
+        }
+        // A bracket inside a line is counted too, which only makes this
+        // stricter.
+        let containers = memchr::memchr2_iter(b'[', b'{', &json).count();
+        if containers > MAX_CONTAINERS {
             return Err(ShardError::TooBig);
         }
         serde_json::from_slice(&json).map_err(|e| ShardError::Corrupt(e.to_string()))
@@ -175,6 +192,45 @@ mod tests {
         packer.write_all(&json).unwrap();
         out.extend_from_slice(&packer.finish().unwrap());
         assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig)));
+    }
+
+    /// Structs may also be written as JSON arrays, which need no strings at
+    /// all, so the line count alone does not bound how many pages a shard
+    /// builds.
+    #[test]
+    fn a_shard_of_more_pages_than_this_will_hold_is_refused_in_any_json_form() {
+        let pages = MAX_CONTAINERS / 2 + 1_000;
+        let mut json = Vec::with_capacity(pages * 7 + 64);
+        json.extend_from_slice(b"[0,0,[[1,[");
+        for at in 0..pages {
+            if at > 0 {
+                json.push(b',');
+            }
+            json.extend_from_slice(b"[0,[]]");
+        }
+        json.extend_from_slice(b"]]]]");
+        assert!(!json.contains(&b'"'), "no strings to count");
+
+        let mut out = Vec::new();
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&VERSION.to_be_bytes());
+        let mut packer = DeflateEncoder::new(Vec::new(), Compression::fast());
+        packer.write_all(&json).unwrap();
+        out.extend_from_slice(&packer.finish().unwrap());
+        assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig)));
+    }
+
+    #[test]
+    fn a_shard_in_array_form_within_the_bounds_still_reads() {
+        let json = b"[5,6,[[5,[[0,[]]]]]]";
+        let mut out = Vec::new();
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&VERSION.to_be_bytes());
+        let mut packer = DeflateEncoder::new(Vec::new(), Compression::fast());
+        packer.write_all(json).unwrap();
+        out.extend_from_slice(&packer.finish().unwrap());
+        let shard = Shard::decode(&out).unwrap();
+        assert_eq!(shard.entries[0].pages, vec![PageText { page: 0, lines: vec![] }]);
     }
 
     fn sample() -> Shard {
