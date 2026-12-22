@@ -10,8 +10,9 @@
 //! answer `127.0.0.1` a minute after it was loaded; the browser then treats
 //! this server's replies as that site's own and hands them over. What the
 //! attack cannot do is fake an address - rebinding is a DNS trick, and
-//! `127.0.0.1` is not a DNS name. So a request whose `Host` is a name other
-//! than `localhost` is not from anyone who could have meant this server.
+//! `127.0.0.1` is not a DNS name. So a request whose `Host` is anything but
+//! `localhost` or a loopback address is not from anyone who could have meant
+//! this server.
 //!
 //! **A form on another page.** A `POST` with no unusual headers is sent
 //! without asking permission first, and the reply being unreadable does not
@@ -218,9 +219,12 @@ fn authority(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
 
 /// Whether `authority` is one only this machine can be reached by.
 ///
-/// An address is safe because it cannot be rebound; `localhost` is safe
-/// because it is not resolved on the network. Every other name is somebody
-/// else's, however it currently resolves.
+/// A loopback address is safe because it cannot be rebound; `localhost` is
+/// safe because it is not resolved on the network. Every other name is
+/// somebody else's, however it currently resolves. Other addresses are
+/// refused too: `0.0.0.0` and `[::]` also reach a loopback listener, but
+/// browsers send no Fetch Metadata there, and an IPv4-mapped spelling is not
+/// one every browser counts as loopback.
 fn reachable_by_name(authority: &str) -> bool {
     let host = match authority.rsplit_once(':') {
         // `[::1]:8420`, and a bare `[::1]`.
@@ -230,7 +234,7 @@ fn reachable_by_name(authority: &str) -> bool {
         Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
         _ => authority,
     };
-    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok()
+    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]
@@ -245,9 +249,20 @@ mod tests {
         assert!(reachable_by_name("localhost"));
         assert!(reachable_by_name("[::1]:8420"));
         assert!(reachable_by_name("[::1]"));
-        // Somebody chose to publish it on their network; that is an address
-        // too, and no name can be rebound onto it.
-        assert!(reachable_by_name("192.168.1.5:8420"));
+        assert!(reachable_by_name("127.1.2.3:8420"));
+    }
+
+    /// `0.0.0.0` reaches a server bound to `127.0.0.1` on macOS and Linux,
+    /// yet browsers do not treat it as trustworthy and send it no Fetch
+    /// Metadata, so a page elsewhere would slip past the read guard.
+    #[test]
+    fn an_address_that_is_not_loopback_is_not_this_machine() {
+        assert!(!reachable_by_name("0.0.0.0:8420"));
+        assert!(!reachable_by_name("0.0.0.0"));
+        assert!(!reachable_by_name("[::]:8420"));
+        assert!(!reachable_by_name("[::ffff:127.0.0.1]:8420"));
+        assert!(!reachable_by_name("192.168.1.5:8420"));
+        assert!(!reachable_by_name("[fe80::1]"));
     }
 
     #[test]

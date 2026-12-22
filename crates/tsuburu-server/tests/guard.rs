@@ -248,3 +248,24 @@ async fn an_image_is_asked_for_by_its_hash_alone() {
         assert_eq!(status("GET", &uri, &[]).await, StatusCode::BAD_REQUEST, "{uri}");
     }
 }
+
+async fn status_for_host(host: &str) -> StatusCode {
+    let request = Request::builder()
+        .uri("/api/history")
+        .header(header::HOST, host)
+        .body(Body::empty())
+        .unwrap();
+    respond(request).await.status()
+}
+
+/// A browser sends no Fetch Metadata to `0.0.0.0` or `[::]`, which still reach
+/// a server bound to loopback, so only loopback addresses are taken here.
+#[tokio::test]
+async fn a_server_on_this_machine_answers_only_to_loopback() {
+    for host in ["0.0.0.0:8420", "[::]:8420", "192.168.1.5:8420"] {
+        assert_eq!(status_for_host(host).await, StatusCode::FORBIDDEN, "{host}");
+    }
+    for host in ["127.0.0.1:8420", "127.1.2.3:8420", "[::1]:8420", "localhost:8420", "localhost"] {
+        assert_ne!(status_for_host(host).await, StatusCode::FORBIDDEN, "{host}");
+    }
+}
