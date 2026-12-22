@@ -172,10 +172,24 @@ fn signed_by_publisher(listing: &[u8], signature: &[u8]) -> Result<(), UpdateErr
         .map_err(|_| UpdateError::NotSigned)
 }
 
+/// Hashed as it is read, so a package near [`PACKAGE_LIMIT`] is never held
+/// in memory whole.
 fn digest_of(path: &Path) -> Result<String, UpdateError> {
     use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(path).map_err(|e| UpdateError::Replace(e.to_string()))?;
-    Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
+    use std::io::Read;
+
+    let failed = |e: std::io::Error| UpdateError::Replace(e.to_string());
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer).map_err(failed)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Whether `there` is a later version than `here`.
@@ -926,6 +940,17 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
 
         updater.fetch_at_most(&format!("{}/x.zip", server.uri()), &to, 64).await.unwrap();
         assert_eq!(std::fs::read(&to).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn a_file_is_hashed_as_a_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x");
+        std::fs::write(&path, b"hello").unwrap();
+        assert_eq!(
+            digest_of(&path).unwrap(),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
     }
 
     #[test]
