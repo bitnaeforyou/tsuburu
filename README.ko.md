@@ -143,7 +143,10 @@ press ctrl+c to stop
 ```
 
 여러 개는 쉼표로 구분하고, 적은 뒤 `docker compose up -d`를 다시 실행합니다.
-이름은 대소문자와 포트를 빼고 비교합니다. 적지 않은 이름은 거절합니다(403).
+그러면 `docker compose logs`에 `also answering to the names:
+tsuburu.example.lan`이 보여야 합니다. 이름은 대소문자와 포트를 빼고 비교하고,
+`https://`나 경로, `*`가 들어간 것처럼 호스트가 될 수 없는 항목은 그 항목을
+짚는 오류와 함께 시작하지 않습니다. 적지 않은 이름은 거절합니다(403).
 [FAQ](#faq-loopback)를 보세요.
 
 보관하는 것은 전부 `data` 볼륨에 남아 `docker compose down`에도 살아남습니다.
@@ -630,12 +633,18 @@ this machine can open it`이라고 찍히는데, 말 그대로입니다. 같은 
 컴퓨터에서는 `localhost`, 아니면 `127.0.0.1`이나 LAN 주소입니다.
 
 네트워크에 열어 두면 IP 주소와 `localhost`에는 모두 답하지만, 이름으로 열면
-다른 문장이 나옵니다. *this server answers to an IP address or localhost, and
-to a name only if it was started with --allow-host <name> or with the name in
-TSUBURU_ALLOW_HOSTS (comma-separated)*. 주소로 열거나 이름을 알려주세요.
+다른 문장이 나옵니다. *refused the name <name>: this server answers to an IP
+address or localhost, and to a name only if it was started with --allow-host
+<name> or with the name in TSUBURU_ALLOW_HOSTS (comma-separated)*. *refused
+the name* 뒤에 오는 것이 요청에 실려 온 이름이라, 프록시 뒤라면 그 이름을
+알려주면 됩니다. 주소로 열거나 이름을 알려주세요.
 `tsuburu serve --host 0.0.0.0 --allow-host tsuburu.example.lan`처럼 쓰고,
-이름이 더 있으면 `--allow-host`를 이름마다 붙입니다. `TSUBURU_ALLOW_HOSTS`에
-쉼표로 구분해 적어도 되는데, [컨테이너](#container)는 이쪽으로 받습니다.
+이름이 더 있으면 `--allow-host`를 이름마다 붙이거나 쉼표로 이어 씁니다.
+`TSUBURU_ALLOW_HOSTS`에 쉼표로 구분해 적어도 되는데, [컨테이너](#container)는
+이쪽으로 받습니다. 네트워크에 열면 시작할 때 답하는 이름을 찍습니다. 알려준
+이름이 있으면 `also answering to the names: tsuburu.example.lan`, 없으면
+`answering to IP addresses and localhost; add a name with --allow-host <name>
+or TSUBURU_ALLOW_HOSTS`입니다.
 이름을 알려줘도 기본인 루프백 모드는 열리지 않습니다. 그때는 `--allow-host and
 TSUBURU_ALLOW_HOSTS change nothing on loopback; ignoring them`이라고 찍고,
 `localhost` 말고는 여전히 모든 이름을 거절합니다.

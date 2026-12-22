@@ -147,8 +147,11 @@ service:
       TSUBURU_ALLOW_HOSTS: tsuburu.example.lan
 ```
 
-Separate more than one with commas, then `docker compose up -d` again. Names
-are compared without case and without the port. A name nobody listed is
+Separate more than one with commas, then `docker compose up -d` again;
+`docker compose logs` should then show `also answering to the names:
+tsuburu.example.lan`. Names are compared without case and without the port,
+and an entry that can never be a host, such as one with `https://`, a path or
+a `*`, stops the start with an error naming it. A name nobody listed is
 refused (403); see the [FAQ](#faq-loopback).
 
 Everything it keeps lives in the `data` volume and survives `docker compose
@@ -662,13 +665,18 @@ is refused with a line naming what to open instead: `localhost` on this
 machine, or `127.0.0.1` or the LAN address.
 
 Bound to the network, it answers to any IP address and `localhost`, but a name
-gets a different line: *this server answers to an IP address or localhost, and
-to a name only if it was started with --allow-host <name> or with the name in
-TSUBURU_ALLOW_HOSTS (comma-separated)*. Open it by its address instead, or
-list the name: `tsuburu serve --host 0.0.0.0 --allow-host tsuburu.example.lan`,
-with `--allow-host` repeated for each further name, or the names
+gets a different line: *refused the name <name>: this server answers to an IP
+address or localhost, and to a name only if it was started with --allow-host
+<name> or with the name in TSUBURU_ALLOW_HOSTS (comma-separated)*. The name
+after *refused the name* is the one the request carried, so behind a proxy it
+is the one to list. Open it by its address instead, or list the name:
+`tsuburu serve --host 0.0.0.0 --allow-host tsuburu.example.lan`, with
+`--allow-host` repeated or the names comma-separated for more, or the names
 comma-separated in `TSUBURU_ALLOW_HOSTS`, which is how the
-[container](#container) takes them. Listing a name does not open the default
+[container](#container) takes them. At the start a network bind prints which
+names it answers to: `also answering to the names: tsuburu.example.lan`, or
+`answering to IP addresses and localhost; add a name with --allow-host <name>
+or TSUBURU_ALLOW_HOSTS` when none was given. Listing a name does not open the default
 loopback mode: there tsuburu prints `--allow-host and TSUBURU_ALLOW_HOSTS
 change nothing on loopback; ignoring them` and still refuses every name but
 `localhost`.
