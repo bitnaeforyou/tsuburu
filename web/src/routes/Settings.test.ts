@@ -12,6 +12,8 @@ const stored = vi.hoisted(() => ({ tags: [] as string[] }))
 /// Stands in for `PUT /api/hidden`: answers with what it was sent.
 const hiding = vi.hoisted(() => vi.fn(async (tags: string[]) => ({ tags })))
 const hidden = vi.hoisted(() => ({ tags: [] as string[] }))
+/// Stands in for `GET /api/update`; `null` leaves it unanswered.
+const updating = vi.hoisted(() => ({ state: null as Record<string, unknown> | null }))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
@@ -33,6 +35,7 @@ vi.mock('../lib/api', async (original) => {
     setHomeTags: (tags: string[]) => saving(tags),
     hiddenTags: async () => ({ tags: hidden.tags }),
     setHiddenTags: (tags: string[]) => hiding(tags),
+    updateState: () => (updating.state ? Promise.resolve(updating.state) : new Promise(() => {})),
   }
 })
 
@@ -107,5 +110,46 @@ describe('adding hidden tags', () => {
     hidden.tags = ['a', 'b']
     await add('b or a', t('hidden.add'))
     expect(hiding).not.toHaveBeenCalled()
+  })
+})
+
+describe('the update panel', () => {
+  const published = { here: '0.6.18', published: true, platform: 'android' }
+
+  beforeEach(() => {
+    stored.tags = []
+    hidden.tags = []
+  })
+
+  async function panel(state: Record<string, unknown>) {
+    updating.state = { ...published, ...state }
+    const screen = render(Settings)
+    await settle()
+    updating.state = null
+    return screen
+  }
+
+  test('a check that got no answer does not say this is the newest', async () => {
+    const screen = await panel({ state: 'check_failed', reason: 'refused' })
+    expect(screen.getByText(t('update.checkFailed'))).toBeTruthy()
+    expect(screen.queryByText(t('update.none'))).toBeNull()
+    expect(screen.getByRole('button', { name: t('update.check') })).toBeTruthy()
+  })
+
+  test('says when the network could not be reached', async () => {
+    const screen = await panel({ state: 'check_failed', reason: 'network' })
+    expect(screen.getByText(t('update.checkOffline'))).toBeTruthy()
+    expect(screen.queryByText(t('update.none'))).toBeNull()
+  })
+
+  test('says this is the newest only after a check found nothing newer', async () => {
+    const screen = await panel({ state: 'current' })
+    expect(screen.getByText(t('update.none'))).toBeTruthy()
+  })
+
+  test('says nothing has been asked before a check', async () => {
+    const screen = await panel({ state: 'idle' })
+    expect(screen.getByText(t('update.unasked'))).toBeTruthy()
+    expect(screen.queryByText(t('update.none'))).toBeNull()
   })
 })

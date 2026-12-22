@@ -442,8 +442,12 @@
               {t('update.failed', { error: update.error ?? '' })}
             {:else if update && !update.published}
               {t('update.unpublished')}
+            {:else if update?.state === 'check_failed'}
+              {update.reason === 'network' ? t('update.checkOffline') : t('update.checkFailed')}
             {:else if update?.state === 'checking' || !update}
               {t('update.checking')}
+            {:else if update.state === 'idle'}
+              {t('update.unasked')}
             {:else}
               {t('update.none')}
             {/if}

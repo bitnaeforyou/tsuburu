@@ -26,12 +26,26 @@ const RELEASES: Option<&str> = option_env!("TSUBURU_RELEASES");
 
 pub const HERE: &str = env!("CARGO_PKG_VERSION");
 
+/// Where the newest release is listed, if this copy was published at all.
+fn listing_url() -> Option<String> {
+    RELEASES.map(|repo| format!("https://api.github.com/repos/{repo}/releases/latest"))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum Progress {
-    /// Nothing known yet, or nothing newer than this.
+    /// Nothing asked yet.
     Idle,
     Checking,
+    /// Asked, and nothing newer than this has been published.
+    Current,
+    /// Asked, and no answer came back. Not the same as [`Progress::Current`]:
+    /// the screen once said "this is the newest one" for a phone that had no
+    /// network yet, which nobody had checked.
+    #[serde(rename = "check_failed")]
+    CheckFailed {
+        reason: CheckFailure,
+    },
     /// There is a newer one, and this is what it is called.
     Found {
         version: String,
@@ -58,6 +72,32 @@ pub enum Progress {
     },
 }
 
+/// Why a check got no answer, as far as the screen needs to tell them apart.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckFailure {
+    /// The releases could not be reached at all: no network, or too slow.
+    Network,
+    /// They answered, with an error status (a rate limit, or no release).
+    Refused,
+    /// They answered with something that is not a release listing.
+    Unreadable,
+}
+
+impl CheckFailure {
+    fn of(error: &UpdateError) -> Self {
+        match error {
+            UpdateError::Unreachable(_) => Self::Network,
+            UpdateError::Refused(_) => Self::Refused,
+            _ => Self::Unreadable,
+        }
+    }
+}
+
+/// How long the check at start waits before its one more try. A phone opened
+/// cold often has no network for the first few seconds.
+const RETRY_AT_START: Duration = Duration::from_secs(15);
+
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
     #[error("this copy was not published, so there is nothing to update from")]
@@ -66,6 +106,10 @@ pub enum UpdateError {
     NoAsset(String),
     #[error("could not reach the releases: {0}")]
     Unreachable(String),
+    #[error("the releases answered {0}")]
+    Refused(String),
+    #[error("the release listing could not be read: {0}")]
+    Unreadable(String),
     #[error("could not unpack it: {0}")]
     Unpack(String),
     #[error("could not put it in place: {0}")]
@@ -421,31 +465,67 @@ impl Updater {
         }
     }
 
-    /// Asks once whether there is a newer one. Says nothing if there is not.
+    /// Asks once whether there is a newer one.
     pub fn check(self: &Arc<Self>) {
+        if let Some(listing) = listing_url() {
+            self.check_listing(listing, None);
+        }
+    }
+
+    /// The check a program makes as it starts, which may run before the
+    /// network is up, so it tries once more a little later if it got no
+    /// answer. Only once: the screen's "Check now" is there after that.
+    pub fn check_at_start(self: &Arc<Self>) {
+        if let Some(listing) = listing_url() {
+            self.check_listing(listing, Some(RETRY_AT_START));
+        }
+    }
+
+    fn check_listing(self: &Arc<Self>, listing: String, retry: Option<Duration>) {
         if matches!(self.progress(), Progress::Checking | Progress::Fetching { .. }) {
             return;
         }
+        // Before the task starts, so the answer to the request that asked
+        // already says it is being looked at.
+        self.set(Progress::Checking);
         let me = Arc::clone(self);
         tokio::spawn(async move {
-            me.set(Progress::Checking);
-            match me.latest().await {
-                Ok(Some(release)) => me.set(Progress::Found {
-                    version: release.tag_name.trim_start_matches('v').to_string(),
-                    notes: first_lines(&release.body),
-                }),
-                Ok(None) => me.set(Progress::Idle),
-                Err(error) => {
-                    tracing::debug!(%error, "could not look for an update");
-                    me.set(Progress::Idle)
-                }
+            me.ask(&listing).await;
+            let Some(delay) = retry else { return };
+            if !matches!(me.progress(), Progress::CheckFailed { .. }) {
+                return;
+            }
+            tokio::time::sleep(delay).await;
+            // Somebody may have pressed "Check now" meanwhile; their answer
+            // stands.
+            if matches!(me.progress(), Progress::CheckFailed { .. }) {
+                me.set(Progress::Checking);
+                me.ask(&listing).await;
             }
         });
     }
 
+    async fn ask(&self, listing: &str) {
+        let next = match self.latest_at(listing).await {
+            Ok(Some(release)) => Progress::Found {
+                version: release.tag_name.trim_start_matches('v').to_string(),
+                notes: first_lines(&release.body),
+            },
+            Ok(None) => Progress::Current,
+            Err(error) => {
+                tracing::info!(%error, "could not look for an update");
+                Progress::CheckFailed { reason: CheckFailure::of(&error) }
+            }
+        };
+        self.set(next);
+    }
+
     async fn latest(&self) -> Result<Option<Release>, UpdateError> {
-        let repo = RELEASES.ok_or(UpdateError::Unpublished)?;
-        let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+        let url = listing_url().ok_or(UpdateError::Unpublished)?;
+        self.latest_at(&url).await
+    }
+
+    async fn latest_at(&self, url: &str) -> Result<Option<Release>, UpdateError> {
         let listing = self
             .within("the release listing", async {
                 let response = self
@@ -456,7 +536,7 @@ impl Updater {
                     .await
                     .map_err(|e| UpdateError::Unreachable(e.to_string()))?
                     .error_for_status()
-                    .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
+                    .map_err(|e| UpdateError::Refused(e.to_string()))?;
                 read_at_most(
                     response,
                     LISTING_LIMIT,
@@ -466,8 +546,8 @@ impl Updater {
                 .await
             })
             .await?;
-        let release: Release = serde_json::from_slice(&listing)
-            .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
+        let release: Release =
+            serde_json::from_slice(&listing).map_err(|e| UpdateError::Unreadable(e.to_string()))?;
 
         Ok(newer(HERE, &release.tag_name).then_some(release))
     }
@@ -1223,6 +1303,151 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
             digest_of(&path).unwrap(),
             "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         );
+    }
+
+    /// Answers the release listing with `status` and `tag` as the latest.
+    async fn listing(server: &wiremock::MockServer, status: u16, tag: &str, times: Option<u64>) {
+        let body = serde_json::json!({ "tag_name": tag, "body": "", "assets": [] });
+        let mock = wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(body));
+        match times {
+            Some(n) => mock.up_to_n_times(n).mount(server).await,
+            None => mock.mount(server).await,
+        }
+    }
+
+    /// Waits for the check in flight, and for the one retry after it.
+    async fn settled(updater: &Updater, wanted: impl Fn(&Progress) -> bool) -> Progress {
+        let started = std::time::Instant::now();
+        loop {
+            let progress = updater.progress();
+            if wanted(&progress) || started.elapsed() > Duration::from_secs(5) {
+                return progress;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn asked(progress: &Progress) -> bool {
+        !matches!(progress, Progress::Idle | Progress::Checking)
+    }
+
+    /// The bug: a check that never got an answer read as "this is the
+    /// newest one", which is a claim nobody had checked.
+    #[tokio::test]
+    async fn a_check_that_cannot_reach_the_releases_is_not_the_newest() {
+        let updater = Updater::new();
+        updater.check_listing("http://127.0.0.1:1/releases/latest".into(), None);
+        let got = settled(&updater, asked).await;
+        assert_eq!(got, Progress::CheckFailed { reason: CheckFailure::Network });
+    }
+
+    #[tokio::test]
+    async fn a_check_the_releases_refuse_is_not_the_newest() {
+        let server = wiremock::MockServer::start().await;
+        listing(&server, 403, "v0.0.1", None).await;
+        let updater = Updater::new();
+        updater.check_listing(format!("{}/releases/latest", server.uri()), None);
+        let got = settled(&updater, asked).await;
+        assert_eq!(got, Progress::CheckFailed { reason: CheckFailure::Refused });
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_is_not_a_release_is_not_the_newest() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("<html>"))
+            .mount(&server)
+            .await;
+        let updater = Updater::new();
+        updater.check_listing(format!("{}/releases/latest", server.uri()), None);
+        let got = settled(&updater, asked).await;
+        assert_eq!(got, Progress::CheckFailed { reason: CheckFailure::Unreadable });
+    }
+
+    #[tokio::test]
+    async fn nothing_newer_is_said_only_after_asking() {
+        let server = wiremock::MockServer::start().await;
+        listing(&server, 200, "v0.0.1", None).await;
+        let updater = Updater::new();
+        updater.check_listing(format!("{}/releases/latest", server.uri()), None);
+        assert_eq!(settled(&updater, asked).await, Progress::Current);
+    }
+
+    /// A failed check does not stick: asking again can still succeed.
+    #[tokio::test]
+    async fn a_check_after_a_failed_one_can_succeed() {
+        let server = wiremock::MockServer::start().await;
+        listing(&server, 503, "v0.0.1", Some(1)).await;
+        listing(&server, 200, "v0.0.1", None).await;
+        let url = format!("{}/releases/latest", server.uri());
+        let updater = Updater::new();
+
+        updater.check_listing(url.clone(), None);
+        let failed = settled(&updater, asked).await;
+        assert!(matches!(failed, Progress::CheckFailed { .. }), "{failed:?}");
+
+        updater.check_listing(url, None);
+        let got = settled(&updater, |p| matches!(p, Progress::Current)).await;
+        assert_eq!(got, Progress::Current);
+    }
+
+    /// The check at start runs before a phone's network may be up, so it
+    /// tries once more by itself.
+    #[tokio::test]
+    async fn the_check_at_start_tries_once_more_after_failing() {
+        let server = wiremock::MockServer::start().await;
+        listing(&server, 503, "v0.0.1", Some(1)).await;
+        listing(&server, 200, "v0.0.1", None).await;
+        let updater = Updater::new();
+        updater.check_listing(
+            format!("{}/releases/latest", server.uri()),
+            Some(Duration::from_millis(50)),
+        );
+        let got = settled(&updater, |p| matches!(p, Progress::Current)).await;
+        assert_eq!(got, Progress::Current);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_check_at_start_tries_only_once_more() {
+        let server = wiremock::MockServer::start().await;
+        listing(&server, 503, "v0.0.1", None).await;
+        let updater = Updater::new();
+        updater.check_listing(
+            format!("{}/releases/latest", server.uri()),
+            Some(Duration::from_millis(20)),
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(updater.progress(), Progress::CheckFailed { reason: CheckFailure::Refused });
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_states_of_a_check_keep_the_shape_the_screen_reads() {
+        let failed = Progress::CheckFailed { reason: CheckFailure::Network };
+        assert_eq!(
+            serde_json::to_value(failed).unwrap(),
+            serde_json::json!({ "state": "check_failed", "reason": "network" })
+        );
+        assert_eq!(
+            serde_json::to_value(Progress::Current).unwrap(),
+            serde_json::json!({ "state": "current" })
+        );
+        assert_eq!(
+            serde_json::to_value(Progress::Idle).unwrap(),
+            serde_json::json!({ "state": "idle" })
+        );
+    }
+
+    /// A copy built from a checkout has nowhere to ask, so it asks nothing
+    /// and says nothing.
+    #[tokio::test]
+    async fn a_copy_built_from_a_checkout_does_not_ask() {
+        let updater = Updater::new();
+        updater.check();
+        updater.check_at_start();
+        assert_eq!(updater.progress(), Progress::Idle);
     }
 
     #[test]

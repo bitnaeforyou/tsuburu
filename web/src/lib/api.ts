@@ -624,7 +624,21 @@ export function unfollowArtist(name: string): Promise<{ following: boolean }> {
 /// Whether a newer tsuburu has been published, and how far along becoming it
 /// has got.
 export type UpdateState = {
-  state: 'idle' | 'checking' | 'found' | 'fetching' | 'ready' | 'failed' | 'blocked'
+  /// `idle` is nothing asked yet, `current` asked and nothing newer,
+  /// `check_failed` asked and no answer came back.
+  state:
+    | 'idle'
+    | 'checking'
+    | 'current'
+    | 'check_failed'
+    | 'found'
+    | 'fetching'
+    | 'ready'
+    | 'failed'
+    | 'blocked'
+  /// Why a check got no answer: the releases could not be reached, answered
+  /// with an error, or answered with something that is not a release.
+  reason?: 'network' | 'refused' | 'unreadable'
   version?: string
   notes?: string
   done?: number
