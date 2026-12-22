@@ -292,11 +292,9 @@ async fn serve(
     // Asked once, at the start, and only asked: nothing is replaced until
     // somebody presses the button.
     state.updater.check();
-    let reach = if is_loopback(&host) {
-        tsuburu_server::guard::Reach::ThisMachine
-    } else {
-        tsuburu_server::guard::Reach::Network
-    };
+    let listener = bind(&host, port).await?;
+    let addr = listener.local_addr().context("could not read the local address")?;
+    let reach = reach_of(addr);
     let app = tsuburu_server::router(Arc::clone(&state), reach);
 
     // 상위 노드 예열은 배경에서 돌린다. 서버 기동을 막지 않는다.
@@ -305,14 +303,10 @@ async fn serve(
         tokio::spawn(async move { state.warm(warm_levels).await });
     }
 
-    let listener = bind(&host, port).await?;
-    let addr = listener.local_addr().context("could not read the local address")?;
-    // Nobody can open `http://0.0.0.0/`. Whatever it is listening on, the
-    // address that works from here is the loopback one.
-    let url = format!("http://127.0.0.1:{}/", addr.port());
+    let url = url_for(addr);
 
     println!("tsuburu is running at {url}");
-    if !is_loopback(&host) {
+    if reach == tsuburu_server::guard::Reach::Network {
         println!("listening on {addr} - anything that can reach this machine can open it");
     }
     println!("press ctrl+c to stop");
@@ -373,9 +367,26 @@ async fn bind(host: &str, port: u16) -> Result<tokio::net::TcpListener> {
     tokio::net::TcpListener::bind((host, 0)).await.context("could not bind a local port")
 }
 
-/// Whether an address keeps the server on this machine.
-fn is_loopback(host: &str) -> bool {
-    host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
+/// Who can reach a server bound to `addr`. Read from the bound socket rather
+/// than from `--host`, so a name such as `localhost` counts by what it bound.
+fn reach_of(addr: std::net::SocketAddr) -> tsuburu_server::guard::Reach {
+    if addr.ip().is_loopback() {
+        tsuburu_server::guard::Reach::ThisMachine
+    } else {
+        tsuburu_server::guard::Reach::Network
+    }
+}
+
+/// The address to print and open for a server bound to `addr`.
+///
+/// Nobody can open `http://0.0.0.0/`, so a wider bind is opened by its
+/// loopback address. A listener on `::1` alone does not answer `127.0.0.1`.
+fn url_for(addr: std::net::SocketAddr) -> String {
+    if addr.ip() == std::net::Ipv6Addr::LOCALHOST {
+        format!("http://[::1]:{}/", addr.port())
+    } else {
+        format!("http://127.0.0.1:{}/", addr.port())
+    }
 }
 
 /// 포맷 변경과 네트워크 오류를 구분해 안내한다(스펙 7절).
@@ -580,5 +591,33 @@ mod artifact_meta {
             assert_eq!(tsuburu_meta::normalized_kind("artist CG"), "artistcg");
             assert_eq!(tsuburu_meta::normalized_kind("image set"), "imageset");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+    use tsuburu_server::guard::Reach;
+
+    fn at(addr: &str) -> SocketAddr {
+        addr.parse().unwrap()
+    }
+
+    #[test]
+    fn the_bound_address_decides_who_can_reach_the_server() {
+        assert_eq!(reach_of(at("127.0.0.1:8420")), Reach::ThisMachine);
+        assert_eq!(reach_of(at("[::1]:8420")), Reach::ThisMachine);
+        assert_eq!(reach_of(at("0.0.0.0:8420")), Reach::Network);
+        assert_eq!(reach_of(at("[::]:8420")), Reach::Network);
+        assert_eq!(reach_of(at("192.168.1.5:8420")), Reach::Network);
+    }
+
+    #[test]
+    fn the_address_to_open_is_one_the_listener_answers() {
+        assert_eq!(url_for(at("127.0.0.1:8420")), "http://127.0.0.1:8420/");
+        assert_eq!(url_for(at("0.0.0.0:8420")), "http://127.0.0.1:8420/");
+        assert_eq!(url_for(at("192.168.1.5:8420")), "http://127.0.0.1:8420/");
+        assert_eq!(url_for(at("[::1]:8421")), "http://[::1]:8421/");
     }
 }
