@@ -872,10 +872,11 @@ impl DialogueStore {
                     .transpose()?;
                 let source = previous.as_ref().and_then(|j| j.source.clone());
                 // A work counts as collected by reading only when reading is
-                // why it is here at all. Adding a page to text that was
+                // why it has text at all. Adding a page to text that was
                 // imported or swept must not make the whole record something
-                // "delete what I read" would throw away.
-                let collected_by_reading = from_reading && previous.is_none();
+                // "delete what I read" would throw away; a record the sweep
+                // only queued or failed on holds no text, so it does not count.
+                let collected_by_reading = from_reading && before == 0;
                 let encoded = Encoded::from_pages(&merged);
                 let lines: usize = merged.iter().map(|p| p.lines.len()).sum();
                 Self::finish_within(
@@ -1734,6 +1735,27 @@ mod tests {
         assert!(!store.job(7).unwrap().unwrap().from_reading);
         assert_eq!(store.forget_read().unwrap(), 0);
         assert!(store.text(7).unwrap().is_some());
+    }
+
+    /// The sweep leaves a record behind for works it only queued or failed
+    /// on. Neither holds text, so pages read afterwards are the reader's.
+    #[test]
+    fn reading_a_work_the_sweep_only_queued_or_failed_files_it_as_read() {
+        let (store, _dir) = store();
+        store.enqueue(&[7, 8], Priority::Background).unwrap();
+        store.fail(8, "decode").unwrap();
+        store.merge_pages(7, &[page(0, "읽은 것")], true).unwrap();
+        store.merge_pages(8, &[page(0, "읽은 것")], true).unwrap();
+
+        let read: Vec<i32> = store.stored(true, 10).unwrap().iter().map(|s| s.id).collect();
+        assert!(read.contains(&7) && read.contains(&8), "read: {read:?}");
+        let exported: Vec<i32> = store
+            .export_shards(1_000_000, true)
+            .unwrap()
+            .iter()
+            .flat_map(|s| s.entries.iter().map(|e| e.gallery_id))
+            .collect();
+        assert!(exported.is_empty(), "background-only export held {exported:?}");
     }
 
     #[test]
