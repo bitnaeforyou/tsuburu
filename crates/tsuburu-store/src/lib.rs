@@ -125,14 +125,21 @@ pub fn data_dir() -> Result<PathBuf, StoreError> {
 /// let every account on the machine read it. Only the "other" bits of an
 /// existing directory are removed: group access is something an owner may
 /// have set on purpose.
+///
+/// Creating it is required; closing an existing one is best-effort, because
+/// a directory on a shared mount or a filesystem without Unix modes works
+/// as it did and refusing it would turn off every store.
 #[cfg(unix)]
 fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let mode = std::fs::metadata(dir)?.permissions().mode();
-    if mode & 0o007 != 0 {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & !0o007))?;
+    if mode & 0o007 != 0
+        && let Err(error) =
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & !0o007))
+    {
+        tracing::warn!(%error, "could not close the data directory to other accounts");
     }
     Ok(())
 }
@@ -882,6 +889,22 @@ mod private_files {
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o770)).unwrap();
         make_private_dir(&shared).unwrap();
         assert_eq!(mode(&shared), 0o770);
+    }
+
+    /// Shared mounts and filesystems that refuse chmod still hold a working
+    /// data directory; failing to tighten one is not a reason to stop.
+    #[test]
+    fn an_existing_data_directory_that_cannot_be_tightened_is_still_used() {
+        use std::os::unix::fs::MetadataExt;
+
+        let shared = Path::new("/tmp");
+        let ours = tempfile::tempfile().unwrap().metadata().unwrap().uid();
+        let theirs = std::fs::metadata(shared).unwrap();
+        if theirs.uid() == ours || theirs.mode() & 0o007 == 0 {
+            return;
+        }
+        make_private_dir(shared).unwrap();
+        assert_eq!(std::fs::metadata(shared).unwrap().mode(), theirs.mode());
     }
 
     #[test]
