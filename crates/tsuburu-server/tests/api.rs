@@ -356,6 +356,51 @@ async fn a_failing_tag_list_is_still_a_network_error() {
     }
 }
 
+fn app_with_home(server: &MockServer, dir: &tempfile::TempDir, tags: &[&str]) -> axum::Router {
+    let store = tsuburu_store::Store::open(dir.path().join("test.redb")).unwrap();
+    let tags: Vec<String> = tags.iter().map(|t| t.to_string()).collect();
+    store.set_home_tags(&tags).unwrap();
+    let host = server.uri().trim_start_matches("http://").to_string();
+    let cfg = Config { scheme: "http".into(), ltn_domain: host, ..Config::default() };
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    router(Arc::new(AppState::with_store(fetcher, cfg, Some(store))), Reach::ThisMachine)
+}
+
+/// hitomi answering that the home tags have no works is an answer: the first
+/// screen keeps to them and so shows nothing, as a bare word would.
+#[tokio::test]
+async fn home_tags_hitomi_has_no_list_for_narrow_the_first_screen_to_nothing() {
+    let server = hitomi_stub().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_home(&server, &dir, &["female:zz_no_such_tag_qx", "artist:zz_nobody_qx"]);
+
+    let (status, body) = get_json(app, "/api/search").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["narrowed"], true);
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["ids"], serde_json::json!([]));
+}
+
+/// hitomi not answering for the home tag says nothing about its works, so the
+/// first screen is left as it would be with no home tags at all.
+#[tokio::test]
+async fn a_home_tag_hitomi_fails_to_answer_for_leaves_the_first_screen_alone() {
+    let server = hitomi_stub().await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/tag/female:broken-all.nozomi"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_home(&server, &dir, &["female:broken"]);
+
+    let (status, body) = get_json(app, "/api/search").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["narrowed"], false);
+    assert_eq!(body["total"], 3);
+    assert_eq!(body["ids"], serde_json::json!([300, 200, 100]));
+}
+
 #[tokio::test]
 async fn cards_summarise_galleries_without_exposing_hitomi() {
     let server = hitomi_stub().await;

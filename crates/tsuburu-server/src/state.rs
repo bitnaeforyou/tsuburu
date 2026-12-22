@@ -232,10 +232,14 @@ impl AppState {
         fresh
     }
 
-    /// The works the first screen and the dialogue keep to, or `None` when
-    /// the reader has not chosen any - or when hitomi could not be asked
-    /// which works they are, since the dialogue is searched without it and
+    /// The works the first screen and the dialogue keep to.
+    ///
+    /// `None` when the reader has not chosen any, or when hitomi could not be
+    /// asked which works they are: the dialogue is searched without it, and
     /// narrowing it to nothing would look like a search that finds nothing.
+    /// An empty set when hitomi answered that the home tags have no works,
+    /// including tags it keeps no list for; then the first screen and the
+    /// dialogue are narrowed to nothing, because that is what was chosen.
     pub async fn home(&self) -> Option<Arc<HashSet<i32>>> {
         if let Some(cached) = self.home.read().await.as_ref()
             && cached.is_fresh()
@@ -271,8 +275,10 @@ impl AppState {
                     answered = true;
                     ids.extend(found);
                 }
-                // A tag hitomi does not know finds nothing, which is not a
-                // reason to fail the search it was asked for.
+                // A tag hitomi has no works for already came back as Ok and
+                // empty; this is hitomi not answering (a 5xx, 403, timeout or
+                // an index it could not read), which must not narrow the
+                // search to nothing, so the tag is only skipped.
                 Err(err) => tracing::debug!(%err, tag, "could not resolve a tag"),
             }
         }
