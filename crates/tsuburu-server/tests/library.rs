@@ -181,3 +181,48 @@ async fn a_cover_stored_before_it_was_checked_is_not_handed_back() {
         assert_eq!(body["items"][0]["thumbnail_hash"], serde_json::Value::Null, "{uri}");
     }
 }
+
+/// Real titles are a few hundred bytes at most; a restored file is what
+/// could send more, and it is refused rather than stored.
+#[tokio::test]
+async fn a_summary_field_past_its_limit_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let too_long =
+        [("title", "가".repeat(1366)), ("language", "j".repeat(65)), ("kind", "d".repeat(65))];
+    for (field, value) in too_long {
+        let mut body = summary();
+        body[field] = serde_json::Value::String(value);
+        let (status, _) =
+            call(app_with_library(&dir), "PUT", "/api/favorites/42", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "favorite with long {field}");
+
+        body["page"] = serde_json::json!(3);
+        let (status, _) = call(app_with_library(&dir), "PUT", "/api/history/42", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "progress with long {field}");
+    }
+    let (_, body) = call(app_with_library(&dir), "GET", "/api/favorites", None).await;
+    assert!(body["items"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_summary_at_its_limits_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut body = summary();
+    body["title"] = serde_json::Value::String("가".repeat(1365));
+    body["language"] = serde_json::Value::String("j".repeat(64));
+    body["kind"] = serde_json::Value::String("d".repeat(64));
+    let (status, _) = call(app_with_library(&dir), "PUT", "/api/favorites/42", Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_artist_name_past_its_limit_is_not_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = format!("/api/artists/{}/follow", "a".repeat(257));
+    let (status, _) = call(app_with_library(&dir), "PUT", &long, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let at_limit = format!("/api/artists/{}/follow", "a".repeat(256));
+    let (status, _) = call(app_with_library(&dir), "PUT", &at_limit, None).await;
+    assert_eq!(status, StatusCode::OK);
+}

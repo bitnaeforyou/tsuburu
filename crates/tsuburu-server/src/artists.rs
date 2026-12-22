@@ -218,10 +218,19 @@ pub struct FollowResponse {
     pub following: bool,
 }
 
+/// Longest artist name that can be followed, in bytes. hitomi's artist
+/// names are short tags; a backup is what could send a longer one.
+const MAX_ARTIST_BYTES: usize = 256;
+
 pub async fn follow(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> Result<Json<FollowResponse>, ApiError> {
+    if name.len() > MAX_ARTIST_BYTES {
+        return Err(ApiError::bad_request(format!(
+            "an artist name is at most {MAX_ARTIST_BYTES} bytes"
+        )));
+    }
     let followed = library(&state)?.follow_artist(&name)?;
     if !followed {
         return Err(ApiError::bad_request("give an artist name"));

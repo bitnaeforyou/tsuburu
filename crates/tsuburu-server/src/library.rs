@@ -54,9 +54,29 @@ pub struct SummaryBody {
     pub wide: bool,
 }
 
+/// Longest stored title, in bytes. A long hitomi title is a few hundred
+/// characters, under a kilobyte even all in CJK; this leaves room for that
+/// several times over while keeping a crafted backup from storing megabytes.
+const MAX_TITLE_BYTES: usize = 4 * 1024;
+/// Longest language or kind, in bytes. Both are short words such as
+/// "japanese" or "doujinshi".
+const MAX_LABEL_BYTES: usize = 64;
+
+fn within(field: &str, value: Option<&str>, limit: usize) -> Result<(), ApiError> {
+    match value {
+        Some(text) if text.len() > limit => {
+            Err(ApiError::bad_request(format!("{field} is longer than {limit} bytes")))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl SummaryBody {
-    fn into_summary(self, id: i32) -> Summary {
-        Summary {
+    fn into_summary(self, id: i32) -> Result<Summary, ApiError> {
+        within("title", self.title.as_deref(), MAX_TITLE_BYTES)?;
+        within("language", self.language.as_deref(), MAX_LABEL_BYTES)?;
+        within("kind", self.kind.as_deref(), MAX_LABEL_BYTES)?;
+        Ok(Summary {
             id,
             title: self.title,
             language: self.language,
@@ -64,7 +84,7 @@ impl SummaryBody {
             pages: self.pages,
             thumbnail_hash: cover(self.thumbnail_hash),
             wide: self.wide,
-        }
+        })
     }
 }
 
@@ -88,7 +108,7 @@ pub async fn add_favorite(
     Path(id): Path<i32>,
     Json(body): Json<SummaryBody>,
 ) -> Result<Json<Favorite>, ApiError> {
-    Ok(Json(store(&state)?.add_favorite(body.into_summary(id))?))
+    Ok(Json(store(&state)?.add_favorite(body.into_summary(id)?)?))
 }
 
 #[derive(Debug, Serialize)]
@@ -132,7 +152,7 @@ pub async fn record_progress(
     Json(body): Json<ProgressBody>,
 ) -> Result<Json<HistoryEntry>, ApiError> {
     let page = body.page;
-    Ok(Json(store(&state)?.record_progress(body.summary.into_summary(id), page)?))
+    Ok(Json(store(&state)?.record_progress(body.summary.into_summary(id)?, page)?))
 }
 
 pub async fn clear_history(State(state): State<Arc<AppState>>) -> Result<Json<Removed>, ApiError> {
