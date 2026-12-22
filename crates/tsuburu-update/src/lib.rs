@@ -519,8 +519,9 @@ impl Updater {
                 return;
             }
             tokio::time::sleep(delay).await;
-            // Somebody may have pressed "Check now" meanwhile; their answer
-            // stands.
+            // A "Check now" pressed meanwhile that got an answer, or is still
+            // waiting for one, makes this try unneeded. One that failed too
+            // leaves the state failed, so this still asks its one more time.
             if me.begin_check(|p| matches!(p, Progress::CheckFailed { .. })) {
                 me.ask(&listing).await;
             }
