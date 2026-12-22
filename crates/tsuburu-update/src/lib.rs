@@ -1472,7 +1472,15 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
             format!("{}/releases/latest", server.uri()),
             Some(Duration::from_millis(20)),
         );
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while server.received_requests().await.unwrap().len() < 2
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        // Several more delays' worth, for a third request that should not come.
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(updater.progress(), Progress::CheckFailed { reason: CheckFailure::Refused });
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
