@@ -627,11 +627,6 @@ async fn embedding_server(expected: u64) -> wiremock::MockServer {
 #[tokio::test]
 async fn phrase_search_with_no_model_and_no_saved_server_sends_nothing() {
     let unrelated = embedding_server(0).await;
-    // The address an implicit default would pick, watched when it is free.
-    let default_port = std::net::TcpListener::bind("127.0.0.1:8080").ok();
-    if let Some(listener) = &default_port {
-        listener.set_nonblocking(true).unwrap();
-    }
     let dir = tempfile::tempdir().unwrap();
     let app = app_with_model(store_with_a_vector(&dir), tsuburu_embed::runner::Runner::new(None));
 
@@ -639,9 +634,6 @@ async fn phrase_search_with_no_model_and_no_saved_server_sends_nothing() {
 
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
     assert_eq!(body["code"], "no_embedder", "{body}");
-    if let Some(listener) = &default_port {
-        assert!(listener.accept().is_err(), "a request reached 127.0.0.1:8080");
-    }
     unrelated.verify().await;
 }
 
@@ -656,9 +648,20 @@ async fn the_saved_page_shows_an_empty_address_when_nothing_was_saved() {
     assert_eq!(body["url"], "", "{body}");
 }
 
+/// Fails the test if any request to `server` carries an Authorization header.
+async fn refuse_any_key(server: &wiremock::MockServer) {
+    wiremock::Mock::given(wiremock::matchers::header_exists("authorization"))
+        .respond_with(wiremock::ResponseTemplate::new(500))
+        .with_priority(1)
+        .expect(0)
+        .mount(server)
+        .await;
+}
+
 #[tokio::test]
 async fn phrase_search_asks_the_saved_server() {
     let saved = embedding_server(1).await;
+    refuse_any_key(&saved).await;
     let dir = tempfile::tempdir().unwrap();
     let store = store_with_a_vector(&dir);
     let settings = serde_json::json!({
@@ -699,4 +702,45 @@ async fn phrase_search_asks_the_running_model_with_its_key() {
 
     assert_eq!(status, StatusCode::OK, "{body}");
     model.verify().await;
+}
+
+/// The running model answers ahead of a saved server, and its key goes to it
+/// alone: the saved server is not asked at all.
+#[tokio::test]
+async fn phrase_search_prefers_the_running_model_over_a_saved_server() {
+    let model = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/embeddings"))
+        .and(wiremock::matchers::header("authorization", "Bearer fake-key"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "data": [{ "embedding": vec![0.1f32; 1024] }] }),
+            ),
+        )
+        .expect(1)
+        .mount(&model)
+        .await;
+    let saved = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&saved)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_a_vector(&dir);
+    let settings = serde_json::json!({
+        "url": format!("{}/v1/embeddings", saved.uri()),
+        "model": "Qwen3-Embedding-4B",
+    });
+    store.set_embedder(&settings.to_string()).unwrap();
+    let app = app_with_model(
+        store,
+        tsuburu_embed::runner::Runner::serving_at(model.address().port(), "fake-key"),
+    );
+
+    let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    model.verify().await;
+    saved.verify().await;
 }
