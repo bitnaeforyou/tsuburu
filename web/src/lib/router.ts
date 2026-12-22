@@ -58,6 +58,16 @@ export const defaultSearch: SearchState = {
   order: 'default',
 }
 
+/// A name as the address carries it. One typed or pasted by hand need not be
+/// valid percent-encoding, and a stray `%` must not stop the app from starting.
+function decodeName(encoded: string): string {
+  try {
+    return decodeURIComponent(encoded)
+  } catch {
+    return encoded
+  }
+}
+
 export function parse(hash: string): Route {
   const path = hash.replace(/^#/, '') || '/'
   const [head, rawParams] = path.split('?', 2)
@@ -80,11 +90,11 @@ export function parse(hash: string): Route {
   }
   if (head === '/downloads') return { name: 'downloads' }
   const artist = /^\/artist\/(.+)$/.exec(head)
-  if (artist) return { name: 'artist', artist: decodeURIComponent(artist[1]) }
+  if (artist) return { name: 'artist', artist: decodeName(artist[1]) }
   const series = /^\/series\/(.+)$/.exec(head)
-  if (series) return { name: 'series', series: decodeURIComponent(series[1]) }
+  if (series) return { name: 'series', series: decodeName(series[1]) }
   const keyword = /^\/keyword\/(.+)$/.exec(head)
-  if (keyword) return { name: 'keyword', word: decodeURIComponent(keyword[1]) }
+  if (keyword) return { name: 'keyword', word: decodeName(keyword[1]) }
 
   const sort = params.get('sort') as Sort | null
   const mode = params.get('mode') as Mode | null

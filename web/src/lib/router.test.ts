@@ -9,6 +9,7 @@ import {
   galleriesNamed,
   galleryNamed,
   parse,
+  toArtist,
   toSearch,
   type SearchState,
 } from './router'
@@ -141,5 +142,17 @@ describe('the order a search is asked in', () => {
     expect(canPickOrder(asked({ order: 'default', scope: 'dialogue', mode: 'meaning' }))).toBe(false)
     expect(canPickOrder(asked({ order: 'default', scope: 'dialogue', query: '' }))).toBe(false)
     expect(canPickOrder(asked({ order: 'default', scope: 'dialogue', query: '좋아' }))).toBe(true)
+  })
+})
+
+describe('a name in the address that is not valid percent-encoding', () => {
+  test('is taken as written rather than failing to read the address', () => {
+    expect(parse('#/artist/%')).toEqual({ name: 'artist', artist: '%' })
+    expect(parse('#/series/50%off')).toEqual({ name: 'series', series: '50%off' })
+    expect(parse('#/keyword/%E0%A4%A')).toEqual({ name: 'keyword', word: '%E0%A4%A' })
+  })
+
+  test('is still decoded when it is valid', () => {
+    expect(parse(toArtist('a b%'))).toEqual({ name: 'artist', artist: 'a b%' })
   })
 })
