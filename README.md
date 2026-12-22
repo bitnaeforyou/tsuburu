@@ -424,12 +424,12 @@ reading, and a corpus is the importer's to fetch.
 ## Keywords
 
 A keyword graph gives the words running through each work, scored by TF-IDF
-over its dialogue. A few tens of megabytes.
+over its dialogue. It takes 174 MB on disk, a small fraction of the dialogue
+index.
 
 A work shows the words it is about, each a link to everything else those words
 run through, and an **About the same things** row under the reader naming what
-the two have in common. It goes by shared words, so it costs almost nothing
-and answers without a model.
+the two have in common. It goes by shared words, so it costs almost nothing.
 
 Asked from the second volume of a series it answers with the first: they share
 four character names. Words held by more than 20,000 works are dropped on
