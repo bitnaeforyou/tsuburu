@@ -16,7 +16,7 @@ export const ko: Messages = {
   'update.none': '최신입니다.',
   'update.unasked': '아직 확인하지 않았습니다.',
   'update.checkFailed': '업데이트를 확인하지 못했습니다.',
-  'update.checkOffline': '업데이트를 확인하지 못했습니다. 아직 네트워크에 연결되지 않았을 수 있습니다.',
+  'update.checkOffline': '업데이트를 확인하지 못했습니다. 네트워크에 연결되지 않았을 수 있습니다.',
   'update.found': '{version}이 나왔습니다.',
   'update.get': '{version} 받기',
   'update.fetching': '받는 중… {done} / {total}',

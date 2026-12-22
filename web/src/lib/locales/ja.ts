@@ -16,7 +16,7 @@ export const ja: Messages = {
   'update.none': '最新です。',
   'update.unasked': 'まだ確認していません。',
   'update.checkFailed': 'アップデートを確認できませんでした。',
-  'update.checkOffline': 'アップデートを確認できませんでした。ネットワークがまだつながっていないかもしれません。',
+  'update.checkOffline': 'アップデートを確認できませんでした。ネットワークにつながっていないかもしれません。',
   'update.found': '{version} が出ています。',
   'update.get': '{version} を取得',
   'update.fetching': '取得中… {done} / {total}',

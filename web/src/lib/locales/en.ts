@@ -16,7 +16,7 @@ export const en = {
   'update.none': 'This is the newest one.',
   'update.unasked': 'Not checked yet.',
   'update.checkFailed': 'Could not check for updates.',
-  'update.checkOffline': 'Could not check for updates. The network may not be up yet.',
+  'update.checkOffline': 'Could not check for updates. The network may be down.',
   'update.found': '{version} is out.',
   'update.get': 'Get {version}',
   'update.fetching': 'Fetching… {done} / {total}',
