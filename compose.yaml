@@ -20,6 +20,12 @@ services:
       - "127.0.0.1:8420:8420"
     volumes:
       - data:/data
+    # Inside the container it listens on 0.0.0.0, where it answers to any IP
+    # address and localhost but to a name only if it is listed. A reverse
+    # proxy that forwards its own name as the Host needs that name here
+    # (comma-separated for more than one).
+    # environment:
+    #   TSUBURU_ALLOW_HOSTS: tsuburu.example.lan
     # redb repairs a file that was not closed, and on a large corpus that costs
     # half a minute and a couple of gigabytes the next time it starts. The
     # program catches TERM and closes properly, so give it room to.
