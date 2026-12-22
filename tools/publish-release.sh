@@ -26,6 +26,31 @@
 # refuses to update, which is the safe direction but is still broken.
 set -euo pipefail
 
+# Prints the build's SHA256SUMS (file $1) with every Android package line
+# replaced by $3, the line for the one just signed for version $2. Stops on
+# any name the release build does not make: what is signed next is the list
+# every copy trusts, so nothing unexpected may ride along in it.
+merge_sums() {
+  local sums="$1" version="$2" apk_line="$3"
+  awk -v version="$version" '
+    {
+      name = $0
+      sub(/^[0-9a-f]+ [ *]/, "", name)
+      if (name ~ /\.apk$/) next
+      if (name == "compose.yaml" \
+        || name == "tsuburu-aarch64-apple-darwin.zip" \
+        || name == "tsuburu-x86_64-apple-darwin.zip" \
+        || name == "tsuburu-x86_64-pc-windows-msvc.zip" \
+        || name == "tsuburu-x86_64-unknown-linux-gnu.tar.gz" \
+        || name == "tsuburu-" version "-unsigned.ipa") { print; next }
+      printf "unexpected file in SHA256SUMS: %s\n", name > "/dev/stderr"
+      bad = 1
+    }
+    END { exit bad }
+  ' "$sums" || return 1
+  printf '%s\n' "$apk_line"
+}
+
 tag="${1:?usage: publish-release.sh <tag> <owner/repo>}"
 repo="${2:?usage: publish-release.sh <tag> <owner/repo>}"
 version="${tag#v}"
@@ -108,8 +133,7 @@ gh release upload "$tag" "$apk" --repo "$repo" --clobber
 gh release download "$tag" --repo "$repo" -p SHA256SUMS -D "$work"
 cd "$work"
 # The APK was added after the build wrote this, so its line goes in here.
-grep -v " tsuburu-$version.apk\$" SHA256SUMS > sums.new || true
-shasum -a 256 "tsuburu-$version.apk" >> sums.new
+merge_sums SHA256SUMS "$version" "$(shasum -a 256 "tsuburu-$version.apk")" > sums.new
 LC_ALL=C sort -k2 sums.new > SHA256SUMS
 rm -f sums.new
 
