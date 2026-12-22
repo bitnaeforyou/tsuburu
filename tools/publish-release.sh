@@ -24,6 +24,15 @@
 # this one - leaving a list that does not mention the Android package and a
 # signature over a file that is no longer there. Every copy out there then
 # refuses to update, which is the safe direction but is still broken.
+#
+# Before anything is signed or uploaded, every file SHA256SUMS lists, apart
+# from the Android package made here, is downloaded and checked to come to what
+# the list says and to carry a build provenance attestation from the release
+# workflow of owner/repo, run for this tag. The signature says the list is
+# ours; this is what makes the list worth signing. Releases built before that
+# workflow attested its files carry no attestations, and the check refuses
+# them. For one of those, and only on purpose, set TSUBURU_ALLOW_UNATTESTED=1
+# to sign without it.
 set -euo pipefail
 
 # Prints the build's SHA256SUMS (file $1) with every Android package line
@@ -78,6 +87,39 @@ merge_sums() {
   printf '%s\n' "$apk_line"
 }
 
+# Checks every file SHA256SUMS (file $1, already through merge_sums) lists,
+# apart from the Android package, by downloading it into $2 from the release
+# of $tag on $repo: it has to come to the digest the list gives, and GitHub has
+# to hold an attestation that $repo's release workflow built it from $tag on
+# one of GitHub's own runners. Taken from the list rather than from the
+# release's file listing, so it also holds when this is run again over a list
+# it signed before.
+check_provenance() {
+  local sums="$1" dir="$2" line digest name held
+  local workflow="$repo/.github/workflows/release.yml"
+  while IFS= read -r line; do
+    digest="${line:0:64}"
+    name="${line:66}"
+    case "$name" in *.apk) continue ;; esac
+    gh release download "$tag" --repo "$repo" -p "$name" -D "$dir"
+    held="$(shasum -a 256 "$dir/$name")"
+    held="${held%% *}"
+    [ "$held" = "$digest" ] || {
+      echo "$name on the release comes to $held, not the $digest SHA256SUMS lists" >&2
+      return 1
+    }
+    gh attestation verify "$dir/$name" --repo "$repo" \
+      --signer-workflow "$workflow" --source-ref "refs/tags/$tag" \
+      --deny-self-hosted-runners > /dev/null || {
+      echo "$name has no attestation that $workflow built it from $tag." >&2
+      echo "releases built before that workflow attested its files have none;" >&2
+      echo "if $tag is one of those, run this again with TSUBURU_ALLOW_UNATTESTED=1." >&2
+      return 1
+    }
+    rm -f "$dir/$name"
+  done < "$sums"
+}
+
 tag="${1:?usage: publish-release.sh <tag> <owner/repo>}"
 repo="${2:?usage: publish-release.sh <tag> <owner/repo>}"
 version="${tag#v}"
@@ -94,6 +136,19 @@ trap 'rm -rf "$work"' EXIT
 for needed in "$keys/tsuburu.jks" "$keys/password.txt" "$keys/releases.key"; do
   [ -r "$needed" ] || { echo "missing $needed" >&2; exit 1; }
 done
+
+# --- that the release build made what the release holds ---
+#
+# Downloaded once, here, so the list signed at the end is the list checked.
+gh release download "$tag" --repo "$repo" -p SHA256SUMS -D "$work"
+# Only for its checks on the names: the Android line goes in further down.
+merge_sums "$work/SHA256SUMS" "$version" "" > /dev/null
+if [ "${TSUBURU_ALLOW_UNATTESTED:-}" = 1 ]; then
+  echo "TSUBURU_ALLOW_UNATTESTED=1: signing $tag without checking where its files came from" >&2
+else
+  mkdir "$work/release"
+  check_provenance "$work/SHA256SUMS" "$work/release"
+fi
 
 # --- the Android package ---
 
@@ -157,7 +212,6 @@ gh release upload "$tag" "$apk" --repo "$repo" --clobber
 
 # --- what the release says its files are, and that it is ours ---
 
-gh release download "$tag" --repo "$repo" -p SHA256SUMS -D "$work"
 cd "$work"
 # The APK was added after the build wrote this, so its line goes in here.
 # Taken on its own line: a failing substitution inside an argument would not
