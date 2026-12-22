@@ -28,6 +28,29 @@ press ctrl+c to stop
 
 ---
 
+<a id="quick-start"></a>
+
+## Quick start
+
+1. **Download** the file for your computer or phone from
+   [the latest release](../../releases/latest) and open it.
+   [Which file, and what to open](#install)
+2. **Allow it once.** Windows: *More info*, then *Run anyway*. macOS: try to
+   open it, then *System Settings › Privacy & Security › Open Anyway* within
+   about an hour. [Step by step, with pictures](#first-run)
+3. **Search.** A browser opens at `http://127.0.0.1:8420/`. Confirm you are an
+   adult, then type a tag such as `glasses`, or paste a gallery number. To
+   search by a line of dialogue, say yes when the search screen offers the
+   published dialogue. [What happens next](#first-search)
+
+**Contents:** [Install](#install) · [Container](#container) ·
+[Requirements](#requirements) · [Storage](#storage) · [Search](#search) ·
+[Reader](#reader) · [Updates](#updates) · [Backup](#backup) ·
+[Offline](#offline) · [Dialogue search](#dialogue) · [Keywords](#keywords) ·
+[Artists](#artists) · [Language](#language) · [Cost](#cost) ·
+[Platforms](#platforms) · [FAQ](#faq) · [Build](#build) ·
+[Troubleshooting](#troubleshooting) · [Notes](#notes)
+
 <a id="install"></a>
 
 ## Install
@@ -51,6 +74,8 @@ account that publishes them. That is what tsuburu checks before it replaces
 itself; to check a download by hand, `shasum -a 256 -c SHA256SUMS
 --ignore-missing`.
 
+<a id="first-run"></a>
+
 None of that is the code signing each operating system wants, so each of them
 warns once, the first time only:
 
@@ -73,16 +98,22 @@ warns once, the first time only:
   anyway and open it. Android then asks to allow installs from that browser:
   turn on *Allow from this source*, go back and tap *Install*. Later versions
   are offered in the Settings tab, like everywhere else. Dialogue recognition
-  does not run on Android; an imported corpus still searches.
+  does not run on Android; the published dialogue corpus still searches.
 
   <img src="docs/images/install-android-en.gif" width="480" alt="Android: download anyway, allow from this source, install">
 - **iPhone** — the `.ipa` is not signed, because that needs a paid Apple
   developer account. Install it with a sideloading tool such as AltStore,
   SideStore or Sideloadly and your own Apple ID; with a free Apple ID the app
-  has to be signed again every seven days.
+  has to be signed again every seven days. Dialogue recognition does not run
+  on the iPhone either; the published dialogue corpus still searches.
+
+<a id="first-search"></a>
 
 A browser opens at `http://127.0.0.1:8420/`. Confirm you are an adult once and
-the search screen appears.
+the search screen appears. The first time, it offers the dialogue of about
+108,000 works, published for tsuburu: about 500 MB, fetched once, after which a
+remembered line finds works you have never opened. Say *Not now* and it is
+still in the Settings tab.
 
 <a id="container"></a>
 
@@ -125,23 +156,36 @@ Nothing beyond the file you just ran:
 
 ### Requirements
 
-Three files make it much more capable. They are large, they are not shipped
-with tsuburu, and everything above works without them. Corpora of this kind
-are published for this site by others; tsuburu reads them.
+Everything above works without anything else. Two kinds of corpus make it
+much more capable, and neither is shipped inside tsuburu.
+
+**tsuburu's own dialogue corpus.** The recognised dialogue of about 108,000
+works, published as the `corpus` release of this repository. The app fetches
+it itself, about 500 MB once: the search screen offers it the first time, and
+the Settings tab keeps the button and fetches whatever is published later.
+There is nothing to find or import by hand.
+
+**The project-violet corpora.** Three larger files come from
+[project-violet](https://github.com/project-violet/violet), whose README links
+its data files (a
+[Google Drive folder](https://drive.google.com/drive/folders/1z0iNhS5Z_SJsAewnZTzOefx2o8-Ug1gY),
+linked from its README). tsuburu reads them; it does not host them.
 
 | To get | You need | Size | Import |
 | :-- | :-- | --: | :-- |
-| Dialogue search without reading the works yourself | recognised text (`llm-search-index`) | 3.9 GB | `tsuburu import-artifact <dir>` |
+| The same dialogue, plus the vectors that let [meaning search](#dialogue-meaning) reach 2.5M passages you have not read | the `llm-search-index` directory | 3.9 GB | `tsuburu import-artifact <dir>`, or the Settings field |
 | Titles, artists and characters offline | metadata (`data.db`) | 2.2 GB | `tsuburu import-meta <file>` |
 | What a work is about, and works about the same things | keywords (`graph.csv`) | 190 MB | `tsuburu import-keywords <file>` |
 
-Stop the server first — one process opens a database at a time. The corpus
-directory is read where it sits and never copied, so keep it wherever you
-like, including an external disk.
+The commands need the server stopped first — one process opens a database at
+a time. The Settings field, under *Things you almost certainly do not need* ›
+*Import a corpus*, runs inside the app that is already open. `import-meta`
+reads `data.db` through the `sqlite3` command, so that has to be installed.
+The `llm-search-index` directory is read where it sits and never copied, so
+keep it wherever you like, including an external disk.
 
-**Searching by meaning** needs one more thing: the embedding model that built
-the index. It is a separate multi-gigabyte download, runs as your own local
-server, and the mode stays hidden until you set it up.
+**Searching by meaning** is one more switch, in the Settings tab: it fetches a
+2.3 GB model once. See [Meaning search](#dialogue-meaning).
 
 <a id="storage"></a>
 
@@ -155,6 +199,8 @@ server, and the mode stays hidden until you set it up.
 | Docker | the `data` volume, at `/data/tsuburu` inside |
 
 Deleting it resets everything and loses only what you imported and read.
+Setting `TSUBURU_DATA_DIR` before starting puts it in another folder instead;
+to back it up or move it, see the [FAQ](#faq-data).
 
 <a id="search"></a>
 
@@ -266,8 +312,8 @@ checkout has nowhere to ask and offers nothing.
 ## Backup
 
 Favorites, the artists you follow and how far you have read are the only things
-tsuburu keeps about you. **Save a copy** on the Favorites or History screen puts
-all three in one JSON file; **Load a copy** puts them back through the same calls
+tsuburu keeps about you. **Save a copy** in the Settings tab puts all three in
+one JSON file (on a phone it is **Send a copy**, handed to the system to keep); **Load a copy** puts them back through the same calls
 the interface uses, adding to what is there rather than replacing it. A record
 the program will not accept is skipped and counted; the rest still go in.
 
@@ -485,17 +531,20 @@ prefetches the upper levels at startup, which removes about 70 % of the cost.
 
 ## Platforms
 
-Searching, reading, favorites, history, downloads and the imports work
-everywhere. Text recognition differs, because tsuburu ships no model and calls
-whatever the machine can already reach:
+Searching, reading, favorites, history, downloads and the published dialogue
+corpus work everywhere; the file imports need a computer. Text recognition
+differs, because tsuburu ships no model and calls whatever the machine can
+already reach:
 
 | Platform | Recognition | Decoding |
 | :-- | :-- | :-- |
 | macOS | Vision | ImageIO |
-| Windows | Windows.Media.Ocr | WIC — AVIF needs the free AV1 Video Extension |
+| Windows | Windows.Media.Ocr | WIC, and tsuburu's own AVIF decoder |
 | Linux, other Unix | `tesseract` | `ffmpeg`, ImageMagick or `avifdec` |
+| Android, iPhone | none | — |
 
-The first two come with the operating system. A decoder has to sit in front of
+The first two come with the operating system; Windows cannot read AVIF until
+an extension is installed, so tsuburu decodes those pages itself. A decoder has to sit in front of
 tesseract because hitomi serves AVIF, which leptonica cannot read. When either
 is missing the Settings tab says which one.
 
@@ -511,6 +560,85 @@ Titles and dialogue are matched through one encoding covering Hangul, Latin and
 everything else, so a Japanese title or a Cyrillic line matches the way a
 Korean one does. Spacing is ignored inside Hangul and respected between Latin
 words. A work is read in its own language.
+
+<a id="faq"></a>
+
+## FAQ
+
+<a id="faq-open-anyway"></a>
+
+**macOS: there is no *Open Anyway* button.** It is only there for about an
+hour after macOS blocked the file. Double-click `Start tsuburu.command` again,
+click *Done*, and go straight back to *System Settings › Privacy & Security*.
+Right-click › *Open* works on macOS 14 and earlier only.
+
+<a id="faq-avif"></a>
+
+**Windows: do I need the AV1 or AVIF extension?** No. hitomi serves its pages
+as AVIF. The browser shows them itself, and for dialogue recognition tsuburu
+decodes them with its own decoder rather than asking Windows, which could not
+read them without the extension.
+
+<a id="faq-port"></a>
+
+**Port 8420 is already in use.** tsuburu takes another free port and says so in
+its window: `port 8420 is not available (…); picking another`, then
+`tsuburu is running at http://127.0.0.1:<port>/`, and the browser opens there.
+If what holds it is another tsuburu, it says `tsuburu is already running.` and
+stops instead: use the one that is open, or stop it first. To choose a port
+yourself, `tsuburu serve --port 9000` (`0` takes any free one).
+
+<a id="faq-update"></a>
+
+**The update says it could not be fetched.** The message after the colon says
+why. *could not put it in place* means tsuburu could not write beside itself:
+it unpacks the new build into a `.tsuburu-update` folder next to the running
+program and moves the old one aside, so that folder has to be one you can
+write to. Move the whole tsuburu folder somewhere you own, such as your home
+folder, start it from there and press the button again. *is not what the
+release says it is*, *not signed by whoever publishes tsuburu* and *not where
+it is published* mean the download was refused on purpose. Either way you can always fetch the new release by
+hand and replace the folder; your data is kept elsewhere. In the container,
+update with `docker compose pull && docker compose up -d`.
+
+<a id="faq-dialogue"></a>
+
+**Dialogue search finds nothing.** It only knows what has been read. On a
+computer, pages are recognised as you open them; beyond that, fetch the
+published dialogue (offered on the search screen once, and in the Settings tab
+any time) or [import a corpus](#requirements).
+
+<a id="faq-meaning"></a>
+
+**There is no "in my own words".** It appears once *Say it in your own words*
+is turned on in the Settings tab, which fetches a 2.3 GB model the first time.
+See [Meaning search](#dialogue-meaning).
+
+<a id="faq-phone"></a>
+
+**Android and iPhone do not recognise pages.** There is no recognition on
+phones, so reading a work does not make it searchable by dialogue there. The
+published dialogue corpus still searches; fetch it from the search screen or
+the Settings tab.
+
+<a id="faq-iphone"></a>
+
+**The iPhone app stopped opening after a week.** An app signed with a free
+Apple ID lasts seven days. Sign it again with the same tool you installed it
+with; a paid developer account lasts a year.
+
+<a id="faq-data"></a>
+
+**Where is my data, and how do I back it up or move it?** In the folder under
+[Storage](#storage). For favorites, followed artists and reading progress,
+**Save a copy** in the Settings tab and **Load a copy** on the other machine
+([Backup](#backup)). For everything else (downloads, recognised dialogue,
+imports, the model), stop tsuburu and copy the whole folder: put it in the same
+place on the other machine, or start tsuburu there with `TSUBURU_DATA_DIR` set
+to it. An imported `llm-search-index` directory is not inside that folder; it
+is read from where it was imported, so keep it at the same path or import it
+again. The dialogue you recognised yourself can also travel as `.tsd` shards
+([Corpus sharing](#dialogue-corpus)).
 
 <a id="build"></a>
 
