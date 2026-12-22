@@ -31,6 +31,9 @@ set -euo pipefail
 # any name the release build does not make, and on any it makes that is
 # missing: what is signed next is the list every copy trusts, so nothing
 # unexpected may ride along in it and nothing a copy looks for may be absent.
+# Only the text-mode `sha256sum` line is taken (64 hex digits, two spaces,
+# name) and a name may appear once: the updater splits on two spaces and
+# takes the first match, so any other spelling would be signed yet unreadable.
 merge_sums() {
   local sums="$1" version="$2" apk_line="$3"
   awk -v version="$version" '
@@ -43,8 +46,20 @@ merge_sums() {
       expected["tsuburu-" version "-unsigned.ipa"]
     }
     {
-      name = $0
-      sub(/^[0-9a-f]+ [ *]/, "", name)
+      # BSD awk has no reliable {64}, hence the length check.
+      digest = substr($0, 1, 64)
+      name = substr($0, 67)
+      if (length(digest) != 64 || digest !~ /^[0-9a-f]+$/ || substr($0, 65, 2) != "  " || name == "") {
+        printf "malformed line in SHA256SUMS: %s\n", $0 > "/dev/stderr"
+        bad = 1
+        next
+      }
+      if (name in listed) {
+        printf "listed twice in SHA256SUMS: %s\n", name > "/dev/stderr"
+        bad = 1
+        next
+      }
+      listed[name] = 1
       if (name ~ /\.apk$/) next
       if (name in expected) { seen[name] = 1; print; next }
       printf "unexpected file in SHA256SUMS: %s\n", name > "/dev/stderr"
