@@ -131,13 +131,22 @@ pub fn data_dir() -> Result<PathBuf, StoreError> {
 /// as it did and refusing it would turn off every store.
 #[cfg(unix)]
 fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    make_private_dir_with(dir, |dir, permissions| std::fs::set_permissions(dir, permissions))
+}
+
+/// [`make_private_dir`] with the chmod call passed in, so a test can make it
+/// fail without touching a directory it does not own.
+#[cfg(unix)]
+fn make_private_dir_with(
+    dir: &Path,
+    set_permissions: impl FnOnce(&Path, std::fs::Permissions) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let mode = std::fs::metadata(dir)?.permissions().mode();
     if mode & 0o007 != 0
-        && let Err(error) =
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & !0o007))
+        && let Err(error) = set_permissions(dir, std::fs::Permissions::from_mode(mode & !0o007))
     {
         tracing::warn!(%error, "could not close the data directory to other accounts");
     }
@@ -895,16 +904,16 @@ mod private_files {
     /// data directory; failing to tighten one is not a reason to stop.
     #[test]
     fn an_existing_data_directory_that_cannot_be_tightened_is_still_used() {
-        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let shared = Path::new("/tmp");
-        let ours = tempfile::tempfile().unwrap().metadata().unwrap().uid();
-        let theirs = std::fs::metadata(shared).unwrap();
-        if theirs.uid() == ours || theirs.mode() & 0o007 == 0 {
-            return;
-        }
-        make_private_dir(shared).unwrap();
-        assert_eq!(std::fs::metadata(shared).unwrap().mode(), theirs.mode());
+        let refused = |_: &Path, _: std::fs::Permissions| {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        };
+        make_private_dir_with(&shared, refused).unwrap();
+        assert_eq!(mode(&shared), 0o755);
     }
 
     #[test]
