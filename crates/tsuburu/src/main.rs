@@ -381,21 +381,29 @@ fn reach_of(addr: std::net::SocketAddr) -> tsuburu_server::guard::Reach {
 ///
 /// Nobody can open `http://0.0.0.0/`, so an unspecified bind is opened by a
 /// loopback address it answers; any other bind is opened by itself, since a
-/// listener on one address does not answer another.
+/// listener on one address does not answer another. An IPv4-mapped bind
+/// answers IPv4 only, so it is opened by its IPv4 address.
 fn url_for(addr: std::net::SocketAddr) -> String {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-    let open = match addr.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => {
-            SocketAddr::new(Ipv4Addr::LOCALHOST.into(), addr.port())
-        }
-        // `[::1]` rather than `127.0.0.1`: Windows binds `[::]` IPv6-only by
-        // default, while `::1` answers on every platform once `[::]` is bound.
-        IpAddr::V6(ip) if ip.is_unspecified() => {
-            SocketAddr::new(Ipv6Addr::LOCALHOST.into(), addr.port())
-        }
-        _ => addr,
+    use std::net::SocketAddr;
+    let open = match addr.ip().to_canonical() {
+        ip if ip.is_unspecified() => SocketAddr::new(loopback_for_unspecified(ip), addr.port()),
+        // Keeps the scope id of a link-local IPv6 bind.
+        ip if ip == addr.ip() => addr,
+        ip => SocketAddr::new(ip, addr.port()),
     };
     format!("http://{open}/")
+}
+
+/// The loopback address that opens a server bound to the unspecified `ip`.
+///
+/// Windows binds `[::]` IPv6-only by default, so there `[::]` is opened by
+/// `[::1]`; elsewhere it is opened by `127.0.0.1`, as it always was.
+fn loopback_for_unspecified(ip: std::net::IpAddr) -> std::net::IpAddr {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    match ip {
+        IpAddr::V6(_) if cfg!(windows) => Ipv6Addr::LOCALHOST.into(),
+        _ => Ipv4Addr::LOCALHOST.into(),
+    }
 }
 
 /// The address of a server already running with `--host host --port port`,
@@ -406,11 +414,12 @@ fn url_for(addr: std::net::SocketAddr) -> String {
 /// both. Any other name is pointed at loopback, which a fallback port can
 /// miss too; only the running server knows where it ended up.
 fn running_url(host: &str, port: u16) -> String {
-    if host.eq_ignore_ascii_case("localhost") {
-        return format!("http://localhost:{port}/");
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    match host.parse::<IpAddr>() {
+        Ok(ip) => url_for(SocketAddr::new(ip, port)),
+        Err(_) if host.eq_ignore_ascii_case("localhost") => format!("http://localhost:{port}/"),
+        Err(_) => url_for(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)),
     }
-    let ip = host.parse().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
-    url_for(std::net::SocketAddr::new(ip, port))
 }
 
 /// 포맷 변경과 네트워크 오류를 구분해 안내한다(스펙 7절).
@@ -643,8 +652,20 @@ mod tests {
         assert_eq!(running_url("127.0.0.1", 8420), "http://127.0.0.1:8420/");
         assert_eq!(running_url("::1", 8420), "http://[::1]:8420/");
         assert_eq!(running_url("localhost", 8420), "http://localhost:8420/");
+        assert_eq!(running_url("LOCALHOST", 8420), "http://localhost:8420/");
         assert_eq!(running_url("0.0.0.0", 8420), "http://127.0.0.1:8420/");
+        assert_eq!(running_url("::ffff:127.0.0.1", 8420), "http://127.0.0.1:8420/");
+        assert_eq!(running_url("::ffff:0.0.0.0", 8420), "http://127.0.0.1:8420/");
+        assert_eq!(running_url("::", 8420), unspecified_v6_opens(8420));
         assert_eq!(running_url("tsuburu.example.com", 8420), "http://127.0.0.1:8420/");
+    }
+
+    fn unspecified_v6_opens(port: u16) -> String {
+        if cfg!(windows) {
+            format!("http://[::1]:{port}/")
+        } else {
+            format!("http://127.0.0.1:{port}/")
+        }
     }
 
     #[test]
@@ -654,6 +675,9 @@ mod tests {
         assert_eq!(url_for(at("192.168.1.5:8420")), "http://192.168.1.5:8420/");
         assert_eq!(url_for(at("[::1]:8421")), "http://[::1]:8421/");
         assert_eq!(url_for(at("0.0.0.0:8420")), "http://127.0.0.1:8420/");
-        assert_eq!(url_for(at("[::]:8420")), "http://[::1]:8420/");
+        assert_eq!(url_for(at("[::]:8420")), unspecified_v6_opens(8420));
+        assert_eq!(url_for(at("[::ffff:127.0.0.1]:8420")), "http://127.0.0.1:8420/");
+        assert_eq!(url_for(at("[::ffff:192.168.1.5]:8420")), "http://192.168.1.5:8420/");
+        assert_eq!(url_for(at("[::ffff:0.0.0.0]:8420")), "http://127.0.0.1:8420/");
     }
 }
