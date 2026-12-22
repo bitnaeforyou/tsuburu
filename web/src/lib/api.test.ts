@@ -1,6 +1,7 @@
 /// What the client sends the server, where that differs from what was typed.
 
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import * as api from './api'
 import { findDownloads, refresh } from './api'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -32,5 +33,119 @@ describe('refreshing', () => {
     expect(init?.method).toBe('POST')
     expect(new Headers(init?.headers).get('content-type')).toBe('application/json')
     expect(JSON.parse(String(init?.body))).toEqual({})
+  })
+})
+
+describe('every request that changes something', () => {
+  // The server refuses a write whose Origin is null unless it declares a
+  // content type a page cannot send cross-site without a preflight. Every
+  // export is listed here, and both the type checker and the first test fail
+  // when one is added without being listed, so a new write cannot skip this.
+  const calls = {
+    refresh: () => api.refresh(),
+    search: () => api.search({ q: 'a', offset: 0, limit: 1 }, 'default'),
+    words: () => api.words('a'),
+    cards: () => api.cards([1]),
+    gallery: () => api.gallery(1),
+    favorites: () => api.favorites(),
+    addFavorite: () =>
+      api.addFavorite(1, { title: null, language: null, kind: null, pages: 1, thumbnail_hash: null }),
+    removeFavorite: () => api.removeFavorite(1),
+    folders: () => api.folders(),
+    addFolder: () => api.addFolder('a'),
+    renameFolder: () => api.renameFolder('a', 'b'),
+    removeFolder: () => api.removeFolder('a'),
+    setFolder: () => api.setFolder(1, 'a'),
+    hiddenTags: () => api.hiddenTags(),
+    setHiddenTags: () => api.setHiddenTags(['a']),
+    homeTags: () => api.homeTags(),
+    setHomeTags: () => api.setHomeTags(['a']),
+    keptCards: () => api.keptCards(),
+    forgetKeptCards: () => api.forgetKeptCards(),
+    history: () => api.history(),
+    recordProgress: () =>
+      api.recordProgress(1, 1, { title: null, language: null, kind: null, pages: 1, thumbnail_hash: null }),
+    clearHistory: () => api.clearHistory(),
+    dialogueStatus: () => api.dialogueStatus(),
+    corpusState: () => api.corpusState(),
+    fetchCorpus: () => api.fetchCorpus(),
+    updateGrinder: () =>
+      api.updateGrinder({
+        enabled: true,
+        language: 'all',
+        kinds: [],
+        bytes_per_second: 1,
+        reindex_imported: false,
+        read_indexing: false,
+      }),
+    dialogueSearch: () => api.dialogueSearch('a', 0, 1, 'default'),
+    enqueueDialogue: () => api.enqueueDialogue('a'),
+    huntDialogue: () => api.huntDialogue({ q: 'a' }),
+    exportShards: () => api.exportShards(true),
+    shardUrl: () => api.shardUrl('a'),
+    storedShards: () => api.storedShards(),
+    handOverShards: () => api.handOverShards(['a']),
+    importShard: () => api.importShard(new File(['a'], 'a.shard')),
+    handoffState: () => api.handoffState(),
+    handOverFile: () => api.handOverFile('a', 'a'),
+    metaStatus: () => api.metaStatus(),
+    metaSearch: () => api.metaSearch({ q: 'a', offset: 0, limit: 1 }),
+    importArtifact: () => api.importArtifact('a'),
+    downloads: () => api.downloads(),
+    findDownloads: () => api.findDownloads('a'),
+    downloadStatus: () => api.downloadStatus(1),
+    startDownload: () => api.startDownload(1),
+    removeDownload: () => api.removeDownload(1),
+    artist: () => api.artist('a'),
+    series: () => api.series('a'),
+    followedArtists: () => api.followedArtists(),
+    followArtist: () => api.followArtist('a'),
+    unfollowArtist: () => api.unfollowArtist('a'),
+    updateState: () => api.updateState(),
+    checkUpdate: () => api.checkUpdate(),
+    applyUpdate: () => api.applyUpdate(),
+    allowInstalling: () => api.allowInstalling(),
+    modelState: () => api.modelState(),
+    enableModel: () => api.enableModel(),
+    disableModel: () => api.disableModel(),
+    getPack: () => api.getPack(),
+    setPack: () => api.setPack({ url: 'a', model: 'a' }),
+    checkPack: () => api.checkPack(),
+    phraseScenes: () => api.phraseScenes('a'),
+    keywords: () => api.keywords(1),
+    nearWorks: () => api.nearWorks(1),
+    keywordSearch: () => api.keywordSearch('a'),
+    stored: () => api.stored(),
+    forget: () => api.forget(1),
+    forgetRead: () => api.forgetRead(),
+  } satisfies Record<Exclude<keyof typeof api, 'ApiError'>, () => unknown>
+
+  const SAFELISTED = ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data']
+
+  test('lists every exported function', () => {
+    const exported = Object.keys(api).filter((name) => name !== 'ApiError')
+    expect(Object.keys(calls).sort()).toEqual(exported.sort())
+  })
+
+  test('declares a content type no page can send cross-site unasked', async () => {
+    const fetched = vi.fn(async (_path: string, _init?: RequestInit) => Response.json({}))
+    vi.stubGlobal('fetch', fetched)
+
+    const writes: string[] = []
+    for (const [name, call] of Object.entries(calls)) {
+      fetched.mockClear()
+      await call()
+      for (const [, init] of fetched.mock.calls) {
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (method === 'GET' || method === 'HEAD') continue
+        writes.push(name)
+        const declared = new Headers(init?.headers).get('content-type')
+        const essence = declared?.split(';')[0].trim().toLowerCase()
+        expect(essence, `${name} sends ${method} with content type ${declared}`).toBeTruthy()
+        expect(SAFELISTED, `${name} sends ${method} as ${declared}`).not.toContain(essence)
+      }
+    }
+    expect(writes).toContain('refresh')
+    expect(writes).toContain('importShard')
   })
 })
