@@ -53,23 +53,81 @@ pub fn missing() -> Vec<&'static str> {
     out
 }
 
-/// A path that removes itself. The converters need real files.
+/// A directory that removes itself. The converters need real files.
+///
+/// Made with a random name and mode 0700, so on a shared temp directory no
+/// other account can read the page, guess where it will go or put a link
+/// there to be written through.
 struct Scratch {
-    path: std::path::PathBuf,
+    dir: tempfile::TempDir,
 }
 
 impl Scratch {
-    fn new(extension: &str) -> Self {
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let serial = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("tsuburu-{}-{serial}.{extension}", std::process::id());
-        Self { path: std::env::temp_dir().join(name) }
+    fn new() -> std::io::Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        // Named outright: left alone, the directory gets the umask's 0755.
+        let private = std::fs::Permissions::from_mode(0o700);
+        Ok(Self {
+            dir: tempfile::Builder::new().prefix("tsuburu-ocr-").permissions(private).tempdir()?,
+        })
+    }
+
+    /// A path inside, for a converter to write to.
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Writes a new file, refusing one that is already there.
+    fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+        let path = self.path(name);
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?.write_all(bytes)?;
+        Ok(path)
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+/// The page formats a converter is handed, named explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageFormat {
+    Avif,
+    Webp,
+    Png,
+    Jpeg,
+}
+
+impl PageFormat {
+    fn ffmpeg_demuxer(self) -> &'static str {
+        match self {
+            // AVIF is an ISOBMFF file, which ffmpeg reads with its MOV demuxer.
+            PageFormat::Avif => "mov",
+            PageFormat::Webp => "webp_pipe",
+            PageFormat::Png => "png_pipe",
+            PageFormat::Jpeg => "jpeg_pipe",
+        }
+    }
+
+    fn magick_coder(self) -> &'static str {
+        match self {
+            PageFormat::Avif => "avif",
+            PageFormat::Webp => "webp",
+            PageFormat::Png => "png",
+            PageFormat::Jpeg => "jpeg",
+        }
+    }
+}
+
+/// What a page is, by its magic bytes.
+///
+/// Left to themselves, ffmpeg and ImageMagick choose a reader by content, and
+/// some of their readers (playlists, vector and text formats) open further
+/// files or addresses. Only plain raster pages are passed on, with their
+/// format named.
+fn page_format(encoded: &[u8]) -> Option<PageFormat> {
+    match crate::sniff(encoded)? {
+        "AVIF" => Some(PageFormat::Avif),
+        "WebP" => Some(PageFormat::Webp),
+        "PNG" => Some(PageFormat::Png),
+        "JPEG" => Some(PageFormat::Jpeg),
+        _ => None,
     }
 }
 
@@ -94,9 +152,12 @@ impl TesseractOcr {
     /// page has to arrive as a file; a pipe truncates it.
     fn to_png(&self, encoded: &[u8]) -> Result<Vec<u8>, OcrError> {
         let program = self.converter.program;
-        let input = Scratch::new("page");
-        std::fs::write(&input.path, encoded).map_err(|e| decode(program, &e.to_string()))?;
-        let source = input.path.to_string_lossy().to_string();
+        let format = page_format(encoded)
+            .filter(|f| self.converter.style != Style::Files || *f == PageFormat::Avif)
+            .ok_or_else(|| decode(program, &crate::describe(encoded)))?;
+        let scratch = Scratch::new().map_err(|e| decode(program, &e.to_string()))?;
+        let input = scratch.write("page", encoded).map_err(|e| decode(program, &e.to_string()))?;
+        let source = input.to_string_lossy().to_string();
         let max = self.options.max_side;
 
         match self.converter.style {
@@ -105,6 +166,10 @@ impl TesseractOcr {
                 &[
                     "-v",
                     "error",
+                    "-protocol_whitelist",
+                    "file",
+                    "-f",
+                    format.ffmpeg_demuxer(),
                     "-i",
                     &source,
                     "-vf",
@@ -121,13 +186,14 @@ impl TesseractOcr {
                 ],
             ),
             Style::Stdout => {
+                let source = format!("{}:{source}", format.magick_coder());
                 capture(program, &[&source, "-resize", &format!("{max}x{max}>"), "png:-"])
             }
             Style::Files => {
-                let output = Scratch::new("png");
-                let target = output.path.to_string_lossy().to_string();
+                let output = scratch.path("page.png");
+                let target = output.to_string_lossy().to_string();
                 capture(program, &[&source, &target])?;
-                std::fs::read(&output.path).map_err(|e| decode(program, &e.to_string()))
+                std::fs::read(&output).map_err(|e| decode(program, &e.to_string()))
             }
         }
     }
@@ -415,6 +481,62 @@ mod tests {
     fn garbage_is_a_decode_error() {
         let ocr = TesseractOcr::new(OcrOptions::default()).expect("tesseract and a converter");
         assert!(matches!(ocr.recognize(b"not an image").unwrap_err(), OcrError::Decode(_)));
+    }
+
+    fn with_converter(program: &'static str, style: Style) -> TesseractOcr {
+        TesseractOcr { options: OcrOptions::default(), converter: Converter { program, style } }
+    }
+
+    /// Converters pick a reader by what the bytes look like, and some of
+    /// those readers open further files or addresses. Anything that is not a
+    /// page image is refused before a converter is run at all.
+    #[test]
+    fn bytes_that_are_not_a_page_image_never_reach_a_converter() {
+        let ocr = with_converter("tsuburu-no-such-converter", Style::Stdout);
+        for bytes in [&b"#EXTM3U\n#EXTINF:1,\nfile:///etc/passwd\n"[..], b"<svg></svg>", b""] {
+            match ocr.to_png(bytes) {
+                Err(OcrError::Decode(said)) => {
+                    assert!(!said.contains("could not be run"), "a converter was started: {said}")
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn each_converter_is_told_the_format_instead_of_guessing() {
+        assert_eq!(page_format(b"\x00\x00\x00\x1cftypavif\x00\x00"), Some(PageFormat::Avif));
+        assert_eq!(page_format(b"RIFF\x00\x00\x00\x00WEBPVP8 "), Some(PageFormat::Webp));
+        assert_eq!(page_format(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d"), Some(PageFormat::Png));
+        assert_eq!(page_format(&[0xff, 0xd8, 0xff, 0xe0, 0, 0]), Some(PageFormat::Jpeg));
+        assert_eq!(page_format(b"\x00\x00\x00\x18ftypheic\x00\x00"), None);
+
+        assert_eq!(PageFormat::Avif.ffmpeg_demuxer(), "mov");
+        assert_eq!(PageFormat::Webp.ffmpeg_demuxer(), "webp_pipe");
+        assert_eq!(PageFormat::Avif.magick_coder(), "avif");
+        assert_eq!(PageFormat::Jpeg.magick_coder(), "jpeg");
+    }
+
+    /// The page goes into a directory of its own, named at random and closed
+    /// to other accounts, rather than at a guessable name in the shared temp
+    /// directory.
+    #[test]
+    fn a_page_is_written_where_no_other_account_can_reach_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let first = Scratch::new().unwrap();
+        let second = Scratch::new().unwrap();
+        assert_ne!(first.dir.path(), second.dir.path());
+        let mode = std::fs::metadata(first.dir.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        let page = first.write("page", b"bytes").unwrap();
+        assert_eq!(std::fs::read(&page).unwrap(), b"bytes");
+        assert!(first.write("page", b"again").is_err(), "an existing file is not written through");
+
+        let kept = first.dir.path().to_path_buf();
+        drop(first);
+        assert!(!kept.exists());
     }
 
     #[test]

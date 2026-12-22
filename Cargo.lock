@@ -2537,6 +2537,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-image-io",
  "objc2-vision",
+ "tempfile",
  "thiserror 2.0.20",
  "tracing",
  "tsuburu-avif",
