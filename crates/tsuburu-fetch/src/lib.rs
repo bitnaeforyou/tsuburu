@@ -157,6 +157,7 @@ impl HttpFetcher {
             .user_agent(cfg.user_agent.clone())
             .timeout(cfg.timeout)
             .pool_idle_timeout(Duration::from_secs(90))
+            .redirect(tsuburu_net::redirect_policy())
             .build()
             .map_err(|e| FetchError::Network(e.to_string()))?;
 
@@ -469,6 +470,32 @@ mod tests {
         let fetcher = HttpFetcher::new(FetchConfig::default()).unwrap();
         let got = fetcher.get_range(&format!("{}/x", server.uri()), 3..7).await.unwrap();
         assert_eq!(got, b"3456");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_onto_this_machine_is_not_followed() {
+        let inside = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .mount(&inside)
+            .await;
+        let upstream = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(
+                wiremock::ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/api/gallery/1", inside.uri())),
+            )
+            .mount(&upstream)
+            .await;
+
+        let answer = HttpFetcher::new(FetchConfig::default())
+            .unwrap()
+            .client
+            .get(upstream.uri())
+            .send()
+            .await;
+        assert!(answer.is_err(), "followed: {answer:?}");
+        assert!(inside.received_requests().await.unwrap().is_empty());
     }
 
     async fn serving(body: Vec<u8>, status: u16) -> wiremock::MockServer {

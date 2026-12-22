@@ -2457,6 +2457,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+ "tsuburu-net",
  "wiremock",
 ]
 
@@ -2470,6 +2471,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tsuburu-hitomi",
+ "tsuburu-net",
  "wiremock",
 ]
 
@@ -2526,6 +2528,16 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "tsuburu-text",
+]
+
+[[package]]
+name = "tsuburu-net"
+version = "0.6.18"
+dependencies = [
+ "reqwest",
+ "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]
@@ -2609,6 +2621,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tsuburu-host",
+ "tsuburu-net",
  "wiremock",
 ]
 

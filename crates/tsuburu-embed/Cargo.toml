@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+tsuburu-net = { path = "../tsuburu-net" }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 memmap2 = "0.9"

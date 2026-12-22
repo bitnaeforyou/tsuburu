@@ -134,6 +134,7 @@ impl Runner {
                 // ask for it again while it says that.
                 .connect_timeout(Duration::from_secs(20))
                 .read_timeout(Duration::from_secs(120))
+                .redirect(tsuburu_net::redirect_policy())
                 .build()
                 .unwrap_or_default(),
             rising: Mutex::new(None),
@@ -760,6 +761,27 @@ fn alone(_command: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_redirect_onto_this_machine_is_not_followed() {
+        let inside = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(200))
+            .mount(&inside)
+            .await;
+        let upstream = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(
+                wiremock::ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/api/gallery/1", inside.uri())),
+            )
+            .mount(&upstream)
+            .await;
+
+        let answer = Runner::new(None).client.get(upstream.uri()).send().await;
+        assert!(answer.is_err(), "followed: {answer:?}");
+        assert!(inside.received_requests().await.unwrap().is_empty());
+    }
 
     #[test]
     fn every_platform_the_release_builds_for_has_a_model_server() {
