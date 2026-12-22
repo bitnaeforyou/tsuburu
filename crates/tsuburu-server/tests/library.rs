@@ -125,3 +125,59 @@ async fn library_endpoints_report_a_storage_error_when_unavailable() {
         "the message must say what stopped working: {body}"
     );
 }
+
+/// A cover's hash becomes an address the screen asks this server for, so a
+/// value that is not a hash - from an old backup, or anywhere else - is kept
+/// out rather than failing the whole restore.
+#[tokio::test]
+async fn a_cover_that_is_not_a_hash_is_dropped_and_the_rest_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut body = summary();
+    body["thumbnail_hash"] = serde_json::json!("../api/cards?ids=1,2&x=");
+
+    let (status, stored) =
+        call(app_with_library(&dir), "PUT", "/api/favorites/42", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stored["thumbnail_hash"], serde_json::Value::Null);
+    assert_eq!(stored["title"], "Test Gallery");
+
+    body["page"] = serde_json::json!(3);
+    let (status, stored) = call(app_with_library(&dir), "PUT", "/api/history/42", Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stored["thumbnail_hash"], serde_json::Value::Null);
+    assert_eq!(stored["last_page"], 3);
+}
+
+#[tokio::test]
+async fn a_cover_that_is_a_hash_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, stored) =
+        call(app_with_library(&dir), "PUT", "/api/favorites/42", Some(summary())).await;
+    assert_eq!(stored["thumbnail_hash"], "a".repeat(64));
+}
+
+/// Rows written before the check existed are answered without the bad value.
+#[tokio::test]
+async fn a_cover_stored_before_it_was_checked_is_not_handed_back() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = tsuburu_store::Store::open(dir.path().join("test.redb")).unwrap();
+        let summary = tsuburu_store::Summary {
+            id: 7,
+            title: Some("Old".into()),
+            language: None,
+            kind: None,
+            pages: 1,
+            thumbnail_hash: Some("../api/words?q=x&".into()),
+            wide: false,
+        };
+        store.add_favorite(summary.clone()).unwrap();
+        store.record_progress(summary, 0).unwrap();
+    }
+    for uri in ["/api/favorites", "/api/history"] {
+        let (status, body) = call(app_with_library(&dir), "GET", uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["items"][0]["title"], "Old", "{uri}");
+        assert_eq!(body["items"][0]["thumbnail_hash"], serde_json::Value::Null, "{uri}");
+    }
+}

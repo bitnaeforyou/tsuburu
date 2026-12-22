@@ -144,12 +144,19 @@ fn extract_cases(body: &str) -> HashSet<u32> {
     out
 }
 
+/// Whether `hash` is an image hash as hitomi writes one: 64 lowercase hex
+/// digits. It becomes a path segment here and on hitomi, so nothing else is
+/// let through.
+pub fn is_image_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// 해시 끝 세 글자에서 경로 세그먼트 번호를 얻는다.
 ///
 /// 원본 규칙은 `/(..)(.)$/`로 잘라 `m[2] + m[1]`을 16진수로 읽는 것이다.
 /// 예: `...3e2` → `2` + `3e` → `0x23e` → 574.
 pub fn segment_from_hash(hash: &str) -> Result<u32, ImageError> {
-    if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+    if !is_image_hash(hash) {
         return Err(ImageError::BadHash);
     }
     let tail = &hash[61..];
@@ -172,7 +179,7 @@ pub fn thumbnail_url(
     hash: &str,
     size: Thumbnail,
 ) -> Result<String, ImageError> {
-    if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+    if !is_image_hash(hash) {
         return Err(ImageError::BadHash);
     }
     let g = segment_from_hash(hash)?;
@@ -206,6 +213,15 @@ pub fn image_url(cfg: &Config, gg: &GgMap, file: &GalleryFile) -> Result<String,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hash_is_sixty_four_lowercase_hex_digits() {
+        assert!(is_image_hash(&"0123456789abcdef".repeat(4)));
+        for hash in ["", "../x", &"A".repeat(64), &"a".repeat(63), &"a".repeat(65), &"g".repeat(64)]
+        {
+            assert!(!is_image_hash(hash), "{hash:?}");
+        }
+    }
+
     use super::*;
 
     fn file(hash: &str, hasavif: u8) -> GalleryFile {

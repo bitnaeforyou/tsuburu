@@ -695,8 +695,30 @@ fn card_from_work(w: tsuburu_meta::Work) -> Card {
         artists: named(w.artists),
         groups: named(w.groups),
         tags: w.tags.into_iter().take(8).collect(),
-        thumbnail: w.thumbnail_hash.map(|h| format!("/tn/{h}.avif")),
+        thumbnail: w
+            .thumbnail_hash
+            .filter(|h| tsuburu_hitomi::is_image_hash(h))
+            .map(|h| format!("/tn/{h}.avif")),
         listed: None,
+    }
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::card_from_work;
+
+    /// A snapshot is a file somebody can hand over; its cover hashes become
+    /// addresses the screen asks for, so only real hashes make it that far.
+    #[test]
+    fn a_snapshot_cover_that_is_not_a_hash_draws_no_cover() {
+        let work = |hash: &str| tsuburu_meta::Work {
+            id: 1,
+            thumbnail_hash: Some(hash.to_owned()),
+            ..tsuburu_meta::Work::default()
+        };
+        assert_eq!(card_from_work(work("../api/cards?ids=1&")).thumbnail, None);
+        let hash = "0123456789abcdef".repeat(4);
+        assert_eq!(card_from_work(work(&hash)).thumbnail, Some(format!("/tn/{hash}.avif")));
     }
 }
 

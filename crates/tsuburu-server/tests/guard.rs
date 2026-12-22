@@ -144,3 +144,12 @@ async fn no_page_may_frame_the_program() {
         assert_eq!(said.get("x-content-type-options").unwrap(), "nosniff", "{uri}");
     }
 }
+
+/// The proxies take hitomi's own spelling of a hash and nothing else.
+#[tokio::test]
+async fn an_image_is_asked_for_by_its_hash_alone() {
+    let upper = HASH.to_ascii_uppercase();
+    for uri in [format!("/img/{upper}.avif"), format!("/tn/{upper}.avif"), "/tn/x.avif".into()] {
+        assert_eq!(status("GET", &uri, &[]).await, StatusCode::BAD_REQUEST, "{uri}");
+    }
+}

@@ -28,7 +28,12 @@ pub struct FavoritesResponse {
 pub async fn list_favorites(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<FavoritesResponse>, ApiError> {
-    Ok(Json(FavoritesResponse { items: store(&state)?.favorites()? }))
+    let items = store(&state)?
+        .favorites()?
+        .into_iter()
+        .map(|f| Favorite { summary: with_checked_cover(f.summary), ..f })
+        .collect();
+    Ok(Json(FavoritesResponse { items }))
 }
 
 /// 카드 요약을 함께 받는다. 목록을 그릴 때 갤러리 메타를 다시 받지 않기 위한
@@ -57,10 +62,25 @@ impl SummaryBody {
             language: self.language,
             kind: self.kind,
             pages: self.pages,
-            thumbnail_hash: self.thumbnail_hash,
+            thumbnail_hash: cover(self.thumbnail_hash),
             wide: self.wide,
         }
     }
+}
+
+/// A cover hash if it is one, and none otherwise.
+///
+/// The screen puts it into an address on this server, so a value that is not
+/// a hash would be a request of somebody else's choosing. Dropped rather than
+/// refused: a restored backup with one bad cover should still restore.
+fn cover(hash: Option<String>) -> Option<String> {
+    hash.filter(|h| tsuburu_hitomi::is_image_hash(h))
+}
+
+/// The same check for rows written before it existed.
+fn with_checked_cover(mut summary: Summary) -> Summary {
+    summary.thumbnail_hash = cover(summary.thumbnail_hash);
+    summary
 }
 
 pub async fn add_favorite(
@@ -91,7 +111,12 @@ pub struct HistoryResponse {
 pub async fn list_history(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<HistoryResponse>, ApiError> {
-    Ok(Json(HistoryResponse { items: store(&state)?.history()? }))
+    let items = store(&state)?
+        .history()?
+        .into_iter()
+        .map(|h| HistoryEntry { summary: with_checked_cover(h.summary), ..h })
+        .collect();
+    Ok(Json(HistoryResponse { items }))
 }
 
 #[derive(Debug, Deserialize)]

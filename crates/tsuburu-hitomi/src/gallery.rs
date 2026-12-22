@@ -13,6 +13,8 @@ pub enum GalleryError {
     MissingPrefix,
     #[error("gallery format changed: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("gallery format changed: a page hash is not 64 lowercase hex digits")]
+    PageHash,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +123,9 @@ pub fn parse_gallery_info(body: &str) -> Result<Gallery, GalleryError> {
         .trim_end_matches(';');
 
     let raw: RawGallery = serde_json::from_str(json)?;
+    if !raw.files.iter().all(|f| crate::image::is_image_hash(&f.hash)) {
+        return Err(GalleryError::PageHash);
+    }
 
     let tags = raw
         .tags
@@ -179,6 +184,17 @@ mod tests {
         assert!(g.files[0].hash.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(g.files[0].width > 0 && g.files[0].height > 0);
         assert!(g.gallery_url.is_some());
+    }
+
+    /// A page's hash becomes part of an address on this server and on
+    /// hitomi's, so one that is not a hash is the format having changed.
+    #[test]
+    fn a_page_whose_hash_is_not_a_hash_is_a_format_change() {
+        for hash in ["../api/cards?ids=1", "", "ABCDEF", &"A".repeat(64), &"a".repeat(63)] {
+            let body =
+                format!(r#"var galleryinfo = {{"files":[{{"hash":"{hash}","name":"1.jpg"}}]}};"#);
+            assert!(matches!(parse_gallery_info(&body), Err(GalleryError::PageHash)), "{hash:?}");
+        }
     }
 
     #[test]
