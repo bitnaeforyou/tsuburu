@@ -303,6 +303,18 @@ fn allowed_hosts(flags: &[String], env: Option<&str>) -> Result<AllowedHosts> {
     AllowedHosts::parse(entries).context(format!("in --allow-host or {ALLOW_HOSTS_ENV}"))
 }
 
+/// What a server on a network prints about the names it answers to.
+fn names_line(allowed_hosts: &AllowedHosts) -> String {
+    if allowed_hosts.is_empty() {
+        return format!(
+            "answering to IP addresses and localhost; add a name with --allow-host <name> or \
+             {ALLOW_HOSTS_ENV}"
+        );
+    }
+    let names: Vec<&str> = allowed_hosts.iter().collect();
+    format!("also answering to the names: {}", names.join(", "))
+}
+
 async fn serve(
     cfg: Config,
     host: &str,
@@ -348,6 +360,7 @@ async fn serve(
     println!("tsuburu is running at {url}");
     if reach == tsuburu_server::guard::Reach::Network {
         println!("listening on {addr} - anything that can reach this machine can open it");
+        println!("{}", names_line(&allowed_hosts));
     } else if !allowed_hosts.is_empty() {
         println!("--allow-host and {ALLOW_HOSTS_ENV} change nothing on loopback; ignoring them");
     }
@@ -738,6 +751,17 @@ mod tests {
             let err = allowed_hosts(&[], Some(entry)).unwrap_err();
             assert!(format!("{err:#}").contains(entry), "{entry}: {err:#}");
         }
+    }
+
+    #[test]
+    fn a_network_start_says_which_names_it_answers_to() {
+        let hosts = allowed_hosts(&names(&["a.lan", "b.lan"]), None).unwrap();
+        assert_eq!(names_line(&hosts), "also answering to the names: a.lan, b.lan");
+        assert_eq!(
+            names_line(&AllowedHosts::default()),
+            "answering to IP addresses and localhost; add a name with --allow-host <name> or \
+             TSUBURU_ALLOW_HOSTS"
+        );
     }
 
     #[test]
