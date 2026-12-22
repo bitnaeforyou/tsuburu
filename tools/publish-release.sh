@@ -25,14 +25,17 @@
 # signature over a file that is no longer there. Every copy out there then
 # refuses to update, which is the safe direction but is still broken.
 #
-# Before anything is signed or uploaded, every file SHA256SUMS lists, apart
-# from the Android package made here, is downloaded and checked to come to what
-# the list says and to carry a build provenance attestation from the release
-# workflow of owner/repo, run for this tag. The signature says the list is
-# ours; this is what makes the list worth signing. Releases built before that
-# workflow attested its files carry no attestations, and the check refuses
-# them. For one of those, and only on purpose, set TSUBURU_ALLOW_UNATTESTED=1
-# to sign without it.
+# Before anything is signed or uploaded, the tag on owner/repo is checked to
+# hold the same source as the tag in the checkout this runs in (the mirror
+# rewrites authorship only, so the trees match), and every file SHA256SUMS
+# lists, apart from the Android package made here, is downloaded and checked
+# to come to what the list says and to carry a build provenance attestation
+# from the release workflow of owner/repo, run for that commit and tag. The
+# signature says the list is ours; this is what makes the list worth signing.
+# Releases built before that workflow attested its files carry no
+# attestations, and the check refuses them. For one of those, and only on
+# purpose, set TSUBURU_ALLOW_UNATTESTED to that tag (for example
+# TSUBURU_ALLOW_UNATTESTED=v0.6.19) to sign without the attestation check.
 set -euo pipefail
 
 # Prints the build's SHA256SUMS (file $1) with every Android package line
@@ -87,17 +90,83 @@ merge_sums() {
   printf '%s\n' "$apk_line"
 }
 
+# Prints the commit the tag $tag on $repo points at, following annotated tags.
+release_commit() {
+  local object type sha
+  object="$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha')" || return 1
+  type="${object%% *}"
+  sha="${object#* }"
+  while [ "$type" = tag ]; do
+    object="$(gh api "repos/$repo/git/tags/$sha" --jq '.object.type + " " + .object.sha')" || return 1
+    type="${object%% *}"
+    sha="${object#* }"
+  done
+  [ "$type" = commit ] || {
+    echo "$tag on $repo points at a $type, not a commit" >&2
+    return 1
+  }
+  printf '%s\n' "$sha"
+}
+
+# Stops unless the commit $1 on $repo carries the same tree as $tag in this
+# checkout. The mirror rewrites authorship only, so the commits differ but the
+# trees do not; a tag moved to other source on the mirror shows up here.
+check_source() {
+  local commit="$1" remote_tree local_tree
+  local_tree="$(git rev-parse --verify --quiet "refs/tags/$tag^{tree}")" || {
+    echo "$tag is not a tag in this checkout; run this from the checkout the release was tagged in" >&2
+    return 1
+  }
+  remote_tree="$(gh api "repos/$repo/git/commits/$commit" --jq .tree.sha)" || return 1
+  [ "$remote_tree" = "$local_tree" ] || {
+    echo "$tag on $repo (commit $commit) holds tree $remote_tree," >&2
+    echo "but $tag here holds tree $local_tree: the release was not built from this source." >&2
+    return 1
+  }
+}
+
+# Succeeds if $tag predates the release workflow attesting its files, judged
+# by the workflow in the tag itself.
+predates_attestation() {
+  ! git show "refs/tags/$tag:.github/workflows/release.yml" 2> /dev/null \
+    | grep -q attest-build-provenance
+}
+
+# Explains a failed `gh attestation verify` of $1, whose stderr is in $2. Only
+# a missing attestation on a tag from before attestations may point at the
+# opt-out; anything else (network, login, rate limit, a signer, ref or commit
+# that does not match) must not, because that is what the check is for.
+explain_unverified() {
+  local name="$1" err="$2" workflow="$3"
+  cat "$err" >&2
+  if grep -q 'HTTP 404' "$err" && grep -q '/attestations/' "$err"; then
+    echo "$name has no attestation that $workflow built it from $tag." >&2
+    if predates_attestation; then
+      echo "$tag was released before that workflow attested its files; to sign it" >&2
+      echo "without the check, run this again with TSUBURU_ALLOW_UNATTESTED=$tag." >&2
+    else
+      echo "$tag was built by a workflow that attests, so this file should carry one." >&2
+      echo "Do not sign; look at what the release holds and at its Release run." >&2
+    fi
+    return
+  fi
+  echo "could not verify that $workflow built $name from $tag (gh's reason is above)." >&2
+  echo "Do not sign; try again later, or find out why if it keeps failing." >&2
+}
+
 # Checks every file SHA256SUMS (file $1, already through merge_sums) lists,
 # apart from the Android package, by downloading it into $2 from the release
 # of $tag on $repo: it has to come to the digest the list gives, and GitHub has
-# to hold an attestation that $repo's release workflow built it from $tag on
-# one of GitHub's own runners. Taken from the list rather than from the
-# release's file listing, so it also holds when this is run again over a list
-# it signed before.
+# to hold an attestation that $repo's release workflow built it from commit $3
+# and $tag on one of GitHub's own runners. Taken from the list rather than from
+# the release's file listing, so it also holds when this is run again over a
+# list it signed before. A last line without a newline is read too, and the
+# count is compared with awk's, because awk (merge_sums) passes such a line
+# into what is signed.
 check_provenance() {
-  local sums="$1" dir="$2" line digest name held
+  local sums="$1" dir="$2" commit="$3" line digest name held listed checked=0
   local workflow="$repo/.github/workflows/release.yml"
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     digest="${line:0:64}"
     name="${line:66}"
     case "$name" in *.apk) continue ;; esac
@@ -110,14 +179,32 @@ check_provenance() {
     }
     gh attestation verify "$dir/$name" --repo "$repo" \
       --signer-workflow "$workflow" --source-ref "refs/tags/$tag" \
-      --deny-self-hosted-runners > /dev/null || {
-      echo "$name has no attestation that $workflow built it from $tag." >&2
-      echo "releases built before that workflow attested its files have none;" >&2
-      echo "if $tag is one of those, run this again with TSUBURU_ALLOW_UNATTESTED=1." >&2
+      --source-digest "$commit" --deny-self-hosted-runners \
+      > /dev/null 2> "$dir/verify.err" || {
+      explain_unverified "$name" "$dir/verify.err" "$workflow"
       return 1
     }
     rm -f "$dir/$name"
+    checked=$((checked + 1))
   done < "$sums"
+  listed="$(awk '$0 !~ /\.apk$/ { n++ } END { print n + 0 }' "$sums")"
+  [ "$checked" -eq "$listed" ] || {
+    echo "checked $checked files but SHA256SUMS lists $listed apart from the Android package" >&2
+    return 1
+  }
+}
+
+# Printed at the start and as the very last line when the attestation check is
+# skipped, so it cannot scroll away under the signing output.
+unattested_notice() {
+  {
+    echo
+    echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    echo "!! TSUBURU_ALLOW_UNATTESTED=$tag"
+    echo "!! $tag is signed WITHOUT checking that its files were built by the"
+    echo "!! release workflow. Only for a tag released before attestations."
+    echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+  } >&2
 }
 
 tag="${1:?usage: publish-release.sh <tag> <owner/repo>}"
@@ -129,13 +216,28 @@ keys="${TSUBURU_SIGNING_DIR:-$HOME/.tsuburu-signing}"
 # shellcheck source=tools/android-sdk.sh
 . "$(cd "$(dirname "$0")" && pwd)/android-sdk.sh"
 tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+allow_unattested="${TSUBURU_ALLOW_UNATTESTED:-}"
+if [ -n "$allow_unattested" ] && [ "$allow_unattested" != "$tag" ]; then
+  echo "TSUBURU_ALLOW_UNATTESTED is $allow_unattested, not the $tag being published." >&2
+  echo "It only skips the check for the one tag it names; unset it or set it to $tag." >&2
+  exit 1
+fi
 umask 077
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+if [ -n "$allow_unattested" ]; then
+  unattested_notice
+  trap 'rm -rf "$work"; unattested_notice' EXIT
+else
+  trap 'rm -rf "$work"' EXIT
+fi
 
 for needed in "$keys/tsuburu.jks" "$keys/password.txt" "$keys/releases.key"; do
   [ -r "$needed" ] || { echo "missing $needed" >&2; exit 1; }
 done
+
+# Before the slow checks below, so a forgotten Android build is said at once.
+unsigned="$(find mobile/src-tauri/gen/android -name '*-unsigned.apk' -print -quit)"
+[ -n "$unsigned" ] || { echo "no built APK; run the android build first" >&2; exit 1; }
 
 # --- that the release build made what the release holds ---
 #
@@ -143,17 +245,14 @@ done
 gh release download "$tag" --repo "$repo" -p SHA256SUMS -D "$work"
 # Only for its checks on the names: the Android line goes in further down.
 merge_sums "$work/SHA256SUMS" "$version" "" > /dev/null
-if [ "${TSUBURU_ALLOW_UNATTESTED:-}" = 1 ]; then
-  echo "TSUBURU_ALLOW_UNATTESTED=1: signing $tag without checking where its files came from" >&2
-else
+commit="$(release_commit)"
+check_source "$commit"
+if [ -z "$allow_unattested" ]; then
   mkdir "$work/release"
-  check_provenance "$work/SHA256SUMS" "$work/release"
+  check_provenance "$work/SHA256SUMS" "$work/release" "$commit"
 fi
 
 # --- the Android package ---
-
-unsigned="$(find mobile/src-tauri/gen/android -name '*-unsigned.apk' -print -quit)"
-[ -n "$unsigned" ] || { echo "no built APK; run the android build first" >&2; exit 1; }
 
 apk="$work/tsuburu-$version.apk"
 "$tools/zipalign" -p -f 4 "$unsigned" "$work/aligned.apk"
