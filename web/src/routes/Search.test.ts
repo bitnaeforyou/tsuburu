@@ -21,8 +21,7 @@ vi.mock('../lib/api', async (original) => ({
   metaStatus: async () => ({ available: true }),
   dialogueStatus: async () => ({ supported: true, counts: { pending: 0, done: 5, failed: 0 } }),
   search: async (...args: unknown[]) => {
-    asked.search(...args)
-    return { ids: [3, 1, 2], terms: [], total: 3, narrowed: false }
+    return asked.search(...args) ?? { ids: [3, 1, 2], terms: [], total: 3, narrowed: false }
   },
   dialogueSearch: async (...args: unknown[]) => {
     asked.dialogue(...args)
@@ -161,5 +160,20 @@ describe('the order control', () => {
     render(Search, { params: route })
     await waitFor(() => expect(asked.search).toHaveBeenCalled())
     expect(tagOrder()).toBe('default')
+  })
+})
+
+describe('nothing found', () => {
+  // hitomi having no list for a tag comes back as an ordinary empty page,
+  // and the reader is told so rather than shown a failure.
+  test('an empty page reads as no results, not as an error', async () => {
+    asked.search.mockReturnValueOnce({ ids: [], terms: [], total: 0, narrowed: false })
+    const screen = opened({ scope: 'hitomi', query: 'female:zz_no_such_tag_qx' })
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(
+        t('search.noResultsFor', { query: 'female:zz_no_such_tag_qx' }),
+      ),
+    )
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
