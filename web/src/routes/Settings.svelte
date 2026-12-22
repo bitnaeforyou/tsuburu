@@ -835,9 +835,9 @@
   {#if !status || status.recognition}
     <details class="advanced">
       <summary>{t('settings.advanced')}</summary>
-      <p class="muted small">
-        {meaningSearchOffered ? t('settings.advancedNote') : t('settings.advancedNoteCorpus')}
-      </p>
+      {#if meaningSearchOffered}
+        <p class="muted small">{t('settings.advancedNote')}</p>
+      {/if}
       <form onsubmit={submitArtifact}>
         <h2>{t('dialogue.artifact')}</h2>
         <p class="muted small">{t('dialogue.artifactNote')}</p>

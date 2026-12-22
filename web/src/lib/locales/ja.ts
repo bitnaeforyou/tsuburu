@@ -43,7 +43,6 @@ export const ja: Messages = {
 
   'settings.advanced': 'ほぼ必要のないもの',
   'settings.advancedNote': '誰かが作ったコーパスと、上のものの代わりに自分で動かす埋め込みサーバー。',
-  'settings.advancedNoteCorpus': '誰かが作ったコーパス。',
 
   'common.loading': '読み込み中…',
   'common.loadMore': 'もっと見る',
