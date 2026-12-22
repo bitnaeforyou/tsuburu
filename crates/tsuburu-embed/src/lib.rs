@@ -18,9 +18,9 @@ pub mod runner;
 /// Hidden with its code kept: the benchmark in
 /// `docs/plans/meaning-search-bench.md` found its answers not good enough to
 /// put in front of a reader. While this is false the server does not resume a
-/// model a reader once switched on, and the background sweep sends no page
-/// text to any embedder, built-in or saved. Flip it together with
-/// `meaningSearchOffered` in `web/src/lib/meaning.ts`.
+/// model a reader once switched on, and neither the background sweep nor
+/// phrase search sends any text to an embedder, built-in or saved. Flip it
+/// together with `meaningSearchOffered` in `web/src/lib/meaning.ts`.
 pub const MEANING_SEARCH_OFFERED: bool = false;
 
 use memmap2::Mmap;

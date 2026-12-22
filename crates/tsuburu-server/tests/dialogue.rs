@@ -622,13 +622,22 @@ async fn embedding_server(expected: u64) -> wiremock::MockServer {
     server
 }
 
+/// `runner` with meaning search offered, whatever this build's flag says.
+fn offering(runner: Arc<tsuburu_embed::runner::Runner>) -> Arc<tsuburu_embed::runner::Runner> {
+    runner.set_meaning_search_offered(true);
+    runner
+}
+
 /// With the model off and no server saved there is nowhere to send a phrase,
 /// and none is assumed: the reader is told, and nothing leaves.
 #[tokio::test]
 async fn phrase_search_with_no_model_and_no_saved_server_sends_nothing() {
     let unrelated = embedding_server(0).await;
     let dir = tempfile::tempdir().unwrap();
-    let app = app_with_model(store_with_a_vector(&dir), tsuburu_embed::runner::Runner::new(None));
+    let app = app_with_model(
+        store_with_a_vector(&dir),
+        offering(tsuburu_embed::runner::Runner::new(None)),
+    );
 
     let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
 
@@ -669,7 +678,7 @@ async fn phrase_search_asks_the_saved_server() {
         "model": "Qwen3-Embedding-4B",
     });
     store.set_embedder(&settings.to_string()).unwrap();
-    let app = app_with_model(store, tsuburu_embed::runner::Runner::new(None));
+    let app = app_with_model(store, offering(tsuburu_embed::runner::Runner::new(None)));
 
     let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
 
@@ -695,7 +704,7 @@ async fn phrase_search_asks_the_running_model_with_its_key() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_with_model(
         store_with_a_vector(&dir),
-        tsuburu_embed::runner::Runner::serving_at(port, "fake-key"),
+        offering(tsuburu_embed::runner::Runner::serving_at(port, "fake-key")),
     );
 
     let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
@@ -735,12 +744,45 @@ async fn phrase_search_prefers_the_running_model_over_a_saved_server() {
     store.set_embedder(&settings.to_string()).unwrap();
     let app = app_with_model(
         store,
-        tsuburu_embed::runner::Runner::serving_at(model.address().port(), "fake-key"),
+        offering(tsuburu_embed::runner::Runner::serving_at(model.address().port(), "fake-key")),
     );
 
     let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
+    model.verify().await;
+    saved.verify().await;
+}
+
+/// While meaning search is hidden, a phrase leaves for neither a pack a reader
+/// saved before it was hidden nor a model still running, the same as the
+/// sweep.
+#[tokio::test]
+async fn phrase_search_sends_nothing_while_meaning_search_is_hidden() {
+    let model = wiremock::MockServer::start().await;
+    let saved = wiremock::MockServer::start().await;
+    for server in [&model, &saved] {
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .expect(0)
+            .mount(server)
+            .await;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_a_vector(&dir);
+    let settings = serde_json::json!({
+        "url": format!("{}/v1/embeddings", saved.uri()),
+        "model": "Qwen3-Embedding-4B",
+    });
+    store.set_embedder(&settings.to_string()).unwrap();
+    let runner = tsuburu_embed::runner::Runner::serving_at(model.address().port(), "fake-key");
+    runner.set_meaning_search_offered(false);
+    let app = app_with_model(store, runner);
+
+    let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
+
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(body["code"], "no_embedder", "{body}");
     model.verify().await;
     saved.verify().await;
 }

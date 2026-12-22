@@ -535,10 +535,20 @@ fn stored_embedder(store: &DialogueStore) -> Option<EmbedderSettings> {
 /// switch existed meant blaming the network for a port nobody chose. Once the
 /// switch is on, the model is the answer or the reason there isn't one. With
 /// it off, only a server the reader saved is asked; none is assumed.
+///
+/// While meaning search is hidden nothing is asked, as with the sweep: a pack
+/// saved before it was hidden has no switch left to see or clear it.
 fn embedder_settings(
     state: &AppState,
     store: &DialogueStore,
 ) -> Result<EmbedderSettings, ApiError> {
+    if !state.model.meaning_search_offered() {
+        return Err(ApiError {
+            error: ErrorKind::Unsupported,
+            message: "meaning search is not offered in this version".into(),
+            code: Some("no_embedder"),
+        });
+    }
     let stored = stored_embedder(store);
     if let Some(url) = state.model.url() {
         let model = stored.map_or_else(|| INDEX_MODEL.to_string(), |saved| saved.model);

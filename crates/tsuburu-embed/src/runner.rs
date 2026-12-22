@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -118,6 +119,9 @@ pub struct Runner {
     /// Without this, saying no left two and a half gigabytes still coming
     /// down and a server starting on top of it a few minutes later.
     rising: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// `MEANING_SEARCH_OFFERED`, held here so other crates' tests can stand
+    /// in either value without a rebuild.
+    offered: AtomicBool,
 }
 
 impl Runner {
@@ -138,7 +142,20 @@ impl Runner {
                 .build()
                 .unwrap_or_default(),
             rising: Mutex::new(None),
+            offered: AtomicBool::new(crate::MEANING_SEARCH_OFFERED),
         })
+    }
+
+    /// Whether meaning search is offered, so whether a phrase may be sent to
+    /// any embedder at all.
+    pub fn meaning_search_offered(&self) -> bool {
+        self.offered.load(Ordering::Relaxed)
+    }
+
+    /// Stands in `offered` for `MEANING_SEARCH_OFFERED` on this runner.
+    #[cfg(any(test, feature = "fake"))]
+    pub fn set_meaning_search_offered(&self, offered: bool) {
+        self.offered.store(offered, Ordering::Relaxed);
     }
 
     /// A runner that reports the model up and answering on `port` with `key`,
