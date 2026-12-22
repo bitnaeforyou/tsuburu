@@ -223,6 +223,23 @@ async fn no_page_may_frame_the_program() {
     }
 }
 
+/// The interface is served from one origin and asks nothing of any other, so
+/// no answer is lent to another page and no request says where it came from.
+#[tokio::test]
+async fn every_answer_stays_on_this_origin() {
+    let refused = [("sec-fetch-site", "cross-site")];
+    for (uri, headers) in [
+        ("/", &[][..]),
+        ("/api/update", &[]),
+        (&format!("/tn/{HASH}.avif"), &[]),
+        ("/api/cards?ids=1", &refused),
+    ] {
+        let said = headers_of(uri, headers).await;
+        assert_eq!(said.get("cross-origin-resource-policy").unwrap(), "same-origin", "{uri}");
+        assert_eq!(said.get("referrer-policy").unwrap(), "no-referrer", "{uri}");
+    }
+}
+
 /// The proxies take hitomi's own spelling of a hash and nothing else.
 #[tokio::test]
 async fn an_image_is_asked_for_by_its_hash_alone() {

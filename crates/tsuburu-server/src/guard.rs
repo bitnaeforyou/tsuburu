@@ -26,7 +26,7 @@
 //! of the two it is.
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -80,6 +80,10 @@ pub async fn only_this_machine(
 /// program's own requests, which [`only_this_machine`] has to let through.
 /// Only `frame-ancestors` for now: a full policy for scripts and styles would
 /// have to be checked against everything the interface loads.
+///
+/// The interface is served from this one origin and asks nothing of any
+/// other, so every answer is also kept from other pages' `<img>` and
+/// `<script>` loads, and no request it makes names the page it came from.
 pub async fn forbid_framing(mut response: Response) -> Response {
     let headers = response.headers_mut();
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -88,6 +92,11 @@ pub async fn forbid_framing(mut response: Response) -> Response {
         HeaderValue::from_static("frame-ancestors 'none'"),
     );
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
 }
 
