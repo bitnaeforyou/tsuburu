@@ -523,8 +523,14 @@ pub struct EmbedderSettings {
 }
 
 /// The server a reader saved, if they saved one.
-fn stored_embedder(store: &DialogueStore) -> Option<EmbedderSettings> {
-    store.embedder().ok().flatten().and_then(|json| serde_json::from_str(&json).ok())
+///
+/// A setting that cannot be read is reported as such: taking it for none would
+/// tell the reader to save a server they already saved.
+fn stored_embedder(store: &DialogueStore) -> Result<Option<EmbedderSettings>, ApiError> {
+    let Some(json) = store.embedder()? else { return Ok(None) };
+    serde_json::from_str(&json).map(Some).map_err(|err| {
+        storage_error(&format!("the saved embedding server could not be read: {err}"))
+    })
 }
 
 /// Where to turn a phrase into a vector, or why there is nowhere.
@@ -549,7 +555,7 @@ fn embedder_settings(
             code: Some("no_embedder"),
         });
     }
-    let stored = stored_embedder(store);
+    let stored = stored_embedder(store)?;
     if let Some(url) = state.model.url() {
         let model = stored.map_or_else(|| INDEX_MODEL.to_string(), |saved| saved.model);
         return Ok(EmbedderSettings { url, model });
@@ -586,7 +592,7 @@ pub async fn get_embedder(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<EmbedderSettings>, ApiError> {
     // Nothing saved reads as an empty address for the form to fill in.
-    let saved = stored_embedder(dialogue(&state)?)
+    let saved = stored_embedder(dialogue(&state)?)?
         .unwrap_or_else(|| EmbedderSettings { url: String::new(), model: INDEX_MODEL.into() });
     Ok(Json(saved))
 }

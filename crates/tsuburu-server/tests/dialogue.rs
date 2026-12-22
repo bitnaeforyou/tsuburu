@@ -786,3 +786,21 @@ async fn phrase_search_sends_nothing_while_meaning_search_is_hidden() {
     model.verify().await;
     saved.verify().await;
 }
+
+/// A saved setting that cannot be read is a fault in the library, not a
+/// reader who never saved a server.
+#[tokio::test]
+async fn an_unreadable_saved_server_is_a_storage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_a_vector(&dir);
+    store.set_embedder("not json").unwrap();
+    let runner = offering(tsuburu_embed::runner::Runner::new(None));
+
+    for uri in ["/api/dialogue/pack", "/api/dialogue/phrase?q=hello"] {
+        let app = app_with_model(Arc::clone(&store), Arc::clone(&runner));
+        let (status, body) = call(app, "GET", uri, None).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {body}");
+        assert_eq!(body["error"], "storage", "{uri}: {body}");
+        assert_ne!(body["code"], "no_embedder", "{uri}: {body}");
+    }
+}
