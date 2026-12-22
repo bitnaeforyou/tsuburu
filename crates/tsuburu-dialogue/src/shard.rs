@@ -35,8 +35,30 @@ pub enum ShardError {
     Corrupt(String),
     #[error("shard hash does not match its name")]
     HashMismatch,
-    #[error("shard unpacks to more than this will take in")]
-    TooBig,
+    #[error("shard unpacks to more than this will take in: {0}")]
+    TooBig(Bound),
+    /// Raised by [`Shard::encode`], which knows the range, so whoever
+    /// publishes the corpus can see which one outgrew the bounds.
+    #[error("shard {first_id}..{last_id} is past what readers take in: {bound}")]
+    RangeTooBig { first_id: i32, last_id: i32, bound: Bound },
+}
+
+/// Which of the bounds every reader holds a shard to was passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    Bytes,
+    Strings,
+    Containers,
+}
+
+impl std::fmt::Display for Bound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bytes => write!(f, "more than {UNPACKED_LIMIT} bytes unpacked"),
+            Self::Strings => write!(f, "more than {MAX_STRINGS} strings"),
+            Self::Containers => write!(f, "more than {MAX_CONTAINERS} arrays and objects"),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShardEntry {
@@ -86,11 +108,16 @@ impl Shard {
     ///
     /// # Errors
     ///
-    /// [`ShardError::TooBig`] when the shard is past what [`Shard::decode`]
-    /// takes, so no file is written that an installed reader would refuse.
+    /// [`ShardError::RangeTooBig`] when the shard is past what
+    /// [`Shard::decode`] takes, so no file is written that an installed
+    /// reader would refuse.
     pub fn encode(&self) -> Result<Vec<u8>, ShardError> {
         let json = serde_json::to_vec(self).map_err(|e| ShardError::Corrupt(e.to_string()))?;
-        check_bounds(&json)?;
+        check_bounds(&json).map_err(|bound| ShardError::RangeTooBig {
+            first_id: self.first_id,
+            last_id: self.last_id,
+            bound,
+        })?;
         let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
         encoder.write_all(&json).map_err(|e| ShardError::Corrupt(e.to_string()))?;
         let body = encoder.finish().map_err(|e| ShardError::Corrupt(e.to_string()))?;
@@ -118,7 +145,7 @@ impl Shard {
         let mut room = DeflateDecoder::new(&bytes[6..]).take(UNPACKED_LIMIT + 1);
         room.read_to_end(&mut json).map_err(|e| ShardError::Corrupt(e.to_string()))?;
         // Counted before anything is built.
-        check_bounds(&json)?;
+        check_bounds(&json).map_err(ShardError::TooBig)?;
         serde_json::from_slice(&json).map_err(|e| ShardError::Corrupt(e.to_string()))
     }
 
@@ -142,18 +169,18 @@ impl Shard {
 
 /// Refuses unpacked shard JSON past [`UNPACKED_LIMIT`], [`MAX_STRINGS`] or
 /// [`MAX_CONTAINERS`]. Writers and readers share it, so the two cannot drift.
-fn check_bounds(json: &[u8]) -> Result<(), ShardError> {
+fn check_bounds(json: &[u8]) -> Result<(), Bound> {
     if json.len() as u64 > UNPACKED_LIMIT {
-        return Err(ShardError::TooBig);
+        return Err(Bound::Bytes);
     }
     // Every string has two quotes; an escaped quote inside one only makes
     // this count higher.
     if memchr::memchr_iter(b'"', json).count() / 2 > MAX_STRINGS {
-        return Err(ShardError::TooBig);
+        return Err(Bound::Strings);
     }
     // A bracket inside a line is counted too, which only makes this stricter.
     if memchr::memchr2_iter(b'[', b'{', json).count() > MAX_CONTAINERS {
-        return Err(ShardError::TooBig);
+        return Err(Bound::Containers);
     }
     Ok(())
 }
@@ -181,7 +208,7 @@ mod tests {
         }
         out.extend_from_slice(&packer.finish().unwrap());
         assert!(out.len() < 1 << 20, "the packed shard is small: {}", out.len());
-        assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig)));
+        assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig(_))));
     }
     use super::*;
 
@@ -189,6 +216,8 @@ mod tests {
     /// shard (ids 900000-999999): 3,824,753 strings and 325,297 containers.
     const LARGEST_PUBLISHED_STRINGS: usize = 3_825_000;
     const LARGEST_PUBLISHED_CONTAINERS: usize = 325_000;
+    /// About 90 MB unpacked.
+    const LARGEST_PUBLISHED_BYTES: usize = 90_000_000;
 
     /// A packed shard of one gallery whose `pages` share `lines` empty lines.
     /// Each page adds two containers and two keys; the shard itself adds four
@@ -229,7 +258,7 @@ mod tests {
     #[test]
     fn a_shard_of_more_lines_than_this_will_hold_is_refused() {
         let out = packed_shard_of_empty_lines(1, LARGEST_PUBLISHED_STRINGS * 2 + 500_000);
-        assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig)));
+        assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig(_))));
     }
 
     /// The bounds hold hostile shards off only as long as the real ones still
@@ -245,29 +274,54 @@ mod tests {
         shard.encode().expect("and can be written again");
     }
 
+    /// The byte bound, which the shard above stays far under. Checked on the
+    /// gate `encode` and `decode` share: a padded real-sized shard took over
+    /// six seconds through `encode`'s compression.
+    #[test]
+    fn as_many_bytes_as_the_largest_published_shard_are_taken() {
+        assert_eq!(check_bounds(&vec![b' '; LARGEST_PUBLISHED_BYTES]), Ok(()));
+    }
+
     /// A producer held to the same bounds as every reader cannot publish a
     /// shard no installed reader will take.
     #[test]
     fn a_shard_past_what_readers_take_is_not_written() {
         let lines = Shard {
-            first_id: 0,
-            last_id: 0,
+            first_id: 300_000,
+            last_id: 399_999,
             entries: vec![ShardEntry {
-                gallery_id: 1,
+                gallery_id: 300_001,
                 pages: vec![PageText { page: 0, lines: vec![String::new(); MAX_STRINGS] }],
             }],
         };
-        assert!(matches!(lines.encode(), Err(ShardError::TooBig)));
+        let refused = lines.encode().unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                ShardError::RangeTooBig {
+                    first_id: 300_000,
+                    last_id: 399_999,
+                    bound: Bound::Strings
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("300000..399999"), "{refused}");
 
         let pages = Shard {
-            first_id: 0,
-            last_id: 0,
+            first_id: 300_000,
+            last_id: 399_999,
             entries: vec![ShardEntry {
-                gallery_id: 1,
+                gallery_id: 300_001,
                 pages: vec![PageText { page: 0, lines: Vec::new() }; MAX_CONTAINERS / 2],
             }],
         };
-        assert!(matches!(pages.encode(), Err(ShardError::TooBig)));
+        let refused = pages.encode().unwrap_err();
+        assert!(
+            matches!(refused, ShardError::RangeTooBig { bound: Bound::Containers, .. }),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("arrays and objects"), "{refused}");
     }
 
     /// Structs may also be written as JSON arrays, which need no strings at
@@ -293,7 +347,7 @@ mod tests {
         let mut packer = DeflateEncoder::new(Vec::new(), Compression::fast());
         packer.write_all(&json).unwrap();
         out.extend_from_slice(&packer.finish().unwrap());
-        assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig)));
+        assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig(_))));
     }
 
     #[test]
