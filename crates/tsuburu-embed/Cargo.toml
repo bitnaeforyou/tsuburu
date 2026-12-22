@@ -14,9 +14,12 @@ serde_json = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "stream"] }
 tokio = { workspace = true, features = ["process", "fs", "time", "io-util", "rt"] }
 futures-util = { version = "0.3", default-features = false }
+sha2 = "0.11"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt"] }
+wiremock = "0.6"

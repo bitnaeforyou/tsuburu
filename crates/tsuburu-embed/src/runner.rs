@@ -29,11 +29,22 @@ const LLAMA: &str = "b10924";
 const LLAMA_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download";
 
 /// Qwen's own publication of the weights, Apache-2.0, no sign-in.
-const MODEL_URL: &str = "https://huggingface.co/Qwen/Qwen3-Embedding-4B-GGUF/resolve/main/Qwen3-Embedding-4B-Q4_K_M.gguf";
+///
+/// By commit rather than by `main`: a branch moves, and what is fetched has
+/// to be the file whose digest is pinned below.
+const MODEL_URL: &str = "https://huggingface.co/Qwen/Qwen3-Embedding-4B-GGUF/resolve/f4602530db1d980e16da9d7d3a70294cf5c190be/Qwen3-Embedding-4B-Q4_K_M.gguf";
 const MODEL_FILE: &str = "Qwen3-Embedding-4B-Q4_K_M.gguf";
 /// What the weights weigh, so there is something to show progress against
 /// before the first byte arrives.
 const MODEL_BYTES: u64 = 2_496_703_776;
+/// The SHA-256 of the weights, as Hugging Face publishes it for the LFS
+/// object at that commit.
+const MODEL_SHA256: &str = "2b0cf8f17b4c723c27303015383c27ec4bf2d8314bb677d05e920dd70bb0f16b";
+
+/// Written beside a file, or inside the unpacked server, once its digest has
+/// been checked. Files fetched before digests were pinned have none and are
+/// checked once.
+const VERIFIED: &str = "verified";
 
 /// How long to wait for the server to load the weights and answer.
 const READY_TRIES: usize = 600;
@@ -79,6 +90,8 @@ pub enum RunError {
     Unsupported,
     #[error("could not fetch {0}: {1}")]
     Fetch(String, String),
+    #[error("{0} is not the file that was published")]
+    Digest(String),
     #[error("could not unpack {0}: {1}")]
     Unpack(String, String),
     #[error("could not start the model: {0}")]
@@ -234,25 +247,57 @@ impl Runner {
         std::fs::create_dir_all(&dir)
             .map_err(|e| RunError::Fetch(dir.display().to_string(), e.to_string()))?;
 
+        let pinned = server_asset().ok_or(RunError::Unsupported)?;
         let server = match self.server_path() {
-            Some(path) if path.is_file() => path,
-            _ => self.fetch_server(&dir).await?,
+            Some(path) if path.is_file() && unpacked_from(&path, &dir, pinned.sha256) => path,
+            _ => self.fetch_server(&dir, &pinned).await?,
         };
         let model = dir.join(MODEL_FILE);
+        if model.is_file() && !self.still_as_published(&model).await? {
+            tracing::warn!("the kept model is not the published file; fetching it again");
+            let _ = std::fs::remove_file(&model);
+        }
         if !model.is_file() {
-            self.fetch("model", MODEL_URL, &model, MODEL_BYTES).await?;
+            let weights =
+                Pinned { name: MODEL_FILE.into(), url: MODEL_URL.into(), sha256: MODEL_SHA256 };
+            self.fetch("model", &weights, &model, MODEL_BYTES).await?;
+            mark_verified(&model, MODEL_SHA256);
         }
 
         self.set(Progress::Starting);
         self.start(&server, &model).await
     }
 
+    /// Whether weights already on disk are the published file.
+    ///
+    /// Hashing two and a half gigabytes takes a while, so the answer is kept
+    /// beside the file and only worked out again when the file changes.
+    async fn still_as_published(&self, model: &Path) -> Result<bool, RunError> {
+        if verified_before(model, MODEL_SHA256) {
+            return Ok(true);
+        }
+        self.set(Progress::Starting);
+        let path = model.to_path_buf();
+        let digest = tokio::task::spawn_blocking(move || sha256_of(&path))
+            .await
+            .map_err(|e| RunError::Fetch("model".into(), e.to_string()))?
+            .map_err(|e| RunError::Fetch("model".into(), e.to_string()))?;
+        let same = digest == MODEL_SHA256;
+        if same {
+            mark_verified(model, MODEL_SHA256);
+        }
+        Ok(same)
+    }
+
     /// The llama.cpp build for this computer, unpacked beside the weights.
-    async fn fetch_server(self: &Arc<Self>, dir: &Path) -> Result<PathBuf, RunError> {
-        let asset = asset_name().ok_or(RunError::Unsupported)?;
-        let url = format!("{LLAMA_URL}/{LLAMA}/{asset}");
+    async fn fetch_server(
+        self: &Arc<Self>,
+        dir: &Path,
+        pinned: &Pinned,
+    ) -> Result<PathBuf, RunError> {
+        let asset = pinned.name.clone();
         let archive = dir.join(&asset);
-        self.fetch("server", &url, &archive, 0).await?;
+        self.fetch("server", pinned, &archive, 0).await?;
 
         // Both tarballs and zips: every platform tsuburu runs on has a tar
         // that reads either, which is a great deal less than a decompressor
@@ -263,6 +308,8 @@ impl Runner {
         // the Windows zip is flat, so unpacking where it stands would spray
         // thirty DLLs beside the weights.
         let into = dir.join(format!("llama-{LLAMA}"));
+        // Whatever an earlier, unchecked unpack left is not mixed with this.
+        let _ = std::fs::remove_dir_all(&into);
         std::fs::create_dir_all(&into)
             .map_err(|e| RunError::Unpack(asset.clone(), e.to_string()))?;
         let status = Command::new(system_tar())
@@ -284,21 +331,27 @@ impl Runner {
         let server = find_server(&into)
             .ok_or_else(|| RunError::Unpack(asset, "no llama-server inside".into()))?;
         make_runnable(&server);
+        let _ = std::fs::write(into.join(VERIFIED), pinned.sha256);
         Ok(server)
     }
 
-    /// Streams a file to disk, resuming whatever a previous attempt left.
+    /// Streams a file to disk, resuming whatever a previous attempt left, and
+    /// puts it at `to` only if the whole of it hashes to the pinned digest.
+    ///
+    /// The check covers the resumed file as a whole, not only the part
+    /// fetched this time. A mismatch deletes what arrived, so the next try
+    /// starts clean rather than resuming onto the wrong bytes.
     async fn fetch(
         self: &Arc<Self>,
         what: &str,
-        url: &str,
+        pinned: &Pinned,
         to: &Path,
         expected: u64,
     ) -> Result<(), RunError> {
         let part = to.with_extension("part");
         let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
 
-        let mut request = self.client.get(url);
+        let mut request = self.client.get(&pinned.url);
         if have > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
         }
@@ -340,6 +393,16 @@ impl Runner {
         }
         file.flush().await.map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
         drop(file);
+
+        let checking = part.clone();
+        let digest = tokio::task::spawn_blocking(move || sha256_of(&checking))
+            .await
+            .map_err(|e| RunError::Fetch(what.into(), e.to_string()))?
+            .map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
+        if digest != pinned.sha256 {
+            let _ = std::fs::remove_file(&part);
+            return Err(RunError::Digest(pinned.name.clone()));
+        }
         std::fs::rename(&part, to).map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
         Ok(())
     }
@@ -426,24 +489,104 @@ fn find_server(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// A file to fetch and the SHA-256 its bytes must come to.
+#[derive(Debug, Clone, PartialEq)]
+struct Pinned {
+    name: String,
+    url: String,
+    sha256: &'static str,
+}
+
 /// Which published build belongs to a computer. Plain CPU builds throughout:
 /// the others want a driver stack that may not be there, and on Apple silicon
 /// this one uses the GPU anyway.
-fn asset_for(os: &str, arch: &str) -> Option<String> {
-    let platform = match (os, arch) {
-        ("macos", "aarch64") => "macos-arm64.tar.gz",
-        ("macos", "x86_64") => "macos-x64.tar.gz",
-        ("linux", "x86_64") => "ubuntu-x64.tar.gz",
-        ("linux", "aarch64") => "ubuntu-arm64.tar.gz",
-        ("windows", "x86_64") => "win-cpu-x64.zip",
-        ("windows", "aarch64") => "win-cpu-arm64.zip",
+///
+/// The digests are the ones GitHub reports for the assets of the pinned
+/// release. A release asset can be replaced under the same tag, so the name
+/// alone does not say what will arrive.
+fn asset_for(os: &str, arch: &str) -> Option<Pinned> {
+    let (platform, sha256) = match (os, arch) {
+        ("macos", "aarch64") => (
+            "macos-arm64.tar.gz",
+            "8a73ca6eea9cd609dbe837b80bda422d12567db121474945b6153ef95e00deba",
+        ),
+        ("macos", "x86_64") => {
+            ("macos-x64.tar.gz", "228ec29867b5d05e36bba321c50b0391cf4523cde99e5c68676f7077c0ff3683")
+        }
+        ("linux", "x86_64") => (
+            "ubuntu-x64.tar.gz",
+            "c65a5c1894f290290e92ffdc557c69796c563617568de10922a038f1d4454b87",
+        ),
+        ("linux", "aarch64") => (
+            "ubuntu-arm64.tar.gz",
+            "fae241805bea4303b5eb934d772e062e819899fe4a8e53d928cefefaceaee811",
+        ),
+        ("windows", "x86_64") => {
+            ("win-cpu-x64.zip", "a264c8480a16a1578d2e3abc8319d1741760dc22d29759594582bcdc01532c6e")
+        }
+        ("windows", "aarch64") => (
+            "win-cpu-arm64.zip",
+            "b6405a3cc2c332948c9af3fd47242f188890bbb67e036d9d691684005dfcf6aa",
+        ),
         _ => return None,
     };
-    Some(format!("llama-{LLAMA}-bin-{platform}"))
+    let name = format!("llama-{LLAMA}-bin-{platform}");
+    Some(Pinned { url: format!("{LLAMA_URL}/{LLAMA}/{name}"), name, sha256 })
 }
 
-fn asset_name() -> Option<String> {
+fn server_asset() -> Option<Pinned> {
     asset_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn sha256_of(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// What the note beside a checked file says: the digest, and the size and
+/// modification time it had, so a file changed since is checked again.
+fn verified_note(path: &Path, sha256: &str) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{sha256} {} {}", meta.len(), modified.as_nanos()))
+}
+
+fn note_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{VERIFIED}"));
+    path.with_file_name(name)
+}
+
+fn mark_verified(path: &Path, sha256: &str) {
+    if let Some(note) = verified_note(path, sha256) {
+        let _ = std::fs::write(note_path(path), note);
+    }
+}
+
+fn verified_before(path: &Path, sha256: &str) -> bool {
+    let Some(expected) = verified_note(path, sha256) else { return false };
+    std::fs::read_to_string(note_path(path)).is_ok_and(|said| said == expected)
+}
+
+/// Whether the server at `server` was unpacked from the archive with this
+/// digest. One unpacked before digests were pinned carries no note, and is
+/// fetched again rather than run.
+fn unpacked_from(server: &Path, dir: &Path, sha256: &str) -> bool {
+    let runtime = dir.join(format!("llama-{LLAMA}"));
+    server.starts_with(&runtime)
+        && std::fs::read_to_string(runtime.join(VERIFIED)).is_ok_and(|said| said == sha256)
 }
 
 /// Whether a model server is published for this computer at all.
@@ -453,7 +596,7 @@ fn asset_name() -> Option<String> {
 /// switch that can only fail is worse than no switch, and this one failed
 /// after the reader had decided they wanted it.
 fn supported() -> bool {
-    asset_name().is_some()
+    server_asset().is_some()
 }
 
 fn free_port() -> Option<u16> {
@@ -514,22 +657,22 @@ mod tests {
         // The four targets the release workflow produces, by name, so a
         // rename upstream is caught here rather than by a reader.
         assert_eq!(
-            asset_for("macos", "aarch64").unwrap(),
+            asset_for("macos", "aarch64").unwrap().name,
             format!("llama-{LLAMA}-bin-macos-arm64.tar.gz")
         );
         assert_eq!(
-            asset_for("macos", "x86_64").unwrap(),
+            asset_for("macos", "x86_64").unwrap().name,
             format!("llama-{LLAMA}-bin-macos-x64.tar.gz")
         );
         assert_eq!(
-            asset_for("linux", "x86_64").unwrap(),
+            asset_for("linux", "x86_64").unwrap().name,
             format!("llama-{LLAMA}-bin-ubuntu-x64.tar.gz")
         );
         assert_eq!(
-            asset_for("windows", "x86_64").unwrap(),
+            asset_for("windows", "x86_64").unwrap().name,
             format!("llama-{LLAMA}-bin-win-cpu-x64.zip")
         );
-        assert!(asset_name().is_some(), "no build for this computer");
+        assert!(server_asset().is_some(), "no build for this computer");
     }
 
     #[test]
@@ -544,7 +687,7 @@ mod tests {
     fn a_phone_has_no_model_server() {
         assert!(asset_for("android", "aarch64").is_none());
         assert!(asset_for("ios", "aarch64").is_none());
-        assert_eq!(supported(), asset_name().is_some());
+        assert_eq!(supported(), server_asset().is_some());
     }
 
     #[test]
@@ -619,6 +762,96 @@ mod tests {
         std::fs::write(dir.path().join("llama-cli"), b"").unwrap();
         std::fs::write(dir.path().join("llama-server-impl.dll"), b"").unwrap();
         assert_eq!(find_server(dir.path()), None);
+    }
+
+    /// The SHA-256 of `hello`.
+    const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+    async fn serving(body: &'static [u8]) -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(body))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_download_that_is_not_the_pinned_file_is_deleted_rather_than_kept() {
+        let server = serving(b"something else").await;
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::new(Some(dir.path().to_path_buf()));
+        let pinned =
+            Pinned { name: "archive".into(), url: format!("{}/a", server.uri()), sha256: HELLO };
+        let to = dir.path().join("archive.tar.gz");
+
+        let got = runner.fetch("server", &pinned, &to, 0).await;
+        assert!(matches!(got, Err(RunError::Digest(_))), "{got:?}");
+        assert!(!to.exists());
+        assert!(!to.with_extension("part").exists(), "nothing is left to resume onto");
+    }
+
+    #[tokio::test]
+    async fn a_download_that_is_the_pinned_file_is_kept() {
+        let server = serving(b"hello").await;
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner::new(Some(dir.path().to_path_buf()));
+        let pinned =
+            Pinned { name: "archive".into(), url: format!("{}/a", server.uri()), sha256: HELLO };
+        let to = dir.path().join("archive.tar.gz");
+
+        runner.fetch("server", &pinned, &to, 0).await.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn every_published_build_has_a_digest() {
+        for (os, arch) in [
+            ("macos", "aarch64"),
+            ("macos", "x86_64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("windows", "x86_64"),
+            ("windows", "aarch64"),
+        ] {
+            let pinned = asset_for(os, arch).unwrap();
+            assert_eq!(pinned.sha256.len(), 64, "{os} {arch}");
+            assert!(pinned.url.ends_with(&pinned.name));
+        }
+        assert_eq!(MODEL_SHA256.len(), 64);
+        assert!(!MODEL_URL.contains("/resolve/main/"), "the weights are fetched by commit");
+    }
+
+    /// A server unpacked before digests were pinned was never checked, so it
+    /// is fetched again rather than run.
+    #[test]
+    fn a_kept_server_without_a_note_of_its_digest_is_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join(format!("llama-{LLAMA}"));
+        std::fs::create_dir_all(&runtime).unwrap();
+        let server = runtime.join("llama-server");
+        std::fs::write(&server, b"").unwrap();
+        assert!(!unpacked_from(&server, dir.path(), HELLO));
+
+        std::fs::write(runtime.join(VERIFIED), HELLO).unwrap();
+        assert!(unpacked_from(&server, dir.path(), HELLO));
+        assert!(!unpacked_from(&server, dir.path(), MODEL_SHA256));
+    }
+
+    #[test]
+    fn a_checked_file_is_checked_again_once_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("weights.gguf");
+        std::fs::write(&file, b"hello").unwrap();
+        assert_eq!(sha256_of(&file).unwrap(), HELLO);
+        assert!(!verified_before(&file, HELLO));
+
+        mark_verified(&file, HELLO);
+        assert!(verified_before(&file, HELLO));
+        assert!(!verified_before(&file, MODEL_SHA256));
+
+        std::fs::write(&file, b"hello, again").unwrap();
+        assert!(!verified_before(&file, HELLO));
     }
 
     #[test]
