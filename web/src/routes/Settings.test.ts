@@ -1,9 +1,9 @@
 /// Adding first-screen and hidden tags, several at once with `or`.
 
 import { tick } from 'svelte'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render } from '@testing-library/svelte'
-import { t } from '../lib/i18n.svelte'
+import { number, t } from '../lib/i18n.svelte'
 import Settings from './Settings.svelte'
 
 /// Stands in for `PUT /api/home`: answers with what it was sent.
@@ -14,6 +14,10 @@ const hiding = vi.hoisted(() => vi.fn(async (tags: string[]) => ({ tags })))
 const hidden = vi.hoisted(() => ({ tags: [] as string[] }))
 /// Stands in for `GET /api/update`; `null` leaves it unanswered.
 const updating = vi.hoisted(() => ({ state: null as Record<string, unknown> | null }))
+/// Stands in for `GET /api/dialogue/stored`; `null` leaves it unanswered.
+const kept = vi.hoisted(() => ({
+  works: null as { items: never[]; total: number; bytes: number; vectors: number } | null,
+}))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
@@ -36,6 +40,7 @@ vi.mock('../lib/api', async (original) => {
     hiddenTags: async () => ({ tags: hidden.tags }),
     setHiddenTags: (tags: string[]) => hiding(tags),
     updateState: () => (updating.state ? Promise.resolve(updating.state) : new Promise(() => {})),
+    stored: () => (kept.works ? Promise.resolve(kept.works) : new Promise(() => {})),
   }
 })
 
@@ -165,5 +170,31 @@ describe('meaning search', () => {
     await settle()
     expect(screen.queryByText(t('model.title'))).toBeNull()
     expect(screen.queryByText(t('dialogue.pack'))).toBeNull()
+  })
+
+  describe('with passages kept as vectors', () => {
+    beforeEach(() => {
+      kept.works = { items: [], total: 3, bytes: 2048, vectors: 7 }
+    })
+    afterEach(() => {
+      kept.works = null
+    })
+
+    test('does not count passages searchable by meaning', async () => {
+      const screen = render(Settings)
+      await settle()
+      const text = screen.container.textContent ?? ''
+      expect(text).toContain(`${number(3)} works`)
+      expect(text).not.toContain(t('dialogue.cacheVectors', { n: number(7) }))
+    })
+
+    test('has no note over the advanced section', async () => {
+      const screen = render(Settings)
+      await settle()
+      const advanced = screen.container.querySelector('details.advanced')
+      expect(advanced).not.toBeNull()
+      expect(advanced!.querySelector(':scope > p')).toBeNull()
+      expect(advanced!.textContent).not.toContain(t('settings.advancedNote'))
+    })
   })
 })
