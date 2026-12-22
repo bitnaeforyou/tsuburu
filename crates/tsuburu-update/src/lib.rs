@@ -238,12 +238,11 @@ fn version_in_name(name: &str) -> Option<[u32; 3]> {
 
 /// Which version a signed list belongs to, and that it is the one offered.
 ///
-/// The signature covers the list and not the release it was uploaded to, and
-/// the desktop archives carry no version in their names, so on its own a list
-/// signed for an older release verifies just as well under a newer tag. What
-/// ties it to one version is the phone packages it names: every release
-/// script lists them, and their names carry the version. Exactly one version
-/// must appear, it must be the tag's, and it must be newer than `here`.
+/// The signature covers the list rather than the release it was uploaded to,
+/// so the list itself has to say which version it is for. The phone packages
+/// it names carry the version in their names and every release script lists
+/// them. Exactly one version must appear, it must be the tag's, and it must
+/// be newer than `here`.
 fn belongs_to(listing: &str, tag: &str, here: &str) -> Result<String, UpdateError> {
     let refused = || UpdateError::NotThisVersion(tag.trim_start_matches('v').to_string());
     let mut named = listing
@@ -984,8 +983,8 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         server
     }
 
-    /// A per-read timeout alone lets a server that sends a little at a time
-    /// keep the update fetching for ever.
+    /// Each file has a deadline for the whole transfer, not only between
+    /// reads, so the update always leaves the fetching state.
     #[tokio::test]
     async fn a_transfer_that_runs_past_its_deadline_is_given_up_and_removed() {
         let server = slow_to_answer().await;

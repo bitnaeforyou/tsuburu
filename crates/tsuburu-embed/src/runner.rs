@@ -105,8 +105,8 @@ pub enum RunError {
 /// Owns the files, the child process and what to tell the interface.
 pub struct Runner {
     /// `None` when there is no data directory. The feature is then off for
-    /// good: the fallback used to be the shared temp directory, where any
-    /// other account can leave a `llama-server` for this one to run.
+    /// good: the model server is only ever run from this program's own data
+    /// directory, never from a shared one.
     dir: Option<PathBuf>,
     progress: Mutex<Progress>,
     child: Mutex<Option<Child>>,
@@ -688,10 +688,10 @@ fn supported() -> bool {
 
 /// Where the running model server answers, and the key it asks for.
 ///
-/// The server listens on loopback, where any local process and any web page
-/// that guesses the port can reach it. A key made for each run and known only
-/// to this program makes it answer nobody else. `/health` stays open, which
-/// is what the start-up wait polls.
+/// The server answers only requests that carry a key made for each run and
+/// known only to this program, so being on loopback is not what keeps it
+/// to this program. `/health` stays open, which is what the start-up wait
+/// polls.
 struct Serving {
     port: u16,
     key: String,

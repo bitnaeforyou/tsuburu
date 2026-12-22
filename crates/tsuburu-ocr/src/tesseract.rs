@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn bytes_that_are_not_a_page_image_never_reach_a_converter() {
         let ocr = with_converter("tsuburu-no-such-converter", Style::Stdout);
-        for bytes in [&b"#EXTM3U\n#EXTINF:1,\nfile:///etc/passwd\n"[..], b"<svg></svg>", b""] {
+        for bytes in [&b"#EXTM3U\n"[..], b"<svg></svg>", b""] {
             match ocr.to_png(bytes) {
                 Err(OcrError::Decode(said)) => {
                     assert!(!said.contains("could not be run"), "a converter was started: {said}")
