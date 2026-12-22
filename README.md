@@ -131,11 +131,19 @@ on Linux and what a desktop would otherwise ask you to install.
 
 It listens on the loopback address only. The `ports` line says so, and
 changing it lets the rest of your network in — to the whole of hitomi, behind
-no password.
+no password. Open it at `127.0.0.1` or `localhost`, or at this machine's LAN
+address once the network is let in; `http://0.0.0.0:8420/` is refused with a
+line naming those instead.
 
 Everything it keeps lives in the `data` volume and survives `docker compose
 down`; `down -v` throws that away too. To build from a checkout instead of
 pulling, the `compose.yaml` in this repository does that.
+
+The rest of the container is read-only. tsuburu writes to the `data` volume,
+mounted at `/data`, and keeps scratch files for page recognition in a 256 MB
+`/tmp`; a write anywhere else fails. If you edit `compose.yaml`, keep the
+volume at `/data`, and add a mount of your own for anything else that has to
+be written.
 
 The same two commands update it. The image follows the newest release and
 `pull` is what goes and gets it — `up -d` alone reuses what you already have.
@@ -332,7 +340,10 @@ Favorites, the artists you follow and how far you have read are the only things
 tsuburu keeps about you. **Save a copy** in the Settings tab puts all three in
 one JSON file (on a phone it is **Send a copy**, handed to the system to keep); **Load a copy** puts them back through the same calls
 the interface uses, adding to what is there rather than replacing it. A record
-the program will not accept is skipped and counted; the rest still go in.
+the program will not accept is skipped and counted; the rest still go in. A
+file larger than 64 MiB, or holding more than 200,000 records, is far beyond
+any library and is not loaded at all: *That file is far larger than any
+tsuburu backup*.
 
 <a id="offline"></a>
 
@@ -396,6 +407,13 @@ the server and keeps the file, so switching it on again is only the time to
 read the weights. It comes back on by itself after a restart, because it was
 already asked for.
 
+Both halves are checked against the digests they were published with, and
+the model server is one pinned llama.cpp build. The first time the switch
+comes on after updating from a copy that did not check them, the model server
+(11–19 MB) is fetched again. The weights already kept are read through once
+to check them, which takes a while, and stay if they match; only weights that
+do not match are fetched again.
+
 To use it, open *Filters* under the search box, set *In* to *Dialogue* (listed
 once anything is in the dialogue index) and *How to match* to **in my own
 words**. That choice is there whether or not the switch is on, but it needs
@@ -410,8 +428,8 @@ near lines that happen to use the same words.
 | | |
 | :-- | --: |
 | Weights | Qwen3-Embedding-4B, Q4_K_M, from Qwen, Apache-2.0 |
-| Runs on | llama.cpp's own published build for this computer |
-| Fetched | 2.33 GB once, resumed if it is interrupted |
+| Runs on | llama.cpp's own published build for this computer, one pinned release |
+| Fetched | 2.33 GB once, resumed if it is interrupted, kept only if it matches the published digest |
 | Kept at | the same place as everything else — deleting it frees the space |
 
 If you would rather run your own — a different quantisation, a GPU box on the
@@ -427,7 +445,9 @@ to look like a bad corpus. The right model scores 1.000.
 
 The text is the expensive part and it is small, so it can travel. The Settings
 tab exports what this machine recognised as `.tsd` shards and imports other
-people's; files are checked against the hash in their name.
+people's; files are checked against the hash in their name. A shard larger
+than any tsuburu writes is refused, and the message says which limit it
+passed.
 
 Text that came from an imported corpus is never included — a shard is your own
 reading, and a corpus is the importer's to fetch.
@@ -610,6 +630,29 @@ If what holds it is another tsuburu using the same data folder, it says
 stop it first. To choose a port yourself, `tsuburu serve --port 9000` (`0`
 takes any free one).
 
+<a id="faq-loopback"></a>
+
+**The browser shows *this server answers only to this machine's own loopback
+address or localhost*.** By default tsuburu listens on this machine only, and
+`--host localhost` does the same. It then answers only to `127.0.0.1`,
+`[::1]` or `localhost`; a port forwarded to it and opened under this
+machine's LAN address or any other name or address is refused. Open
+`http://127.0.0.1:8420/`, or the address it printed, on this machine. To open
+it from another device, start it with `tsuburu serve --host 0.0.0.0`, as the
+[container](#container) does. It then prints `anything that can reach this
+machine can open it`, and that is so: the rest of your network gets the whole
+of hitomi, behind no password. Bound that way, `http://0.0.0.0:8420/` itself
+is refused with a line naming what to open instead: `localhost` on this
+machine, or `127.0.0.1` or the LAN address.
+
+<a id="faq-api"></a>
+
+**An `/api/...` address says *this only takes requests from its own pages*.**
+The API answers tsuburu's own pages, so an `/api/...` address typed into the
+address bar or opened from a bookmark is refused (403). The pages themselves
+open as before, from anywhere, and an image opened in a tab of its own still
+shows.
+
 <a id="faq-update"></a>
 
 **The update says it could not be fetched.** The message after the colon says
@@ -620,13 +663,17 @@ write to. Move the whole tsuburu folder somewhere you own, such as your home
 folder, start it from there and press the button again, or fetch the new
 release by hand and replace the folder; your data is kept elsewhere.
 
+*arrived too slowly* or *took too long* means the connection stalled; try
+again on a steadier one.
+
 *is not what the release says it is*, *not signed by whoever publishes
-tsuburu* and *not where it is published* mean the download was refused on
-purpose: what arrived is not what was published. Do not install that release
-by hand, because a hand download is the same files. Try again later; to check
-a download yourself, run `shasum -a 256 -c SHA256SUMS --ignore-missing` in
-its folder. In the container, update with
-`docker compose pull && docker compose up -d`.
+tsuburu*, *not where it is published*, *not the one for version …*, *is not
+newer than this copy* and *larger than any release file should be* mean the
+download was refused on purpose: what arrived is not what was published. Do
+not install that release by hand, because a hand download is the same
+files. Try again later; to check a download yourself, run
+`shasum -a 256 -c SHA256SUMS --ignore-missing` in its folder. In the
+container, update with `docker compose pull && docker compose up -d`.
 
 <a id="faq-dialogue"></a>
 
