@@ -77,6 +77,10 @@ pub enum UpdateError {
     NotSigned,
     #[error("the release points at {0}, which is not where it is published")]
     NotFromGitHub(String),
+    #[error("the signed list of files is not the one for version {0}")]
+    NotThisVersion(String),
+    #[error("version {0} is not newer than this copy")]
+    NotNewer(String),
 }
 
 #[derive(Deserialize)]
@@ -182,12 +186,46 @@ fn numbers(version: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(out)
 }
 
-/// Whether `name` is the phone package the release publishes.
+/// The name of the phone package a release of `version` publishes.
 ///
-/// Unlike every other file, its name carries the version, so there is
-/// nothing constant to compare against.
-pub fn is_package(name: &str) -> bool {
-    name.starts_with("tsuburu-") && name.ends_with(".apk")
+/// Unlike the desktop archives, its name carries the version.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn package_name(version: &str) -> String {
+    format!("tsuburu-{version}.apk")
+}
+
+/// The version a release's file names carry, if `name` is one that does:
+/// the phone packages, `tsuburu-<version>.apk` and
+/// `tsuburu-<version>-unsigned.ipa`.
+fn version_in_name(name: &str) -> Option<[u32; 3]> {
+    let rest = name.strip_prefix("tsuburu-")?;
+    let version = rest.strip_suffix(".apk").or_else(|| rest.strip_suffix("-unsigned.ipa"))?;
+    numbers(version)
+}
+
+/// Which version a signed list belongs to, and that it is the one offered.
+///
+/// The signature covers the list and not the release it was uploaded to, and
+/// the desktop archives carry no version in their names, so on its own a list
+/// signed for an older release verifies just as well under a newer tag. What
+/// ties it to one version is the phone packages it names: every release
+/// script lists them, and their names carry the version. Exactly one version
+/// must appear, it must be the tag's, and it must be newer than `here`.
+fn belongs_to(listing: &str, tag: &str, here: &str) -> Result<String, UpdateError> {
+    let refused = || UpdateError::NotThisVersion(tag.trim_start_matches('v').to_string());
+    let mut named = listing
+        .lines()
+        .filter_map(|line| line.split_once("  "))
+        .filter_map(|(_, name)| version_in_name(name.trim()));
+    let signed = named.next().ok_or_else(refused)?;
+    if named.any(|other| other != signed) || numbers(tag) != Some(signed) {
+        return Err(refused());
+    }
+    let version = format!("{}.{}.{}", signed[0], signed[1], signed[2]);
+    if !newer(here, &version) {
+        return Err(UpdateError::NotNewer(version));
+    }
+    Ok(version)
 }
 
 /// The published file for this computer, by the name the workflow gives it.
@@ -371,10 +409,11 @@ impl Updater {
             return Ok(blocked());
         }
 
+        let package = package_name(&version);
         let asset = release
             .assets
             .iter()
-            .find(|a| is_package(&a.name))
+            .find(|a| a.name == package)
             .ok_or_else(|| UpdateError::NoAsset(release.tag_name.clone()))?
             .clone();
 
@@ -436,12 +475,11 @@ impl Updater {
     /// Fetches one of a release's files, having checked it is the file the
     /// release says it is.
     ///
-    /// What this does not do: the digests travel in the same release as the
-    /// file, so it is no defence against whoever can publish one - only a key
-    /// kept away from the publisher would be. What it does do is make a
-    /// tampered transfer, a redirect onto another host and a truncated
-    /// download all refuse rather than become the running program, and a
-    /// release carrying no digests is refused rather than trusted.
+    /// The list of digests must carry the publisher's signature and belong
+    /// to the version being installed (see [`belongs_to`]), so a tampered
+    /// transfer, a redirect onto another host, a truncated download and an
+    /// older release's files under a newer tag all refuse rather than become
+    /// the running program.
     async fn fetch_as_published(
         self: &Arc<Self>,
         release: &Release,
@@ -470,6 +508,7 @@ impl Updater {
         signed_by_publisher(&listing, &signed)?;
 
         let listing = String::from_utf8(listing).map_err(|_| UpdateError::NotSigned)?;
+        belongs_to(&listing, &release.tag_name, HERE)?;
         let want = published_digest(&listing, &asset.name)
             .ok_or_else(|| UpdateError::NotAsPublished(asset.name.clone()))?;
 
@@ -719,6 +758,65 @@ bbbb  tsuburu-aarch64-apple-darwin.zip
             Some("bbbb")
         );
         assert_eq!(published_digest(sums, "tsuburu-0.4.0.apk"), None);
+    }
+
+    /// What a release's signed list looks like: the desktop archives carry
+    /// no version, the phone packages do.
+    fn listing_for(version: &str) -> String {
+        format!(
+            "\
+aaaa  compose.yaml
+bbbb  tsuburu-{version}-unsigned.ipa
+cccc  tsuburu-{version}.apk
+dddd  tsuburu-aarch64-apple-darwin.zip
+eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
+"
+        )
+    }
+
+    #[test]
+    fn a_signed_list_is_taken_for_the_version_it_names() {
+        assert_eq!(belongs_to(&listing_for("0.6.18"), "v0.6.18", "0.6.17").unwrap(), "0.6.18");
+    }
+
+    /// An older release's signed files offered under a newer tag.
+    #[test]
+    fn a_signed_list_offered_under_another_version_is_refused() {
+        assert!(matches!(
+            belongs_to(&listing_for("0.6.0"), "v9.9.9", "0.6.17"),
+            Err(UpdateError::NotThisVersion(_))
+        ));
+    }
+
+    #[test]
+    fn a_signed_list_that_is_not_newer_than_this_copy_is_refused() {
+        assert!(matches!(
+            belongs_to(&listing_for("0.6.17"), "v0.6.17", "0.6.17"),
+            Err(UpdateError::NotNewer(_))
+        ));
+        assert!(matches!(
+            belongs_to(&listing_for("0.6.10"), "v0.6.10", "0.6.17"),
+            Err(UpdateError::NotNewer(_))
+        ));
+    }
+
+    #[test]
+    fn a_signed_list_that_names_no_version_or_two_is_refused() {
+        let unnamed = std::str::from_utf8(SIGNED_LISTING).unwrap();
+        assert!(matches!(
+            belongs_to(unnamed, "v9.9.9", "0.6.17"),
+            Err(UpdateError::NotThisVersion(_))
+        ));
+        let two = format!("{}ffff  tsuburu-9.9.9.apk\n", listing_for("0.6.0"));
+        assert!(matches!(
+            belongs_to(&two, "v9.9.9", "0.6.17"),
+            Err(UpdateError::NotThisVersion(_))
+        ));
+    }
+
+    #[test]
+    fn the_phone_package_is_the_one_for_the_version_offered() {
+        assert_eq!(package_name("0.6.18"), "tsuburu-0.6.18.apk");
     }
 
     #[test]
