@@ -28,25 +28,37 @@ set -euo pipefail
 
 # Prints the build's SHA256SUMS (file $1) with every Android package line
 # replaced by $3, the line for the one just signed for version $2. Stops on
-# any name the release build does not make: what is signed next is the list
-# every copy trusts, so nothing unexpected may ride along in it.
+# any name the release build does not make, and on any it makes that is
+# missing: what is signed next is the list every copy trusts, so nothing
+# unexpected may ride along in it and nothing a copy looks for may be absent.
 merge_sums() {
   local sums="$1" version="$2" apk_line="$3"
   awk -v version="$version" '
+    BEGIN {
+      expected["compose.yaml"]
+      expected["tsuburu-aarch64-apple-darwin.zip"]
+      expected["tsuburu-x86_64-apple-darwin.zip"]
+      expected["tsuburu-x86_64-pc-windows-msvc.zip"]
+      expected["tsuburu-x86_64-unknown-linux-gnu.tar.gz"]
+      expected["tsuburu-" version "-unsigned.ipa"]
+    }
     {
       name = $0
       sub(/^[0-9a-f]+ [ *]/, "", name)
       if (name ~ /\.apk$/) next
-      if (name == "compose.yaml" \
-        || name == "tsuburu-aarch64-apple-darwin.zip" \
-        || name == "tsuburu-x86_64-apple-darwin.zip" \
-        || name == "tsuburu-x86_64-pc-windows-msvc.zip" \
-        || name == "tsuburu-x86_64-unknown-linux-gnu.tar.gz" \
-        || name == "tsuburu-" version "-unsigned.ipa") { print; next }
+      if (name in expected) { seen[name] = 1; print; next }
       printf "unexpected file in SHA256SUMS: %s\n", name > "/dev/stderr"
       bad = 1
     }
-    END { exit bad }
+    END {
+      for (name in expected) {
+        if (!(name in seen)) {
+          printf "missing from SHA256SUMS: %s\n", name > "/dev/stderr"
+          bad = 1
+        }
+      }
+      exit bad
+    }
   ' "$sums" || return 1
   printf '%s\n' "$apk_line"
 }
@@ -133,7 +145,10 @@ gh release upload "$tag" "$apk" --repo "$repo" --clobber
 gh release download "$tag" --repo "$repo" -p SHA256SUMS -D "$work"
 cd "$work"
 # The APK was added after the build wrote this, so its line goes in here.
-merge_sums SHA256SUMS "$version" "$(shasum -a 256 "tsuburu-$version.apk")" > sums.new
+# Taken on its own line: a failing substitution inside an argument would not
+# stop the script, and the list would be signed without the APK.
+apk_line="$(shasum -a 256 "tsuburu-$version.apk")"
+merge_sums SHA256SUMS "$version" "$apk_line" > sums.new
 LC_ALL=C sort -k2 sums.new > SHA256SUMS
 rm -f sums.new
 
