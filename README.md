@@ -74,9 +74,11 @@ and a `START-HERE.txt` that says the same thing in two languages.
 
 Every release carries `SHA256SUMS`, saying what each of its files should come
 to, and `SHA256SUMS.sig`, signing that list with a key that is not on the
-account that publishes them. That is what tsuburu checks before it replaces
-itself; to check a download by hand, `shasum -a 256 -c SHA256SUMS
---ignore-missing`.
+account that publishes them. Before the list is signed, each file on it is
+checked to have been built by the project's release workflow. tsuburu checks
+the list and its signature before it replaces itself. To check a download by
+hand, `shasum -a 256 -c SHA256SUMS --ignore-missing`; that shows the files
+arrived intact, not who made them.
 
 <a id="first-run"></a>
 
