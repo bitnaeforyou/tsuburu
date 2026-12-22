@@ -300,6 +300,16 @@ mod tests {
     }
 
     #[test]
+    fn only_a_missing_term_list_reads_as_no_works() {
+        let status = |code| Err::<usize, _>(SearchError::Fetch(FetchError::Status(code)));
+        assert_eq!(missing_term_is_empty(status(404)).unwrap(), 0);
+        for code in [403, 500, 503] {
+            assert!(missing_term_is_empty(status(code)).is_err(), "{code}");
+        }
+        assert_eq!(missing_term_is_empty(Ok::<usize, SearchError>(7)).unwrap(), 7);
+    }
+
+    #[test]
     fn sort_paths_embed_the_language() {
         assert_eq!(Sort::Date.path("korean"), "index-korean.nozomi");
         assert_eq!(Sort::PopularWeek.path("all"), "popular/week-all.nozomi");

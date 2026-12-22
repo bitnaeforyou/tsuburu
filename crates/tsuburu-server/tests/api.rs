@@ -287,6 +287,58 @@ async fn a_tag_hitomi_does_not_have_is_an_empty_page() {
 }
 
 #[tokio::test]
+async fn a_missing_tag_is_empty_in_every_order_and_language() {
+    let server = glasses_stub().await;
+    for query in [
+        "q=female:zz_no_such_tag_qx",
+        "q=female:zz_no_such_tag_qx&order=asc",
+        "q=female:zz_no_such_tag_qx&language=korean",
+        "q=female:zz_no_such_tag_qx&language=korean&order=asc",
+        "q=female:glasses+female:zz_no_such_tag_qx",
+        "q=female:glasses+female:zz_no_such_tag_qx&order=asc",
+    ] {
+        let (status, body) = get_json(app(&server), &format!("/api/search?{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        assert_eq!(body["total"], 0, "{query}");
+        assert_eq!(body["ids"], serde_json::json!([]), "{query}");
+    }
+}
+
+#[tokio::test]
+async fn excluding_a_missing_tag_leaves_the_rest_as_it_was() {
+    let server = glasses_stub().await;
+    for order in ["", "&order=asc"] {
+        let (_, plain) =
+            get_json(app(&server), &format!("/api/search?q=female:glasses{order}")).await;
+        let (status, without) = get_json(
+            app(&server),
+            &format!("/api/search?q=female:glasses+-female:zz_no_such_tag_qx{order}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{without}");
+        assert_eq!(without["ids"], plain["ids"], "order {order:?}");
+        assert_eq!(without["total"], plain["total"], "order {order:?}");
+    }
+}
+
+/// Only a 404 means hitomi has no such list; a server error is hitomi not
+/// answering, and saying "nothing found" then would be a lie.
+#[tokio::test]
+async fn a_failing_tag_list_is_still_a_network_error() {
+    let server = hitomi_stub().await;
+    Mock::given(method("GET"))
+        .and(path_matcher("/tag/female:broken-all.nozomi"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    for query in ["q=female:broken", "q=female:broken&order=asc"] {
+        let (status, body) = get_json(app(&server), &format!("/api/search?{query}")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{query}: {body}");
+        assert_eq!(body["error"], "network", "{query}");
+    }
+}
+
+#[tokio::test]
 async fn cards_summarise_galleries_without_exposing_hitomi() {
     let server = hitomi_stub().await;
     let (status, body) = get_json(app(&server), "/api/cards?ids=300,200").await;
