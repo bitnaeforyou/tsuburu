@@ -23,6 +23,9 @@ async fn app() -> (axum::Router, MockServer) {
     let cfg = Config {
         scheme: "http".into(),
         ltn_domain: hitomi.address().to_string(),
+        // Image hosts are a subdomain of this, so it is named under
+        // `localhost`, which never leaves the machine either.
+        content_domain: format!("localhost:{}", hitomi.address().port()),
         ..Config::default()
     };
     (router(Arc::new(AppState::new(fetcher, cfg)), Reach::ThisMachine), hitomi)
@@ -157,7 +160,7 @@ async fn the_interface_and_the_reader_still_get_them() {
 async fn the_api_answers_only_its_own_pages() {
     for uri in ["/api/history", "/api/favorites", "/api/update", "/api/model", "/api/meta/search"] {
         for site in ["cross-site", "same-site", "none"] {
-            for method in ["GET", "HEAD", "OPTIONS"] {
+            for method in ["GET", "HEAD", "OPTIONS", "POST"] {
                 let said = status(method, uri, &[("sec-fetch-site", site)]).await;
                 assert_eq!(said, StatusCode::FORBIDDEN, "{method} {uri} from {site}");
             }
