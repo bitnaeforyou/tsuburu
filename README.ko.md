@@ -131,6 +131,21 @@ press ctrl+c to stop
 주소로도 열 수 있습니다. `http://0.0.0.0:8420/`은 거절하고 대신 열 주소를
 알려줍니다.
 
+주소나 `localhost`로 열 때는 더 할 일이 없지만, 이름으로 열 때는 다릅니다.
+컨테이너 안에서 tsuburu는 `0.0.0.0`에서 듣고, 그때 이름에는 알려준 것에만
+답합니다. 받은 이름을 그대로 넘기는 리버스 프록시나 `tsuburu.example.lan` 같은
+로컬 DNS 이름으로 연다면, `compose.yaml`에 그 이름을 적으세요. 서비스 아래에
+주석으로 들어 있습니다.
+
+```yaml
+    environment:
+      TSUBURU_ALLOW_HOSTS: tsuburu.example.lan
+```
+
+여러 개는 쉼표로 구분하고, 적은 뒤 `docker compose up -d`를 다시 실행합니다.
+이름은 대소문자와 포트를 빼고 비교합니다. 적지 않은 이름은 거절합니다(403).
+[FAQ](#faq-loopback)를 보세요.
+
 보관하는 것은 전부 `data` 볼륨에 남아 `docker compose down`에도 살아남습니다.
 같이 지우려면 `down -v`입니다. 받아오는 대신 이 저장소에서 직접 빌드하려면
 저장소의 `compose.yaml`이 그렇게 합니다.
@@ -613,6 +628,17 @@ this machine can open it`이라고 찍히는데, 말 그대로입니다. 같은 
 누구나 암호 없이 hitomi 전체를 쓸 수 있습니다. 이렇게 띄우면
 `http://0.0.0.0:8420/` 자체는 거절하고, 대신 열 주소를 알려줍니다. 이
 컴퓨터에서는 `localhost`, 아니면 `127.0.0.1`이나 LAN 주소입니다.
+
+네트워크에 열어 두면 IP 주소와 `localhost`에는 모두 답하지만, 이름으로 열면
+다른 문장이 나옵니다. *this server answers to an IP address or localhost, and
+to a name only if it was started with --allow-host <name> or with the name in
+TSUBURU_ALLOW_HOSTS (comma-separated)*. 주소로 열거나 이름을 알려주세요.
+`tsuburu serve --host 0.0.0.0 --allow-host tsuburu.example.lan`처럼 쓰고,
+이름이 더 있으면 `--allow-host`를 이름마다 붙입니다. `TSUBURU_ALLOW_HOSTS`에
+쉼표로 구분해 적어도 되는데, [컨테이너](#container)는 이쪽으로 받습니다.
+이름을 알려줘도 기본인 루프백 모드는 열리지 않습니다. 그때는 `--allow-host and
+TSUBURU_ALLOW_HOSTS change nothing on loopback; ignoring them`이라고 찍고,
+`localhost` 말고는 여전히 모든 이름을 거절합니다.
 
 <a id="faq-api"></a>
 

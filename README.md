@@ -135,6 +135,22 @@ no password. Open it at `127.0.0.1` or `localhost`, or at this machine's LAN
 address once the network is let in; `http://0.0.0.0:8420/` is refused with a
 line naming those instead.
 
+An address or `localhost` needs nothing more; a name does. Inside the
+container tsuburu listens on `0.0.0.0`, and there it answers to a name only if
+it was given that name. If you reach it by one — a reverse proxy that forwards
+the name it was reached by, or a local DNS name such as `tsuburu.example.lan`
+— list the name in `compose.yaml`, which carries this commented out under the
+service:
+
+```yaml
+    environment:
+      TSUBURU_ALLOW_HOSTS: tsuburu.example.lan
+```
+
+Separate more than one with commas, then `docker compose up -d` again. Names
+are compared without case and without the port. A name nobody listed is
+refused (403); see the [FAQ](#faq-loopback).
+
 Everything it keeps lives in the `data` volume and survives `docker compose
 down`; `down -v` throws that away too. To build from a checkout instead of
 pulling, the `compose.yaml` in this repository does that.
@@ -644,6 +660,18 @@ machine can open it`, and that is so: the rest of your network gets the whole
 of hitomi, behind no password. Bound that way, `http://0.0.0.0:8420/` itself
 is refused with a line naming what to open instead: `localhost` on this
 machine, or `127.0.0.1` or the LAN address.
+
+Bound to the network, it answers to any IP address and `localhost`, but a name
+gets a different line: *this server answers to an IP address or localhost, and
+to a name only if it was started with --allow-host <name> or with the name in
+TSUBURU_ALLOW_HOSTS (comma-separated)*. Open it by its address instead, or
+list the name: `tsuburu serve --host 0.0.0.0 --allow-host tsuburu.example.lan`,
+with `--allow-host` repeated for each further name, or the names
+comma-separated in `TSUBURU_ALLOW_HOSTS`, which is how the
+[container](#container) takes them. Listing a name does not open the default
+loopback mode: there tsuburu prints `--allow-host and TSUBURU_ALLOW_HOSTS
+change nothing on loopback; ignoring them` and still refuses every name but
+`localhost`.
 
 <a id="faq-api"></a>
 
