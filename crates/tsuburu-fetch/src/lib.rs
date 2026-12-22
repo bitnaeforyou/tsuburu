@@ -236,7 +236,8 @@ impl HttpFetcher {
         if !(200..300).contains(&status) {
             return Err(FetchError::Status(status));
         }
-        response.text().await.map_err(|e| FetchError::Network(e.to_string()))
+        let body = read_at_most(response, POST_REPLY_LIMIT).await?;
+        Ok(String::from_utf8_lossy(&body).into_owned())
     }
 
     /// 이미지처럼 캐시하지 않고 그대로 흘려보낼 응답. 서버의 프록시가 쓴다.
@@ -315,6 +316,10 @@ impl HttpFetcher {
         Ok(bytes[start..end].to_vec())
     }
 }
+
+/// The most a JSON answer to [`HttpFetcher::post_json`] may be. An embedding
+/// reply is tens of kilobytes; the endpoint is whatever the user typed in.
+const POST_REPLY_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// The body, refused as soon as it is longer than `limit`.
 async fn read_at_most(response: reqwest::Response, limit: u64) -> Result<Vec<u8>, FetchError> {
@@ -511,6 +516,27 @@ mod tests {
         let url = format!("{}/v1/embeddings", server.uri());
         assert_eq!(fetcher.post_json(&url, "{}", Some("k")).await.unwrap(), "ok");
         assert!(matches!(fetcher.post_json(&url, "{}", None).await, Err(FetchError::Status(401))));
+    }
+
+    #[tokio::test]
+    async fn a_post_answer_longer_than_an_embedding_reply_is_refused() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(vec![
+                b' ';
+                POST_REPLY_LIMIT
+                    as usize
+                    + 1
+            ]))
+            .mount(&server)
+            .await;
+
+        let fetcher = HttpFetcher::new(FetchConfig::default()).unwrap();
+        let url = format!("{}/v1/embeddings", server.uri());
+        assert!(matches!(
+            fetcher.post_json(&url, "{}", None).await,
+            Err(FetchError::TooLarge(POST_REPLY_LIMIT))
+        ));
     }
 
     #[test]
