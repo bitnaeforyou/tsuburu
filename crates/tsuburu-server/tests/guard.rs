@@ -297,6 +297,31 @@ async fn a_refused_host_is_told_what_this_server_answers_to() {
     }
 }
 
+/// Whoever typed `0.0.0.0` usually copied it from a listing of the bound
+/// port, so the refusal names what to open instead, on the port they used.
+#[tokio::test]
+async fn an_unspecified_address_is_told_what_to_open_instead() {
+    let (app, _hitomi) = app_reached_by(Reach::Network).await;
+    for (host, open) in [
+        ("0.0.0.0:8420", "http://127.0.0.1:8420/"),
+        ("[::]:9000", "http://127.0.0.1:9000/"),
+        ("0.0.0.0", "http://127.0.0.1/"),
+    ] {
+        let request = Request::builder()
+            .uri("/api/history")
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host}");
+        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.contains(open), "{host}: {text}");
+        assert!(text.contains("localhost"), "{host}: {text}");
+        assert!(text.contains("LAN address"), "{host}: {text}");
+    }
+}
+
 /// Nobody can open a page at `0.0.0.0` or `[::]` on purpose, yet a connection
 /// there reaches a listener on loopback, and browsers send no Fetch Metadata
 /// to it. A server put on a network keeps every name it is given but not

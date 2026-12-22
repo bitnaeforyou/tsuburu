@@ -57,15 +57,14 @@ pub async fn only_this_machine(
         let refusal = match reach {
             Reach::ThisMachine if !reachable_by_name(host) => Some(
                 "this server answers only to this machine's own loopback address or localhost; \
-                 a forwarded or LAN address is refused",
+                 a forwarded or LAN address is refused"
+                    .to_string(),
             ),
-            Reach::Network if is_unspecified(host) => {
-                Some("this server is not opened at 0.0.0.0 or [::]; use its own address or name")
-            }
+            Reach::Network if is_unspecified(host) => Some(open_instead_of_unspecified(host)),
             _ => None,
         };
         if let Some(why) = refusal {
-            return refuse(why).into_response();
+            return refuse(&why).into_response();
         }
     }
 
@@ -122,12 +121,13 @@ pub async fn forbid_framing(mut response: Response) -> Response {
 /// This rests on Fetch Metadata. Where the browser sends none, a read from
 /// another site carries neither `Sec-Fetch-Site` nor `Origin` and cannot be
 /// told from a client that is not a browser. Under [`Reach::ThisMachine`]
-/// only loopback and `localhost` get this far, and browsers send it there.
-/// Under [`Reach::Network`] `0.0.0.0` and `[::]` are refused before this, but
-/// two cases stay open: a plain-HTTP address on a local network, which is how
-/// the container is usually opened, and WebKit before 16.4 under any address.
-/// Such reads stay open until the server hands its pages a per-run token;
-/// changes are still held to the `Origin` comparison there.
+/// only loopback and `localhost` get this far, and one case stays open:
+/// WebKit before 16.4, which sends no Fetch Metadata to any address. Under
+/// [`Reach::Network`] `0.0.0.0` and `[::]` are refused before this, and that
+/// case stays open together with a plain-HTTP address or name that is not
+/// loopback, which is how the container is usually opened on a local
+/// network. Such reads stay open until the server hands its pages a per-run
+/// token; changes are still held to the `Origin` comparison there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Area {
     Api,
@@ -250,6 +250,28 @@ fn is_unspecified(authority: &str) -> bool {
     host_of(authority)
         .parse::<std::net::IpAddr>()
         .is_ok_and(|ip| ip.to_canonical().is_unspecified())
+}
+
+/// The refusal for an unspecified `authority`, naming what to open instead on
+/// the port it was asked on.
+fn open_instead_of_unspecified(authority: &str) -> String {
+    let port = port_of(authority).map(|port| format!(":{port}")).unwrap_or_default();
+    format!(
+        "this server is not opened at 0.0.0.0 or [::]; open http://127.0.0.1{port}/ on this \
+         machine (or localhost), or this machine's LAN address from elsewhere"
+    )
+}
+
+/// The port of a `host:port`, if it names one.
+fn port_of(authority: &str) -> Option<&str> {
+    let after_host = match authority.rfind(']') {
+        Some(end) => &authority[end + 1..],
+        None => authority,
+    };
+    after_host
+        .rsplit_once(':')
+        .map(|(_, port)| port)
+        .filter(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// The host of a `host:port`, without its port and without the brackets an
