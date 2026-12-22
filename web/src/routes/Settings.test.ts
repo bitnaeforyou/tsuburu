@@ -147,6 +147,11 @@ describe('the update panel', () => {
     expect(screen.getByText(t('update.none'))).toBeTruthy()
   })
 
+  test('a state it does not know does not say this is the newest', async () => {
+    const screen = await panel({ state: 'some_later_state' })
+    expect(screen.queryByText(t('update.none'))).toBeNull()
+  })
+
   test('says nothing has been asked before a check', async () => {
     const screen = await panel({ state: 'idle' })
     expect(screen.getByText(t('update.unasked'))).toBeTruthy()

@@ -448,7 +448,7 @@
               {t('update.checking')}
             {:else if update.state === 'idle'}
               {t('update.unasked')}
-            {:else}
+            {:else if update.state === 'current'}
               {t('update.none')}
             {/if}
           </p>
