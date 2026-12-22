@@ -33,7 +33,8 @@ enum Command {
         /// A name to answer to when listening on the network, besides any
         /// IP address and `localhost` - the name a reverse proxy forwards,
         /// for one. Repeat it or separate names with commas for more; names
-        /// in `TSUBURU_ALLOW_HOSTS`, comma-separated, count too. Ignored when listening on loopback.
+        /// in `TSUBURU_ALLOW_HOSTS`, comma-separated, count too.
+        /// Ignored when listening on loopback.
         #[arg(long = "allow-host", value_name = "NAME", value_delimiter = ',')]
         allow_hosts: Vec<String>,
 
