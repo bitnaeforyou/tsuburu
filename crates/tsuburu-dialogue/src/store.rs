@@ -1065,17 +1065,24 @@ impl DialogueStore {
         let batch = batch.max(1);
         let mut pending: Vec<(i32, Encoded, u32, u32)> = Vec::with_capacity(batch);
 
-        let flush = |pending: &mut Vec<(i32, Encoded, u32, u32)>| -> Result<(), DialogueError> {
+        // How many of the batch were skipped because text landed here after
+        // `existing` was read: a page the reader opened meanwhile.
+        let flush = |pending: &mut Vec<(i32, Encoded, u32, u32)>| -> Result<usize, DialogueError> {
             if pending.is_empty() {
-                return Ok(());
+                return Ok(0);
             }
             let tx = begin_write(&self.db)?;
+            let mut overtaken = 0;
             {
                 let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
                 let mut queue = tx.open_table(QUEUE).map_err(db_err)?;
                 let mut texts = tx.open_table(TEXT).map_err(db_err)?;
                 let mut codes = tx.open_table(CODES).map_err(db_err)?;
                 for (id, encoded, pages, lines) in pending.drain(..) {
+                    if texts.get(id).map_err(db_err)?.is_some() {
+                        overtaken += 1;
+                        continue;
+                    }
                     Self::finish_within(
                         &mut jobs,
                         &mut queue,
@@ -1096,7 +1103,11 @@ impl DialogueStore {
             }
             tx.commit().map_err(db_err)?;
             self.changed();
-            Ok(())
+            Ok(overtaken)
+        };
+        let settle = |summary: &mut ImportSummary, overtaken: usize| {
+            summary.added -= overtaken;
+            summary.skipped += overtaken;
         };
 
         for (id, pages) in works {
@@ -1109,11 +1120,11 @@ impl DialogueStore {
             pending.push((id, Encoded::from_pages(&pages), pages.len() as u32, lines as u32));
             summary.added += 1;
             if pending.len() >= batch {
-                flush(&mut pending)?;
+                settle(&mut summary, flush(&mut pending)?);
                 progress(summary.galleries);
             }
         }
-        flush(&mut pending)?;
+        settle(&mut summary, flush(&mut pending)?);
         progress(summary.galleries);
         Ok(summary)
     }
@@ -1199,30 +1210,8 @@ impl DialogueStore {
 
     /// Merges a shard. Galleries already indexed here are left alone.
     pub fn import_shard(&self, shard: &Shard) -> Result<ImportSummary, DialogueError> {
-        let existing = self.done_ids()?;
-        let mut summary = ImportSummary { galleries: shard.entries.len(), added: 0, skipped: 0 };
-        for entry in &shard.entries {
-            if existing.contains(&entry.gallery_id) || entry.pages.is_empty() {
-                summary.skipped += 1;
-                continue;
-            }
-            let encoded = Encoded::from_pages(&entry.pages);
-            let lines: usize = entry.pages.iter().map(|p| p.lines.len()).sum();
-            self.finish(
-                entry.gallery_id,
-                Outcome {
-                    status: Status::Done,
-                    text: Some(&encoded),
-                    pages: entry.pages.len() as u32,
-                    lines: lines as u32,
-                    error: None,
-                    source: Some("import"),
-                    from_reading: false,
-                },
-            )?;
-            summary.added += 1;
-        }
-        Ok(summary)
+        let works = shard.entries.iter().map(|e| (e.gallery_id, e.pages.clone()));
+        self.import_works(works, "import", 1, |_| {})
     }
 
     // --- search ---
@@ -1756,6 +1745,26 @@ mod tests {
             .flat_map(|s| s.entries.iter().map(|e| e.gallery_id))
             .collect();
         assert!(exported.is_empty(), "background-only export held {exported:?}");
+    }
+
+    /// Local text wins over an import, including text that finished
+    /// recognition after the import started.
+    #[test]
+    fn text_recognised_while_an_import_runs_is_not_replaced() {
+        let (store, _dir) = store();
+        let local = [page(0, "여기서 읽은 것")];
+        let works = (1..=2).map(|id| {
+            if id == 2 {
+                store.complete(2, &local).unwrap();
+            }
+            (id, pages(&[&["남의 코퍼스"]]))
+        });
+
+        let summary = store.import_works(works, "artifact", 10, |_| {}).unwrap();
+
+        assert_eq!(store.text(2).unwrap().unwrap()[0].lines, ["여기서 읽은 것"]);
+        assert!(store.job(2).unwrap().unwrap().source.is_none());
+        assert_eq!((summary.added, summary.skipped), (1, 1));
     }
 
     #[test]
