@@ -32,16 +32,20 @@ press ctrl+c to stop
 
 ## Quick start
 
-1. **Download** the file for your computer or phone from
-   [the latest release](../../releases/latest) and open it.
-   [Which file, and what to open](#install)
+1. **Download** the file for your computer from
+   [the latest release](../../releases/latest), unpack it and open it.
+   [Which file, and what to open](#install); on a phone or with Docker,
+   follow that section instead.
 2. **Allow it once.** Windows: *More info*, then *Run anyway*. macOS: try to
    open it, then *System Settings › Privacy & Security › Open Anyway* within
-   about an hour. [Step by step, with pictures](#first-run)
+   about an hour. Linux: nothing warns.
+   [Step by step, with pictures](#first-run)
 3. **Search.** A browser opens at `http://127.0.0.1:8420/`. Confirm you are an
    adult, then type a tag such as `glasses`, or paste a gallery number. To
    search by a line of dialogue, say yes when the search screen offers the
-   published dialogue. [What happens next](#first-search)
+   published dialogue. [More on the first screen](#first-search)
+
+Stuck? See the [FAQ](#faq).
 
 **Contents:** [Install](#install) · [Container](#container) ·
 [Requirements](#requirements) · [Storage](#storage) · [Search](#search) ·
@@ -49,7 +53,7 @@ press ctrl+c to stop
 [Offline](#offline) · [Dialogue search](#dialogue) · [Keywords](#keywords) ·
 [Artists](#artists) · [Language](#language) · [Cost](#cost) ·
 [Platforms](#platforms) · [FAQ](#faq) · [Build](#build) ·
-[Troubleshooting](#troubleshooting) · [Notes](#notes)
+[When hitomi changes](#troubleshooting) · [Notes](#notes)
 
 <a id="install"></a>
 
@@ -76,8 +80,8 @@ itself; to check a download by hand, `shasum -a 256 -c SHA256SUMS
 
 <a id="first-run"></a>
 
-None of that is the code signing each operating system wants, so each of them
-warns once, the first time only:
+The files are not code signed the way each operating system wants, so each
+of them warns once, the first time only:
 
 - **Windows** — a blue *Windows protected your PC* box. Click *More info*,
   then *Run anyway*.
@@ -165,27 +169,40 @@ it itself, about 500 MB once: the search screen offers it the first time, and
 the Settings tab keeps the button and fetches whatever is published later.
 There is nothing to find or import by hand.
 
-**The project-violet corpora.** Three larger files come from
-[project-violet](https://github.com/project-violet/violet), whose README links
-its data files (a
-[Google Drive folder](https://drive.google.com/drive/folders/1z0iNhS5Z_SJsAewnZTzOefx2o8-Ug1gY),
-linked from its README). tsuburu reads them; it does not host them.
+**The project-violet corpora.** Two zip files come from
+[project-violet](https://github.com/project-violet/violet); its README links
+the Google Drive folder that holds them. tsuburu reads what is inside them;
+it does not host these files. Download both and unzip them:
 
-| To get | You need | Size | Import |
+- `llm-search-index.zip` (in the `2026-07-17` folder, 2.7 GB) unpacks to an
+  `llm-search-index` directory.
+- `artifact.zip` (in the `2026-07-11` folder) unpacks to an `artifact`
+  directory holding `data.db` and `graph.csv`. Its 3.1 GB `merged-0.fscm` is
+  not used and can be deleted. The other zips in the folder are not needed.
+
+| To get | Give it | Size | Import |
 | :-- | :-- | --: | :-- |
-| The same dialogue, plus the vectors that let [meaning search](#dialogue-meaning) reach 2.5M passages you have not read | the `llm-search-index` directory | 3.9 GB | `tsuburu import-artifact <dir>`, or the Settings field |
-| Titles, artists and characters offline | metadata (`data.db`) | 2.2 GB | `tsuburu import-meta <file>` |
-| What a work is about, and works about the same things | keywords (`graph.csv`) | 190 MB | `tsuburu import-keywords <file>` |
+| project-violet's dialogue index, plus the vectors that let [meaning search](#dialogue-meaning) reach 2.5M passages you have not read | the `llm-search-index` directory | 3.9 GB | `import-artifact <dir>` |
+| Titles, artists and characters offline | `artifact/data.db` | 2.2 GB | `import-meta <file>` |
+| What a work is about, and works about the same things | `artifact/graph.csv` | 190 MB | `import-keywords <file>` |
 
-The commands need the server stopped first — one process opens a database at
-a time. The Settings field, under *Things you almost certainly do not need* ›
-*Import a corpus*, runs inside the app that is already open. `import-meta`
-reads `data.db` through the `sqlite3` command, so that has to be installed.
-The `llm-search-index` directory is read where it sits and never copied, so
-keep it wherever you like, including an external disk.
+Stop tsuburu first (one process opens a database at a time), then open a
+terminal in the folder tsuburu was unpacked into and run the command there:
+`./tsuburu import-meta ~/Downloads/artifact/data.db` on macOS and Linux,
+`tsuburu.exe import-meta …` on Windows. `import-meta` reads `data.db` through
+the `sqlite3` command: macOS ships it; on Linux install the `sqlite3`
+package, and on Windows put `sqlite3.exe` from sqlite.org on PATH.
 
-**Searching by meaning** is one more switch, in the Settings tab: it fetches a
-2.3 GB model once. See [Meaning search](#dialogue-meaning).
+The `llm-search-index` directory can instead go through the field under
+*Things you almost certainly do not need* › *Import a corpus* in the Settings
+tab, while the app is running. That field is shown only where recognition
+runs, so on Linux without tesseract use the command. The directory is read
+where it sits and never copied, so keep it wherever you like, including an
+external disk.
+
+**Searching by meaning** is one more switch in the Settings tab,
+*Say it in your own words*: it fetches a 2.3 GB model once. It is there on
+computers only. See [Meaning search](#dialogue-meaning).
 
 <a id="storage"></a>
 
@@ -370,21 +387,25 @@ scanned beside the imported index, so this reaches the works you have read.
 
 ### Meaning search
 
-One switch, on the Settings tab. Turning it on fetches 2.3 GB once — the
-weights from the people who trained them, and a model server from the people
-who wrote it — and runs it here. Nothing is fetched before it is switched on,
-nothing leaves this computer after, and switching it off stops the server and
-keeps the file, so switching it on again is only the time to read the weights.
-It comes back on by itself after a restart, because it was already asked for.
+One switch, *Say it in your own words* on the Settings tab, on computers only:
+nobody builds the model server for a phone. Turning it on fetches 2.3 GB once
+— the weights from the people who trained them, and a model server from the
+people who wrote it — and runs it here. Nothing is fetched before it is
+switched on, nothing leaves this computer after, and switching it off stops
+the server and keeps the file, so switching it on again is only the time to
+read the weights. It comes back on by itself after a restart, because it was
+already asked for.
 
-Then **in my own words** appears beside the dialogue in the search box. It
-searches whatever has been read: pages are embedded as they are recognised,
-against the model the program is running, so a corpus somebody else built is
-an addition rather than a requirement. Write
-the line the way you half remember it — wrong words, half the sentence — and it
-finds the real one. What it will not do is find a scene from a description of
-it: the index holds short lines of dialogue, so a description only lands near
-lines that happen to use the same words.
+To use it, open *Filters* under the search box, set *In* to *Dialogue* (listed
+once anything is in the dialogue index) and *How to match* to **in my own
+words**. That choice is there whether or not the switch is on, but it needs
+the switch on to answer. It searches whatever has been read: pages are
+embedded as they are recognised, against the model the program is running, so
+a corpus somebody else built is an addition rather than a requirement. Write
+the line the way you half remember it — wrong words, half the sentence — and
+it finds the real one. What it will not do is find a scene from a description
+of it: the index holds short lines of dialogue, so a description only lands
+near lines that happen to use the same words.
 
 | | |
 | :-- | --: |
@@ -532,9 +553,9 @@ prefetches the upper levels at startup, which removes about 70 % of the cost.
 ## Platforms
 
 Searching, reading, favorites, history, downloads and the published dialogue
-corpus work everywhere; the file imports need a computer. Text recognition
-differs, because tsuburu ships no model and calls whatever the machine can
-already reach:
+corpus work everywhere; the file imports and meaning search need a computer.
+Text recognition differs, because tsuburu ships no model and calls whatever
+the machine can already reach:
 
 | Platform | Recognition | Decoding |
 | :-- | :-- | :-- |
@@ -581,12 +602,13 @@ read them without the extension.
 
 <a id="faq-port"></a>
 
-**Port 8420 is already in use.** tsuburu takes another free port and says so in
-its window: `port 8420 is not available (…); picking another`, then
+**Port 8420 is already in use.** tsuburu takes another free port and says so
+in its window: `port 8420 is not available (…); picking another`, then
 `tsuburu is running at http://127.0.0.1:<port>/`, and the browser opens there.
-If what holds it is another tsuburu, it says `tsuburu is already running.` and
-stops instead: use the one that is open, or stop it first. To choose a port
-yourself, `tsuburu serve --port 9000` (`0` takes any free one).
+If what holds it is another tsuburu using the same data folder, it says
+`tsuburu is already running.` and stops instead: use the one that is open, or
+stop it first. To choose a port yourself, `tsuburu serve --port 9000` (`0`
+takes any free one).
 
 <a id="faq-update"></a>
 
@@ -595,11 +617,16 @@ why. *could not put it in place* means tsuburu could not write beside itself:
 it unpacks the new build into a `.tsuburu-update` folder next to the running
 program and moves the old one aside, so that folder has to be one you can
 write to. Move the whole tsuburu folder somewhere you own, such as your home
-folder, start it from there and press the button again. *is not what the
-release says it is*, *not signed by whoever publishes tsuburu* and *not where
-it is published* mean the download was refused on purpose. Either way you can always fetch the new release by
-hand and replace the folder; your data is kept elsewhere. In the container,
-update with `docker compose pull && docker compose up -d`.
+folder, start it from there and press the button again, or fetch the new
+release by hand and replace the folder; your data is kept elsewhere.
+
+*is not what the release says it is*, *not signed by whoever publishes
+tsuburu* and *not where it is published* mean the download was refused on
+purpose: what arrived is not what was published. Do not install that release
+by hand, because a hand download is the same files. Try again later; to check
+a download yourself, run `shasum -a 256 -c SHA256SUMS --ignore-missing` in
+its folder. In the container, update with
+`docker compose pull && docker compose up -d`.
 
 <a id="faq-dialogue"></a>
 
@@ -610,16 +637,20 @@ any time) or [import a corpus](#requirements).
 
 <a id="faq-meaning"></a>
 
-**There is no "in my own words".** It appears once *Say it in your own words*
-is turned on in the Settings tab, which fetches a 2.3 GB model the first time.
-See [Meaning search](#dialogue-meaning).
+**There is no "in my own words".** It is under *Filters* below the search box,
+as *How to match*, and only while *In* is set to *Dialogue*. *Dialogue* is
+listed once anything is in the dialogue index: pages read here, or the
+published dialogue. To answer, it needs *Say it in your own words* turned on
+in the Settings tab, which fetches a 2.3 GB model the first time. Phones do
+not have that switch. See [Meaning search](#dialogue-meaning).
 
 <a id="faq-phone"></a>
 
 **Android and iPhone do not recognise pages.** There is no recognition on
 phones, so reading a work does not make it searchable by dialogue there. The
-published dialogue corpus still searches; fetch it from the search screen or
-the Settings tab.
+published dialogue corpus still searches by its words; fetch it from the
+search screen or the Settings tab. Meaning search is not available on phones
+either.
 
 <a id="faq-iphone"></a>
 
@@ -667,10 +698,13 @@ rather than an idealised one. The live suite is what tells you the site changed.
 
 ## Troubleshooting
 
-It will. hitomi's index format is undocumented and its domain has already moved
-once. tsuburu checks what it reads and, when the format is not what it expects,
-says the site has changed and an update is needed — rather than showing wrong
-results or an empty screen.
+This is about hitomi changing under tsuburu. For trouble running tsuburu
+itself, see the [FAQ](#faq).
+
+Sooner or later it will break: hitomi's index format is undocumented and its
+domain has already moved once. tsuburu checks what it reads and, when the
+format is not what it expects, says the site has changed and an update is
+needed — rather than showing wrong results or an empty screen.
 
 All knowledge of hitomi's formats lives in `tsuburu-hitomi`. That is the only
 place a fix has to go.
