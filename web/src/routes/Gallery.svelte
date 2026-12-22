@@ -2,7 +2,7 @@
   import * as api from '../lib/api'
   import { keptThisVisit } from '../lib/kept'
   import { untrack } from 'svelte'
-  import { i18n, t, number } from '../lib/i18n.svelte'
+  import { i18n, kindName, t, number } from '../lib/i18n.svelte'
   import ErrorNote from '../lib/ErrorNote.svelte'
   import { downloaded, library, read as readSoFar } from '../lib/library.svelte'
   import { toArtist, toGallery, toKeyword, toSearch, toSeries, toTerm } from '../lib/router'
@@ -273,8 +273,7 @@
     location.hash = toGallery(id, clamp(page))
   }
 
-  const kindOf = (kind: string | null) =>
-    kind ? t(`kind.${kind}` as 'kind.manga', {}) : null
+  const kindOf = (kind: string | null) => (kind ? kindName(kind) : null)
 </script>
 
 <header class:bare class:tucked>

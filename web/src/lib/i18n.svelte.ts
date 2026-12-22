@@ -82,3 +82,10 @@ export function t(key: Key, values?: Record<string, string | number>): string {
     name in values ? String(values[name]) : whole,
   )
 }
+
+/// A kind of work in the interface language. hitomi can add a kind this
+/// interface has no word for yet; it is then shown as hitomi writes it.
+export function kindName(kind: string): string {
+  const key = `kind.${kind}` as Key
+  return key in MESSAGES ? t(key) : kind
+}
