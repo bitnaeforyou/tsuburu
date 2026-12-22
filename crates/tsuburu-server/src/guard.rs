@@ -80,8 +80,10 @@ pub async fn only_this_machine(
 fn came_from_here(headers: &HeaderMap, host: Option<&str>) -> bool {
     if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
         // `none` is a request the user made themselves - a typed address, a
-        // bookmark - which no other page can cause.
-        return matches!(site.trim(), "same-origin" | "same-site" | "none");
+        // bookmark - which no other page can cause. `same-site` is not here:
+        // for an address the site ignores the port, so every other program
+        // serving pages on this machine would count as this one.
+        return matches!(site.trim(), "same-origin" | "none");
     }
     match authority(headers, header::ORIGIN) {
         Some(origin) => Some(origin.as_str()) == host,
@@ -187,6 +189,17 @@ mod tests {
         let mut older = HeaderMap::new();
         older.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
         assert!(!came_from_here(&older, Some("127.0.0.1:8420")));
+    }
+
+    /// Another port on the same address is the same site to a browser, and
+    /// it is a different program: a dev server, a notebook, anything else
+    /// that happens to be running.
+    #[test]
+    fn a_page_on_another_port_is_not_this_one() {
+        let mut headers = HeaderMap::new();
+        headers.insert("sec-fetch-site", "same-site".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://127.0.0.1:5173".parse().unwrap());
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420")));
     }
 
     /// Typing the address, or opening a bookmark. No page caused it.
