@@ -1139,8 +1139,12 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         format!("http://{address}/x.zip")
     }
 
+    // The mock answers on plain http, so the scheme rule is what refuses
+    // this; it proves the client carries the redirect policy (the default
+    // one would follow). The host rules are covered by the table tests in
+    // tsuburu-net.
     #[tokio::test]
-    async fn a_redirect_onto_this_machine_is_not_followed() {
+    async fn the_client_refuses_a_redirect_onto_plain_http() {
         let inside = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::any())
             .respond_with(wiremock::ResponseTemplate::new(200))
