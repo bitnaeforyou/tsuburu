@@ -178,16 +178,26 @@ jobs:
       # The run for main may never happen: the group keeps one pending run,
       # and a newer one queued behind a running mirror replaces it, so a tag
       # run can cancel the main run of the same push and leave the public
-      # main behind the release. Not forced, so it can only fast-forward;
-      # the rewrite is deterministic, so the same commit gets the same hash,
-      # and a main already ahead refuses it harmlessly.
+      # main behind the release. The rewrite is deterministic, so the same
+      # commit gets the same hash: if the mirror's main already contains the
+      # tag commit there is nothing to do, and otherwise an unforced push
+      # fast-forwards it. Any other failure (a token, the network, a main
+      # that moved in between) fails the step rather than reading as done.
+      #
+      # The other order is not covered: a later main run can displace a
+      # pending tag run in the same way, and then the tag is never mirrored
+      # and no release build starts. A tag run that shows as cancelled has
+      # to be re-run by hand.
       - name: Bring main up to the tag
         if: steps.configured.outputs.yes == 'true' && startsWith(github.ref, 'refs/tags/')
         env:
           MIRROR_REPO: ${{ secrets.MIRROR_REPO }}
           MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}
         run: |
-          git push \
-            "https://x-access-token:$MIRROR_TOKEN@github.com/$MIRROR_REPO.git" \
-            HEAD:main \
-            || echo "::notice::main on the mirror is already past $GITHUB_REF_NAME; left as it is"
+          mirror="https://x-access-token:$MIRROR_TOKEN@github.com/$MIRROR_REPO.git"
+          git fetch --no-tags "$mirror" +main:refs/mirror/main
+          if git merge-base --is-ancestor HEAD refs/mirror/main; then
+            echo "::notice::main on the mirror already contains $GITHUB_REF_NAME; left as it is"
+            exit 0
+          fi
+          git push "$mirror" HEAD:main
