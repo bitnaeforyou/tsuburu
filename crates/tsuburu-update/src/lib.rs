@@ -118,7 +118,7 @@ pub enum UpdateError {
     NoAsset(String),
     #[error("could not reach the releases: {0}")]
     Unreachable(String),
-    #[error("the releases answered {0}")]
+    #[error("the releases refused: {0}")]
     Refused(String),
     #[error("the release listing could not be read: {0}")]
     Unreadable(String),
