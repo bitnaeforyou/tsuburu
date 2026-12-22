@@ -150,14 +150,3 @@ fn urlencoding(value: &str) -> String {
         })
         .collect()
 }
-
-#[tokio::test]
-async fn only_a_backup_name_is_written() {
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["C:escaped.json", "notes.json:hidden", "run.bat", "page.html", ".hidden.json"] {
-        let uri = format!("/api/handoff?name={}", urlencoding(name));
-        let (status, _) = call(app(Some(dir.path().into())), "POST", &uri, Body::from("{}")).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{name} was taken");
-    }
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-}

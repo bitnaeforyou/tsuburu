@@ -130,6 +130,8 @@ mod tests {
         }
     }
 
+    /// Checked here rather than over HTTP: a name that got past this would be
+    /// written and handed over, which opens the file manager mid-test.
     #[test]
     fn anything_else_is_not_a_backup_name() {
         for name in [
