@@ -62,3 +62,62 @@ async fn a_page_that_hides_where_it_is_cannot_change_anything() {
         status("POST", "/api/refresh", &[("origin", "null"), ("content-type", "text/plain")]).await;
     assert_eq!(said, StatusCode::FORBIDDEN);
 }
+
+const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// The reads that make the server fetch, write or recognise something. A page
+/// elsewhere cannot read the answers, but it could still cause the work.
+fn reads_that_cause_work() -> Vec<String> {
+    vec![
+        "/api/search?q=x".into(),
+        "/api/cards?ids=1".into(),
+        "/api/words?q=x".into(),
+        "/api/gallery/1".into(),
+        "/api/artists/someone".into(),
+        "/api/series/something".into(),
+        "/api/dialogue/status".into(),
+        "/api/dialogue/phrase?q=x".into(),
+        "/api/dialogue/pack/check".into(),
+        "/api/downloads/search?q=x".into(),
+        "/api/downloads/1".into(),
+        format!("/img/{HASH}.avif"),
+        format!("/tn/{HASH}.avif"),
+        format!("/tn/wide/{HASH}.avif"),
+    ]
+}
+
+#[tokio::test]
+async fn a_page_elsewhere_cannot_make_the_server_do_work_by_reading() {
+    for uri in reads_that_cause_work() {
+        for site in ["cross-site", "same-site"] {
+            for method in ["GET", "HEAD"] {
+                let said = status(method, &uri, &[("sec-fetch-site", site)]).await;
+                assert_eq!(said, StatusCode::FORBIDDEN, "{method} {uri} from {site}");
+            }
+        }
+    }
+}
+
+/// The interface's own fetches and images are same-origin; a typed address
+/// or a bookmark is `none`; a client that is not a browser says nothing.
+#[tokio::test]
+async fn the_interface_and_the_reader_still_get_them() {
+    for uri in reads_that_cause_work() {
+        for headers in
+            [&[("sec-fetch-site", "same-origin")][..], &[("sec-fetch-site", "none")], &[]]
+        {
+            let said = status("GET", &uri, headers).await;
+            assert_ne!(said, StatusCode::FORBIDDEN, "GET {uri} with {headers:?}");
+        }
+    }
+}
+
+/// A link from somewhere else still opens the program, and reads that cause
+/// nothing stay open to anyone allowed to reach the server at all.
+#[tokio::test]
+async fn other_reads_are_left_alone() {
+    for uri in ["/", "/api/history", "/api/favorites", "/api/update", "/api/model"] {
+        let said = status("GET", uri, &[("sec-fetch-site", "cross-site")]).await;
+        assert_ne!(said, StatusCode::FORBIDDEN, "GET {uri}");
+    }
+}

@@ -59,14 +59,41 @@ pub async fn only_this_machine(
     }
 
     // A read cannot be replayed into a change, and the rule above is what
-    // stops one being read by somebody else.
-    if !matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS)
-        && !came_from_here(headers, host.as_deref())
-    {
+    // stops one being read by somebody else - except for the reads that set
+    // work going, which are held to the same rule as a change.
+    let is_read = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    let held =
+        !is_read || (*request.method() != Method::OPTIONS && causes_work(request.uri().path()));
+    if held && !came_from_here(headers, host.as_deref()) {
         return refuse("this only takes requests from its own pages").into_response();
     }
 
     next.run(request).await
+}
+
+/// Whether a read makes the server do something: fetch from hitomi or the
+/// embedder, write to the library or the snapshot, or recognise a page.
+///
+/// A page elsewhere cannot read what these answer, but an `<img>` pointed at
+/// one still sets the work going. The interface asks for all of them from its
+/// own origin, so holding them to [`came_from_here`] costs it nothing. Kept as
+/// a list rather than a prefix so a new read is a decision, not an accident.
+fn causes_work(path: &str) -> bool {
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    matches!(
+        segments.as_slice(),
+        ["api", "search" | "cards" | "words"]
+            | ["api", "gallery", _]
+            | ["api", "series", _]
+            | ["api", "dialogue", "status" | "phrase"]
+            | ["api", "dialogue", "pack", "check"]
+            | ["api", "downloads", "search"]
+            | ["img", _]
+            | ["tn", _]
+            | ["tn", "wide", _]
+    ) || matches!(segments.as_slice(), ["api", "artists", name] if *name != "following")
+        // Whether a work is downloaded shows in the status alone.
+        || matches!(segments.as_slice(), ["api", "downloads", id] if *id != "search")
 }
 
 /// Whether a request that changes something was made by this program's own
@@ -214,6 +241,41 @@ mod tests {
         let mut older = HeaderMap::new();
         older.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
         assert!(!came_from_here(&older, Some("127.0.0.1:8420")));
+    }
+
+    #[test]
+    fn the_reads_that_cause_work_are_named_one_by_one() {
+        for path in [
+            "/api/search",
+            "/api/cards",
+            "/api/words",
+            "/api/gallery/1",
+            "/api/artists/someone",
+            "/api/series/something",
+            "/api/dialogue/status",
+            "/api/dialogue/phrase",
+            "/api/dialogue/pack/check",
+            "/api/downloads/search",
+            "/api/downloads/1",
+            "/img/a.avif",
+            "/tn/a.avif",
+            "/tn/wide/a.avif",
+        ] {
+            assert!(causes_work(path), "{path}");
+        }
+        for path in [
+            "/",
+            "/index.html",
+            "/api/history",
+            "/api/favorites",
+            "/api/artists/following",
+            "/api/downloads",
+            "/api/dialogue/pack",
+            "/api/dialogue/shards/x.tsd",
+            "/api/update",
+        ] {
+            assert!(!causes_work(path), "{path}");
+        }
     }
 
     /// Another port on the same address is the same site to a browser, and
