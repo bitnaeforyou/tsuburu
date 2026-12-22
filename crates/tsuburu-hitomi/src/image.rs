@@ -213,6 +213,8 @@ pub fn image_url(cfg: &Config, gg: &GgMap, file: &GalleryFile) -> Result<String,
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_hash_is_sixty_four_lowercase_hex_digits() {
         assert!(is_image_hash(&"0123456789abcdef".repeat(4)));
@@ -221,8 +223,6 @@ mod tests {
             assert!(!is_image_hash(hash), "{hash:?}");
         }
     }
-
-    use super::*;
 
     fn file(hash: &str, hasavif: u8) -> GalleryFile {
         GalleryFile { hash: hash.into(), name: "001.jpg".into(), width: 1, height: 1, hasavif }
