@@ -377,7 +377,6 @@ jobs:
           heading="$(awk '{ line = $0; sub(/[ \t]+$/, "", line) } line == "## 한국어" { print NR; exit }' message.md)"
           : > notes.md
           if [ -n "$heading" ]; then
-            printf '한국어 안내는 아래에 있습니다.\n\n' >> notes.md
             head -n "$((heading - 1))" message.md >> notes.md
             tail -n "+$((heading + 1))" message.md | awk 'NF || started { started = 1; print }' > korean.md
           else
