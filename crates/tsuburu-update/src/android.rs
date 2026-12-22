@@ -82,23 +82,27 @@ fn ask(env: &mut JNIEnv, apk: &Path) -> Result<bool, String> {
     .map_err(|e| e.to_string())?;
     // Addressed to the system installer by name. Left implicit, any app that
     // claims the package type could be picked, and the read grant would hand
-    // it the package.
-    let installer = system_installer(env, &context, &intent)?;
-    let installer = text(env, &installer)?;
-    env.call_method(
-        &intent,
-        "setPackage",
-        "(Ljava/lang/String;)Landroid/content/Intent;",
-        &[JValue::Object(&installer)],
-    )
-    .map_err(|e| e.to_string())?;
+    // it the package. A phone that reports no system handler at all still
+    // gets the implicit intent, so it keeps receiving updates; the grant
+    // covers only this one package either way.
+    if let Some(installer) = system_installer(env, &context, &intent)? {
+        let installer = text(env, &installer)?;
+        env.call_method(
+            &intent,
+            "setPackage",
+            "(Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue::Object(&installer)],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     add_flags(env, &intent, GRANT_READ | NEW_TASK)?;
 
     start(env, &context, &intent)?;
     Ok(true)
 }
 
-/// The package of the installer that came with the phone.
+/// The package of the installer that came with the phone, if the phone
+/// reports one.
 ///
 /// Its name differs between vendors (`com.android.packageinstaller`,
 /// `com.google.android.packageinstaller`, ...), so it is asked for rather
@@ -108,7 +112,7 @@ fn system_installer(
     env: &mut JNIEnv,
     context: &JObject,
     intent: &JObject,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let packages = package_manager(env, context)?;
     let found = env
         .call_method(
@@ -123,15 +127,21 @@ fn system_installer(
         .call_method(&found, "size", "()I", &[])
         .and_then(|value| value.i())
         .map_err(|e| e.to_string())?;
-    if count == 0 {
-        return Err("this phone has no system installer to open the update with".into());
+    let mut names = Vec::new();
+    for index in 0..count {
+        names.push(handler_package(env, &found, index)?);
     }
-    let first = env
-        .call_method(&found, "get", "(I)Ljava/lang/Object;", &[JValue::Int(0)])
+    Ok(crate::system_installer_among(&names).map(str::to_owned))
+}
+
+/// The package name of the `index`th `ResolveInfo` in `found`.
+fn handler_package(env: &mut JNIEnv, found: &JObject, index: i32) -> Result<String, String> {
+    let resolved = env
+        .call_method(found, "get", "(I)Ljava/lang/Object;", &[JValue::Int(index)])
         .and_then(|value| value.l())
         .map_err(|e| e.to_string())?;
     let activity = env
-        .get_field(&first, "activityInfo", "Landroid/content/pm/ActivityInfo;")
+        .get_field(&resolved, "activityInfo", "Landroid/content/pm/ActivityInfo;")
         .and_then(|value| value.l())
         .map_err(|e| e.to_string())?;
     let name = env

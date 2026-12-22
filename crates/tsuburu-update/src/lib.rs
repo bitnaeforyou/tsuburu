@@ -287,6 +287,22 @@ fn package_name(version: &str) -> String {
     format!("tsuburu-{version}.apk")
 }
 
+/// Which of the system apps that open a package is the installer.
+///
+/// A vendor can ship more than one system handler for the package type (a
+/// file manager or store beside the installer), and the order they come back
+/// in is the resolver's, which nothing promises. The installer's package name
+/// ends the same way on AOSP, Google, Samsung and Xiaomi builds, so it is
+/// picked by that; failing it, the first system handler.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn system_installer_among(packages: &[String]) -> Option<&str> {
+    packages
+        .iter()
+        .find(|name| name.ends_with("packageinstaller"))
+        .or_else(|| packages.first())
+        .map(String::as_str)
+}
+
 /// The version a release's file names carry, if `name` is one that does:
 /// the phone packages, `tsuburu-<version>.apk` and
 /// `tsuburu-<version>-unsigned.ipa`.
@@ -991,6 +1007,30 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
     #[test]
     fn the_phone_package_is_the_one_for_the_version_offered() {
         assert_eq!(package_name("0.6.18"), "tsuburu-0.6.18.apk");
+    }
+
+    #[test]
+    fn the_package_installer_is_preferred_over_other_system_handlers() {
+        let found = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        for (names, chosen) in [
+            (found(&["com.android.packageinstaller"]), Some("com.android.packageinstaller")),
+            (
+                found(&["com.miui.fileexplorer", "com.miui.packageinstaller"]),
+                Some("com.miui.packageinstaller"),
+            ),
+            (
+                found(&["com.sec.android.app.myfiles", "com.samsung.android.packageinstaller"]),
+                Some("com.samsung.android.packageinstaller"),
+            ),
+            (
+                found(&["com.google.android.packageinstaller", "com.miui.packageinstaller"]),
+                Some("com.google.android.packageinstaller"),
+            ),
+            (found(&["com.vendor.store", "com.vendor.files"]), Some("com.vendor.store")),
+            (found(&[]), None),
+        ] {
+            assert_eq!(system_installer_among(&names), chosen, "{names:?}");
+        }
     }
 
     #[test]
