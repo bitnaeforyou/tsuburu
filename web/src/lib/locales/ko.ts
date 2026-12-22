@@ -130,6 +130,7 @@ export const ko: Messages = {
   'kind.artistcg': '작가 CG',
   'kind.gamecg': '게임 CG',
   'kind.imageset': '이미지 모음',
+  'kind.anime': '애니메이션',
 
   'card.unavailable': '불러올 수 없음',
   'card.unlisted': 'hitomi 목록에 없음',

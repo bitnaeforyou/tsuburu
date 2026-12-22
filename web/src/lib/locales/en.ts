@@ -131,6 +131,7 @@ export const en = {
   'kind.artistcg': 'Artist CG',
   'kind.gamecg': 'Game CG',
   'kind.imageset': 'Image set',
+  'kind.anime': 'Anime',
 
   'card.unavailable': 'unavailable',
   'card.unlisted': 'not listed on hitomi',

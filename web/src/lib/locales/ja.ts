@@ -130,6 +130,7 @@ export const ja: Messages = {
   'kind.artistcg': '作家CG',
   'kind.gamecg': 'ゲームCG',
   'kind.imageset': '画像集',
+  'kind.anime': 'アニメ',
 
   'card.unavailable': '取得できません',
   'card.unlisted': 'hitomi の一覧にない',
