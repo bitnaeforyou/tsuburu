@@ -63,6 +63,32 @@ async fn a_page_that_hides_where_it_is_cannot_change_anything() {
     assert_eq!(said, StatusCode::FORBIDDEN);
 }
 
+/// A `null` origin is taken for a JSON body only because no other page can
+/// send one without asking first, so that question must never be answered yes.
+#[tokio::test]
+async fn a_preflight_is_never_approved() {
+    let asked = [
+        ("access-control-request-method", "POST"),
+        ("access-control-request-headers", "content-type"),
+    ];
+    for extra in [
+        &[("origin", "null")][..],
+        &[("origin", "http://evil.example")],
+        &[("origin", "http://127.0.0.1:8420"), ("sec-fetch-site", "same-origin")],
+        &[],
+    ] {
+        for uri in ["/api/refresh", "/api/favorites/1", "/"] {
+            let headers = [&asked[..], extra].concat();
+            let said = headers_of_method("OPTIONS", uri, &headers).await;
+            let approved: Vec<_> = said
+                .keys()
+                .filter(|name| name.as_str().starts_with("access-control-allow-"))
+                .collect();
+            assert!(approved.is_empty(), "OPTIONS {uri} with {extra:?} answered {approved:?}");
+        }
+    }
+}
+
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// The reads that make the server fetch, write or recognise something. A page
@@ -156,7 +182,15 @@ async fn other_reads_are_left_alone() {
 }
 
 async fn headers_of(uri: &str, headers: &[(&str, &str)]) -> axum::http::HeaderMap {
-    let mut request = Request::builder().uri(uri).header(header::HOST, HOST);
+    headers_of_method("GET", uri, headers).await
+}
+
+async fn headers_of_method(
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> axum::http::HeaderMap {
+    let mut request = Request::builder().method(method).uri(uri).header(header::HOST, HOST);
     for (name, value) in headers {
         request = request.header(*name, *value);
     }

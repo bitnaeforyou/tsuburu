@@ -150,8 +150,12 @@ const ITS_OWN_PAGES_OR_THE_READER: &[&str] = &["same-origin", "none"];
 /// another site.
 ///
 /// An `Origin` that names nobody (`null`) is a browser hiding where the page
-/// is, which a page on another site can ask for. It is taken only for a body
-/// no page can send to another origin without a preflight.
+/// is: a sandboxed frame, or a form or `no-cors` request under `no-referrer`.
+/// A page on another site can ask for that, so it is taken only for a body no
+/// page can send to another origin without a preflight. The interface's own
+/// `fetch` runs in `cors` mode, which sends the real origin even under
+/// `no-referrer` (Fetch, "append a request `Origin` header"); the exception
+/// stays as a fallback for older WebKit.
 fn came_from_here(headers: &HeaderMap, host: Option<&str>, accepted: &[&str]) -> bool {
     if let Some(site) = headers.get("sec-fetch-site") {
         return site.to_str().is_ok_and(|site| accepted.contains(&site.trim()));
@@ -168,6 +172,10 @@ fn came_from_here(headers: &HeaderMap, host: Option<&str>, accepted: &[&str]) ->
 /// Whether the body is of a kind a browser sends to another origin only after
 /// asking it first. This server answers no such question, so a request that
 /// carries one was sent by a page of its own.
+///
+/// That holds only while no preflight is ever approved: one
+/// `Access-Control-Allow-*` header in this server would let another site send
+/// these bodies with a `null` origin.
 fn needs_preflight(headers: &HeaderMap) -> bool {
     let Some(kind) = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) else {
         return false;
@@ -350,10 +358,9 @@ mod tests {
         assert!(!came_from_here(&headers, Some("127.0.0.1:8420"), ITS_OWN_PAGES));
     }
 
-    /// This program's own page sets `no-referrer`, and a browser without
-    /// Fetch Metadata may then say `null` for its own requests too. What it
-    /// sends is JSON or raw bytes, which no other page can send without
-    /// asking first - and this server never says yes to that question.
+    /// A browser that sends neither Fetch Metadata nor a real origin for a
+    /// JSON or raw-bytes body: no other page can send those without asking
+    /// first, and this server never says yes to that question.
     #[test]
     fn a_request_no_other_page_could_send_is_taken_without_an_origin() {
         let mut headers = HeaderMap::new();
