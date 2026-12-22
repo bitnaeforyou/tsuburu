@@ -35,7 +35,7 @@ pub enum ShardError {
     Corrupt(String),
     #[error("shard hash does not match its name")]
     HashMismatch,
-    #[error("shard unpacks to more than this will take in: {0}")]
+    #[error("shard is past what this will take in: {0}")]
     TooBig(Bound),
     /// Raised by [`Shard::encode`], which knows the range, so whoever
     /// publishes the corpus can see which one outgrew the bounds.
@@ -403,5 +403,12 @@ mod tests {
         let mut future = sample().encode().unwrap();
         future[4..6].copy_from_slice(&99u16.to_be_bytes());
         assert!(matches!(Shard::decode(&future), Err(ShardError::NewerVersion(99))));
+    }
+
+    #[test]
+    fn a_reader_refusal_says_more_than_once() {
+        let text = ShardError::TooBig(Bound::Strings).to_string();
+        assert_eq!(text.matches("more than").count(), 1, "{text}");
+        assert!(text.contains(&MAX_STRINGS.to_string()), "{text}");
     }
 }
