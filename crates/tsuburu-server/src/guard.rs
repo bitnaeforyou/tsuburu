@@ -20,16 +20,19 @@
 //! corpus fetched. Browsers say where such a request came from, so anything
 //! that changes something has to come from here.
 //!
-//! The first of those holds only while this is a program on your machine.
-//! Somebody who started it with `--host 0.0.0.0` has put it on a network on
-//! purpose, usually behind a proxy that gives it a name; refusing that name
-//! is refusing what they asked for. [`Reach`] is how the server says which
-//! of the two it is.
+//! On loopback only loopback addresses and `localhost` are taken. Somebody
+//! who started it with `--host 0.0.0.0` has put it on a network on purpose,
+//! and it is opened there by its LAN address; any address is taken then,
+//! since none can be rebound. A name still can, so one is taken only when
+//! whoever started the server listed it ([`AllowedHosts`]), usually the name
+//! a reverse proxy in front of it forwards. [`Reach`] is how the server says
+//! which of the two it is.
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use std::sync::Arc;
 
 /// Who can open this server, as the person who started it decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,14 +40,58 @@ pub enum Reach {
     /// Bound to a loopback address: the only thing that can reach it is a
     /// program on this machine, and a name pointed here is a trick.
     ThisMachine,
-    /// Bound wider, so it is meant to be opened from somewhere else and
-    /// will arrive under whatever name that somewhere uses. Only `0.0.0.0`
-    /// and `[::]` are refused as a `Host`; see [`Area`] for what stays open.
+    /// Bound wider, so it is meant to be opened from somewhere else. Any IP
+    /// address but `0.0.0.0` and `[::]` is taken as a `Host`, and so are
+    /// `localhost` and the [`AllowedHosts`]; see [`Area`] for what stays open.
     Network,
 }
 
-pub async fn only_this_machine(
-    State(reach): State<Reach>,
+/// The names besides an address and `localhost` that a server under
+/// [`Reach::Network`] answers to, as whoever started it listed them.
+///
+/// Compared without case and without the port. A trailing dot is not
+/// removed, as it is not for `localhost`: `tsuburu.lan.` is allowed only if
+/// it is listed that way. Under [`Reach::ThisMachine`] these change nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AllowedHosts(Arc<[String]>);
+
+impl AllowedHosts {
+    /// Takes the names as given, trimmed and lower-cased; empty ones are
+    /// dropped.
+    pub fn new<I, S>(names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Self(
+            names
+                .into_iter()
+                .map(|name| name.as_ref().trim().to_ascii_lowercase())
+                .filter(|name| !name.is_empty())
+                .collect(),
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether the host of `authority`, already lower-cased, is listed.
+    fn admits(&self, authority: &str) -> bool {
+        let host = host_of(authority);
+        self.0.iter().any(|name| name == host)
+    }
+}
+
+/// What [`only_this_machine`] judges a `Host` by.
+#[derive(Debug, Clone)]
+pub(crate) struct Admission {
+    pub(crate) reach: Reach,
+    pub(crate) allowed_hosts: AllowedHosts,
+}
+
+pub(crate) async fn only_this_machine(
+    State(admission): State<Admission>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -53,19 +100,10 @@ pub async fn only_this_machine(
     // a browser, which is the only thing either of these guards is about.
     let host = authority(headers, header::HOST)
         .or_else(|| request.uri().authority().map(|a| a.as_str().to_ascii_lowercase()));
-    if let Some(host) = &host {
-        let refusal = match reach {
-            Reach::ThisMachine if !reachable_by_name(host) => Some(
-                "this server answers only to this machine's own loopback address or localhost; \
-                 a forwarded or LAN address is refused"
-                    .to_string(),
-            ),
-            Reach::Network if is_unspecified(host) => Some(open_instead_of_unspecified(host)),
-            _ => None,
-        };
-        if let Some(why) = refusal {
-            return refuse(&why).into_response();
-        }
+    if let Some(host) = &host
+        && let Some(why) = host_refusal(&admission, host)
+    {
+        return refuse(&why).into_response();
     }
 
     let is_read = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
@@ -82,6 +120,27 @@ pub async fn only_this_machine(
     }
 
     next.run(request).await
+}
+
+/// Why a request for the lower-cased `host` is refused, if it is.
+fn host_refusal(admission: &Admission, host: &str) -> Option<String> {
+    match admission.reach {
+        Reach::ThisMachine if !reachable_by_name(host) => Some(
+            "this server answers only to this machine's own loopback address or localhost; \
+             a forwarded or LAN address is refused"
+                .to_string(),
+        ),
+        Reach::ThisMachine => None,
+        Reach::Network if is_unspecified(host) => Some(open_instead_of_unspecified(host)),
+        Reach::Network if is_address_or_localhost(host) => None,
+        Reach::Network if admission.allowed_hosts.admits(host) => None,
+        Reach::Network => Some(
+            "this server answers to an IP address or localhost, and to a name only if it was \
+             started with --allow-host <name> or with the name in TSUBURU_ALLOW_HOSTS \
+             (comma-separated)"
+                .to_string(),
+        ),
+    }
 }
 
 /// Keeps every answer out of other pages' frames and out of content sniffing.
@@ -123,11 +182,12 @@ pub async fn forbid_framing(mut response: Response) -> Response {
 /// told from a client that is not a browser. Under [`Reach::ThisMachine`]
 /// only loopback and `localhost` get this far, and one case stays open:
 /// WebKit before 16.4, which sends no Fetch Metadata to any address. Under
-/// [`Reach::Network`] `0.0.0.0` and `[::]` are refused before this, and that
-/// case stays open together with a plain-HTTP address or name that is not
-/// loopback, which is how the container is usually opened on a local
-/// network. Such reads stay open until the server hands its pages a per-run
-/// token; changes are still held to the `Origin` comparison there.
+/// [`Reach::Network`] `0.0.0.0`, `[::]` and names nobody listed are refused
+/// before this, and that case stays open together with a plain-HTTP address
+/// or listed name that is not loopback, which is how the container is
+/// usually opened on a local network. Such reads stay open until the server
+/// hands its pages a per-run token; changes are still held to the `Origin`
+/// comparison there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Area {
     Api,
@@ -243,6 +303,13 @@ fn reachable_by_name(authority: &str) -> bool {
     host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Whether `authority` is an IP address, which no page can rebind, or
+/// `localhost`, which is not resolved on the network.
+fn is_address_or_localhost(authority: &str) -> bool {
+    let host = host_of(authority);
+    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok()
+}
+
 /// Whether `authority` is `0.0.0.0` or `[::]`, which a connection can be made
 /// to but no page can sensibly be opened at, so nobody types it on purpose.
 /// The IPv4-mapped spelling of `0.0.0.0` counts too.
@@ -348,18 +415,40 @@ mod tests {
         assert!(!reachable_by_name("127.0.0.1.evil.example"));
     }
 
-    /// The reason this was reported: a copy behind a reverse proxy is
-    /// reached by the name the proxy answers to, and refusing that refuses
-    /// the setup somebody deliberately built.
-    #[test]
-    fn a_server_on_a_network_answers_to_the_name_it_was_given() {
-        assert!(names_refused(Reach::ThisMachine));
-        assert!(!names_refused(Reach::Network));
+    fn admission(reach: Reach, names: &[&str]) -> Admission {
+        Admission { reach, allowed_hosts: AllowedHosts::new(names) }
     }
 
-    fn names_refused(reach: Reach) -> bool {
-        // What the guard does with a name, without standing a server up.
-        reach == Reach::ThisMachine && !reachable_by_name("tsuburu.example.com")
+    /// A copy behind a reverse proxy is reached by the name the proxy
+    /// answers to; that name is taken once it is listed, and only on a
+    /// network.
+    #[test]
+    fn a_server_on_a_network_answers_to_the_name_it_was_given() {
+        let listed = admission(Reach::Network, &["tsuburu.example.com"]);
+        assert!(host_refusal(&listed, "tsuburu.example.com").is_none());
+        assert!(host_refusal(&listed, "tsuburu.example.com:443").is_none());
+        assert!(host_refusal(&admission(Reach::Network, &[]), "tsuburu.example.com").is_some());
+        let on_loopback = admission(Reach::ThisMachine, &["tsuburu.example.com"]);
+        assert!(host_refusal(&on_loopback, "tsuburu.example.com").is_some());
+    }
+
+    #[test]
+    fn a_listed_name_is_kept_trimmed_and_lower_cased() {
+        let allowed = AllowedHosts::new([" Tsuburu.LAN ", "", "  "]);
+        assert_eq!(allowed, AllowedHosts::new(["tsuburu.lan"]));
+        assert!(allowed.admits("tsuburu.lan:8420"));
+        assert!(!allowed.admits("tsuburu.lan."));
+        assert!(!allowed.admits("x.tsuburu.lan"));
+    }
+
+    #[test]
+    fn any_address_is_one_no_page_can_rebind() {
+        for host in ["192.168.1.5:8420", "[fe80::1]:8420", "[fe80::1]", "10.0.0.2", "localhost"] {
+            assert!(is_address_or_localhost(host), "{host}");
+        }
+        for host in ["rebind.example", "localhost.", "127.0.0.1.rebind.example", "[fe80::1%en0]"] {
+            assert!(!is_address_or_localhost(host), "{host}");
+        }
     }
 
     /// A proxy forwards its own `Host`, so `Origin` and `Host` disagree for

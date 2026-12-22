@@ -10,8 +10,8 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use tsuburu_fetch::{FetchConfig, HttpFetcher};
 use tsuburu_hitomi::Config;
-use tsuburu_server::guard::Reach;
-use tsuburu_server::{AppState, router};
+use tsuburu_server::guard::{AllowedHosts, Reach};
+use tsuburu_server::{AppState, router_with_allowed_hosts};
 use wiremock::MockServer;
 
 const HOST: &str = "127.0.0.1:8420";
@@ -22,6 +22,10 @@ async fn app() -> (axum::Router, MockServer) {
 }
 
 async fn app_reached_by(reach: Reach) -> (axum::Router, MockServer) {
+    app_allowing(reach, &[]).await
+}
+
+async fn app_allowing(reach: Reach, names: &[&str]) -> (axum::Router, MockServer) {
     let hitomi = MockServer::start().await;
     let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
     let cfg = Config {
@@ -33,7 +37,16 @@ async fn app_reached_by(reach: Reach) -> (axum::Router, MockServer) {
         content_domain: format!("localhost:{}", hitomi.address().port()),
         ..Config::default()
     };
-    (router(Arc::new(AppState::new(fetcher, cfg)), reach), hitomi)
+    let state = Arc::new(AppState::new(fetcher, cfg));
+    (router_with_allowed_hosts(state, reach, AllowedHosts::new(names)), hitomi)
+}
+
+/// The response to a plain read of `path` under `host`, as a browser that
+/// sends no Fetch Metadata would make it.
+async fn read_as(app: &axum::Router, host: &str, path: &str) -> axum::response::Response {
+    let request =
+        Request::builder().uri(path).header(header::HOST, host).body(Body::empty()).unwrap();
+    app.clone().oneshot(request).await.unwrap()
 }
 
 async fn respond(request: Request<Body>) -> axum::response::Response {
@@ -325,8 +338,7 @@ async fn an_unspecified_address_is_told_what_to_open_instead() {
 
 /// Nobody can open a page at `0.0.0.0` or `[::]` on purpose, yet a connection
 /// there reaches a listener on loopback, and browsers send no Fetch Metadata
-/// to it. A server put on a network keeps every name it is given but not
-/// these.
+/// to it. A server put on a network keeps every other address.
 #[tokio::test]
 async fn a_server_on_a_network_refuses_an_unspecified_address() {
     let (app, _hitomi) = app_reached_by(Reach::Network).await;
@@ -342,7 +354,7 @@ async fn a_server_on_a_network_refuses_an_unspecified_address() {
             assert_eq!(said, StatusCode::FORBIDDEN, "{host} {path}");
         }
     }
-    for host in ["tsuburu.example.com", "192.168.1.5:8420", "127.0.0.1:8420"] {
+    for host in ["192.168.1.5:8420", "127.0.0.1:8420"] {
         let request = Request::builder()
             .uri("/api/history")
             .header(header::HOST, host)
@@ -351,4 +363,79 @@ async fn a_server_on_a_network_refuses_an_unspecified_address() {
         let said = app.clone().oneshot(request).await.unwrap().status();
         assert_ne!(said, StatusCode::FORBIDDEN, "{host}");
     }
+}
+
+/// A rebinding page reaches a server on a network as easily as one on
+/// loopback: its name is pointed at the LAN address instead. An address
+/// cannot be rebound, so a server on a network answers to addresses and
+/// `localhost`, and to a name only when it was told that name.
+#[tokio::test]
+async fn a_server_on_a_network_refuses_a_name_it_was_not_given() {
+    let (app, _hitomi) = app_reached_by(Reach::Network).await;
+    let paths = ["/", "/api/history", &format!("/img/{HASH}.avif"), &format!("/tn/{HASH}.avif")];
+    for host in ["rebind.example", "rebind.example:8420", "tsuburu.example.com"] {
+        for path in paths {
+            let response = read_as(&app, host, path).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host} {path}");
+            let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let text = String::from_utf8(body.to_vec()).unwrap();
+            assert!(text.contains("--allow-host <name>"), "{host}: {text}");
+            assert!(text.contains("TSUBURU_ALLOW_HOSTS"), "{host}: {text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_server_on_a_network_answers_to_any_address_and_localhost() {
+    let (app, _hitomi) = app_reached_by(Reach::Network).await;
+    for host in [
+        "192.168.1.5:8420",
+        "192.168.1.5",
+        "[fe80::1]:8420",
+        "[fe80::1]",
+        "10.0.0.2",
+        "localhost:8420",
+        "LOCALHOST",
+        "127.0.0.1:8420",
+    ] {
+        let said = read_as(&app, host, "/api/history").await.status();
+        assert_ne!(said, StatusCode::FORBIDDEN, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn a_server_on_a_network_answers_to_a_name_it_was_given() {
+    let (app, _hitomi) = app_allowing(Reach::Network, &["tsuburu.lan"]).await;
+    for host in ["tsuburu.lan", "TSUBURU.LAN:8420", "tsuburu.lan:443"] {
+        let said = read_as(&app, host, "/api/history").await.status();
+        assert_ne!(said, StatusCode::FORBIDDEN, "{host}");
+    }
+    for host in ["other.lan", "tsuburu.lan.rebind.example", "0.0.0.0:8420"] {
+        let said = read_as(&app, host, "/api/history").await.status();
+        assert_eq!(said, StatusCode::FORBIDDEN, "{host}");
+    }
+}
+
+/// The existing loopback rule does not strip a trailing dot (`localhost.` is
+/// refused there), and neither does this one: a name is allowed as written.
+#[tokio::test]
+async fn a_trailing_dot_makes_a_different_name() {
+    let (app, _hitomi) = app_allowing(Reach::Network, &["tsuburu.lan"]).await;
+    for host in ["tsuburu.lan.", "localhost.:8420"] {
+        let said = read_as(&app, host, "/api/history").await.status();
+        assert_eq!(said, StatusCode::FORBIDDEN, "{host}");
+    }
+}
+
+/// Allowing a name is for a server put on a network; one on loopback keeps
+/// answering to loopback addresses and `localhost` only.
+#[tokio::test]
+async fn an_allowed_name_does_not_open_a_server_on_this_machine() {
+    let (app, _hitomi) = app_allowing(Reach::ThisMachine, &["tsuburu.lan"]).await;
+    for host in ["tsuburu.lan", "tsuburu.lan:8420", "192.168.1.5:8420"] {
+        let said = read_as(&app, host, "/api/history").await.status();
+        assert_eq!(said, StatusCode::FORBIDDEN, "{host}");
+    }
+    let said = read_as(&app, HOST, "/api/history").await.status();
+    assert_ne!(said, StatusCode::FORBIDDEN);
 }
