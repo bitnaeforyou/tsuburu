@@ -274,6 +274,18 @@ async fn unknown_term_returns_an_empty_page() {
     assert_eq!(body["ids"], serde_json::json!([]));
 }
 
+/// hitomi answers 404 for a tag it keeps no list for; the stub has none for
+/// this one, and wiremock answers 404 for anything it was not given.
+#[tokio::test]
+async fn a_tag_hitomi_does_not_have_is_an_empty_page() {
+    let server = hitomi_stub().await;
+    let (status, body) = get_json(app(&server), "/api/search?q=female:zz_no_such_tag_qx").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["ids"], serde_json::json!([]));
+}
+
 #[tokio::test]
 async fn cards_summarise_galleries_without_exposing_hitomi() {
     let server = hitomi_stub().await;
