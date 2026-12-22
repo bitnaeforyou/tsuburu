@@ -183,13 +183,33 @@ fn host_refusal(admission: &Admission, host: &str) -> Option<String> {
         Reach::Network if is_unspecified(host) => Some(open_instead_of_unspecified(host)),
         Reach::Network if is_address_or_localhost(host) => None,
         Reach::Network if admission.allowed_hosts.admits(host) => None,
-        Reach::Network => Some(
-            "this server answers to an IP address or localhost, and to a name only if it was \
-             started with --allow-host <name> or with the name in TSUBURU_ALLOW_HOSTS \
-             (comma-separated)"
-                .to_string(),
-        ),
+        Reach::Network => Some(match shown_name(host) {
+            Some(name) => format!("refused the name {name}: {NAME_NOT_ALLOWED}"),
+            None => NAME_NOT_ALLOWED.to_string(),
+        }),
     }
+}
+
+/// Why a name is refused under [`Reach::Network`]. The README quotes it.
+const NAME_NOT_ALLOWED: &str = "this server answers to an IP address or localhost, and to a name \
+     only if it was started with --allow-host <name> or with the name in TSUBURU_ALLOW_HOSTS \
+     (comma-separated)";
+
+/// How much of a refused name is repeated back; a `Host` can be as long as
+/// the client likes.
+const SHOWN_NAME_LIMIT: usize = 64;
+
+/// The host of `authority` as it can be shown in a refusal: cut to
+/// [`SHOWN_NAME_LIMIT`], and only if it is printable ASCII.
+fn shown_name(authority: &str) -> Option<String> {
+    let host = host_of(authority);
+    if host.is_empty() || !host.chars().all(|c| c.is_ascii_graphic()) {
+        return None;
+    }
+    Some(match host.get(..SHOWN_NAME_LIMIT) {
+        Some(cut) if cut.len() < host.len() => format!("{cut}..."),
+        _ => host.to_string(),
+    })
 }
 
 /// Keeps every answer out of other pages' frames and out of content sniffing.
@@ -518,6 +538,19 @@ mod tests {
             assert!(text.contains("tsuburu.example.lan"), "{entry}: {text}");
         }
         assert!(AllowedHosts::parse(["xn--l8j5f.lan", "my_app", "10.0.0.2"]).is_ok());
+    }
+
+    #[test]
+    fn a_refusal_says_which_name_was_refused() {
+        let why = host_refusal(&admission(Reach::Network, &[]), "tsuburu:8420").unwrap();
+        assert_eq!(why, format!("refused the name tsuburu: {NAME_NOT_ALLOWED}"));
+
+        let long = "a".repeat(200);
+        let why = host_refusal(&admission(Reach::Network, &[]), &long).unwrap();
+        assert!(why.starts_with(&format!("refused the name {}...: ", "a".repeat(64))), "{why}");
+
+        let why = host_refusal(&admission(Reach::Network, &[]), "bad\u{7}name").unwrap();
+        assert_eq!(why, NAME_NOT_ALLOWED);
     }
 
     #[test]

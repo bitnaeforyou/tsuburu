@@ -373,12 +373,17 @@ async fn a_server_on_a_network_refuses_an_unspecified_address() {
 async fn a_server_on_a_network_refuses_a_name_it_was_not_given() {
     let (app, _hitomi) = app_reached_by(Reach::Network).await;
     let paths = ["/", "/api/history", &format!("/img/{HASH}.avif"), &format!("/tn/{HASH}.avif")];
-    for host in ["rebind.example", "rebind.example:8420", "tsuburu.example.com"] {
+    for (host, name) in [
+        ("rebind.example", "rebind.example"),
+        ("rebind.example:8420", "rebind.example"),
+        ("tsuburu.example.com", "tsuburu.example.com"),
+    ] {
         for path in paths {
             let response = read_as(&app, host, path).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host} {path}");
             let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
             let text = String::from_utf8(body.to_vec()).unwrap();
+            assert!(text.starts_with(&format!("refused the name {name}: ")), "{host}: {text}");
             assert!(text.contains("--allow-host <name>"), "{host}: {text}");
             assert!(text.contains("TSUBURU_ALLOW_HOSTS"), "{host}: {text}");
         }
