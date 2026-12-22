@@ -1122,15 +1122,16 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
     /// rate finishes however long it takes in all.
     #[tokio::test]
     async fn a_slow_but_steady_transfer_finishes() {
-        let url = trickling(10, 100, Duration::from_millis(100), 1000).await;
+        let url = trickling(25, 100, Duration::from_millis(100), 2500).await;
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("tsuburu.zip");
         // Ten times the gap, so a busy test runner pausing this task does not
-        // read as a stall.
+        // read as a stall, and well short of the 2.5 s the transfer takes, so
+        // a window that never restarted would cut it.
         let updater = Updater::with_pace(Pace { window: Duration::from_secs(1), ..quick_pace() });
 
-        updater.fetch_at_most(&url, &to, 1000).await.unwrap();
-        assert_eq!(std::fs::read(&to).unwrap().len(), 1000);
+        updater.fetch_at_most(&url, &to, 2500).await.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap().len(), 2500);
     }
 
     #[tokio::test]
