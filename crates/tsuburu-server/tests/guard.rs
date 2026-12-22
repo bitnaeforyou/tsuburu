@@ -121,3 +121,26 @@ async fn other_reads_are_left_alone() {
         assert_ne!(said, StatusCode::FORBIDDEN, "GET {uri}");
     }
 }
+
+async fn headers_of(uri: &str, headers: &[(&str, &str)]) -> axum::http::HeaderMap {
+    let mut request = Request::builder().uri(uri).header(header::HOST, HOST);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    app().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().headers().clone()
+}
+
+/// Nothing may show this program inside a frame of its own: a click there
+/// would be the program's own request, which the guard lets through.
+#[tokio::test]
+async fn no_page_may_frame_the_program() {
+    let refused = [("sec-fetch-site", "cross-site")];
+    for (uri, headers) in
+        [("/", &[][..]), ("/api/update", &[]), ("/api/model", &[]), ("/api/cards?ids=1", &refused)]
+    {
+        let said = headers_of(uri, headers).await;
+        assert_eq!(said.get("x-frame-options").unwrap(), "DENY", "{uri}");
+        assert_eq!(said.get("content-security-policy").unwrap(), "frame-ancestors 'none'", "{uri}");
+        assert_eq!(said.get("x-content-type-options").unwrap(), "nosniff", "{uri}");
+    }
+}

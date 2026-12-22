@@ -26,7 +26,7 @@
 //! of the two it is.
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -69,6 +69,23 @@ pub async fn only_this_machine(
     }
 
     next.run(request).await
+}
+
+/// Keeps every answer out of other pages' frames and out of content sniffing.
+///
+/// A framed copy of the interface would make the reader's clicks this
+/// program's own requests, which [`only_this_machine`] has to let through.
+/// Only `frame-ancestors` for now: a full policy for scripts and styles would
+/// have to be checked against everything the interface loads.
+pub async fn forbid_framing(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    response
 }
 
 /// Whether a read makes the server do something: fetch from hitomi or the

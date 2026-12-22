@@ -104,6 +104,7 @@ pub fn router(state: Arc<AppState>, reach: guard::Reach) -> Router {
         .route("/tn/wide/{file}", get(proxy::wide_thumbnail))
         .fallback(assets::serve)
         .layer(axum::middleware::from_fn_with_state(reach, guard::only_this_machine))
+        .layer(axum::middleware::map_response(guard::forbid_framing))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
