@@ -61,19 +61,24 @@ pub const UNPACKED_LIMIT: u64 = 256 * 1024 * 1024;
 ///
 /// The byte cap alone does not bound memory: an empty line is three bytes of
 /// JSON and a 24-byte `String` once parsed, so a shard at the byte cap could
-/// come to gigabytes. The largest published shard holds about 3.8 million;
-/// this allows over twice that.
-const MAX_STRINGS: usize = 10_000_000;
+/// come to gigabytes. The largest published shard holds about 3.83 million
+/// by this count; this allows a little over twice that. At the bound a
+/// hostile shard of empty lines still builds about 200 MB of `String`s, and
+/// up to half again while the vector holding them grows: about what a real
+/// shard twice the largest published one would take, which is the price of
+/// taking real shards at all.
+const MAX_STRINGS: usize = 8_000_000;
 
 /// The most arrays and objects a shard may hold.
 ///
 /// Derived structs read from JSON arrays as well as objects, so a page can
 /// be written with no strings at all; this bounds the entries and pages
 /// themselves. Each entry and each page opens at least one array or object
-/// in either form, and the largest published shard holds about 146 thousand
-/// pages, so about 300 thousand of these; two million leaves room for a
-/// shard several times that while keeping a hostile one to tens of
-/// megabytes once parsed.
+/// in either form. The largest published shard holds about 325 thousand of
+/// these (measured, brackets inside lines included), so two million leaves
+/// room for one six times its size and caps a hostile shard at about a
+/// million pages. Memory as a whole is bounded by this and [`MAX_STRINGS`]
+/// together, not by either alone.
 const MAX_CONTAINERS: usize = 2_000_000;
 
 impl Shard {
@@ -171,7 +176,10 @@ mod tests {
     /// JSON and a whole `String` in memory.
     #[test]
     fn a_shard_of_more_lines_than_this_will_hold_is_refused() {
-        let lines = MAX_STRINGS + 1_000_000;
+        // Measured by the same quote count `decode` uses, on the largest
+        // published shard (ids 900000-999999).
+        const LARGEST_PUBLISHED: usize = 3_825_000;
+        let lines = LARGEST_PUBLISHED * 2 + 500_000;
         let mut json = Vec::with_capacity(lines * 3 + 128);
         json.extend_from_slice(
             br#"{"first_id":0,"last_id":0,"entries":[{"gallery_id":1,"pages":[{"page":0,"lines":["#,
