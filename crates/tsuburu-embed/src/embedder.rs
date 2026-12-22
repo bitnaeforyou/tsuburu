@@ -24,6 +24,14 @@ pub enum EmbedderError {
     TooNarrow { got: usize, want: usize },
 }
 
+/// The model the index was built with, which is what a phrase must be asked of.
+pub const INDEX_MODEL: &str = "Qwen3-Embedding-4B";
+
+/// How wide the index's vectors are; a reply is truncated to this.
+pub const INDEX_DIMS: usize = 1024;
+
+/// Where one phrase is sent. There is deliberately no default: an address
+/// nobody chose is not one to send a reader's text to.
 #[derive(Debug, Clone)]
 pub struct EmbedderConfig {
     /// An OpenAI-shaped endpoint, e.g. `http://127.0.0.1:8080/v1/embeddings`.
@@ -31,16 +39,6 @@ pub struct EmbedderConfig {
     pub model: String,
     /// Width the index expects; the reply is truncated to it.
     pub dims: usize,
-}
-
-impl Default for EmbedderConfig {
-    fn default() -> Self {
-        Self {
-            url: "http://127.0.0.1:8080/v1/embeddings".into(),
-            model: "Qwen3-Embedding-4B".into(),
-            dims: 1024,
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -135,7 +133,12 @@ mod tests {
 
     #[test]
     fn the_request_names_the_model_and_the_text() {
-        let body = request_body(&EmbedderConfig::default(), "구급차라도");
+        let config = EmbedderConfig {
+            url: "http://127.0.0.1:1/v1/embeddings".into(),
+            model: INDEX_MODEL.into(),
+            dims: INDEX_DIMS,
+        };
+        let body = request_body(&config, "구급차라도");
         assert!(body.contains("Qwen3-Embedding-4B"));
         assert!(body.contains("구급차라도"));
     }

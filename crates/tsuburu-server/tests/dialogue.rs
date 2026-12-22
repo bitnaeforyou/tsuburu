@@ -587,3 +587,116 @@ async fn a_hunt_narrowed_by_something_that_is_not_a_plain_word_is_rejected() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
 }
+
+/// A dialogue store with one read page's vector in it, so phrase search gets
+/// as far as asking for the phrase's vector.
+fn store_with_a_vector(dir: &tempfile::TempDir) -> Arc<DialogueStore> {
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    store.put_vector(7, 0, &[0.1f32; 1024]).unwrap();
+    store
+}
+
+fn app_with_model(
+    store: Arc<DialogueStore>,
+    model: Arc<tsuburu_embed::runner::Runner>,
+) -> axum::Router {
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let cfg =
+        Config { scheme: "http".into(), ltn_domain: "127.0.0.1:9".into(), ..Config::default() };
+    let state = AppState::full(fetcher, cfg, None, None).with_dialogue(store).with_model(model);
+    router(Arc::new(state), Reach::ThisMachine)
+}
+
+async fn embedding_server(expected: u64) -> wiremock::MockServer {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/embeddings"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "data": [{ "embedding": vec![0.1f32; 1024] }] }),
+            ),
+        )
+        .expect(expected)
+        .mount(&server)
+        .await;
+    server
+}
+
+/// With the model off and no server saved there is nowhere to send a phrase,
+/// and none is assumed: the reader is told, and nothing leaves.
+#[tokio::test]
+async fn phrase_search_with_no_model_and_no_saved_server_sends_nothing() {
+    let unrelated = embedding_server(0).await;
+    // The address an implicit default would pick, watched when it is free.
+    let default_port = std::net::TcpListener::bind("127.0.0.1:8080").ok();
+    if let Some(listener) = &default_port {
+        listener.set_nonblocking(true).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_model(store_with_a_vector(&dir), tsuburu_embed::runner::Runner::new(None));
+
+    let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
+
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(body["code"], "no_embedder", "{body}");
+    if let Some(listener) = &default_port {
+        assert!(listener.accept().is_err(), "a request reached 127.0.0.1:8080");
+    }
+    unrelated.verify().await;
+}
+
+#[tokio::test]
+async fn the_saved_page_shows_an_empty_address_when_nothing_was_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_model(store_with_a_vector(&dir), tsuburu_embed::runner::Runner::new(None));
+
+    let (status, body) = call(app, "GET", "/api/dialogue/pack", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["url"], "", "{body}");
+}
+
+#[tokio::test]
+async fn phrase_search_asks_the_saved_server() {
+    let saved = embedding_server(1).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_a_vector(&dir);
+    let settings = serde_json::json!({
+        "url": format!("{}/v1/embeddings", saved.uri()),
+        "model": "Qwen3-Embedding-4B",
+    });
+    store.set_embedder(&settings.to_string()).unwrap();
+    let app = app_with_model(store, tsuburu_embed::runner::Runner::new(None));
+
+    let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    saved.verify().await;
+}
+
+#[tokio::test]
+async fn phrase_search_asks_the_running_model_with_its_key() {
+    let model = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/embeddings"))
+        .and(wiremock::matchers::header("authorization", "Bearer fake-key"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "data": [{ "embedding": vec![0.1f32; 1024] }] }),
+            ),
+        )
+        .expect(1)
+        .mount(&model)
+        .await;
+    let port = model.address().port();
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_model(
+        store_with_a_vector(&dir),
+        tsuburu_embed::runner::Runner::serving_at(port, "fake-key"),
+    );
+
+    let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    model.verify().await;
+}

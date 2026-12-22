@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tsuburu_dialogue::{Counts, DialogueStore, Hit, ImportSummary, Priority, Shard};
+use tsuburu_embed::embedder::INDEX_MODEL;
 use tsuburu_embed::runner::Progress;
 
 use crate::error::{ApiError, ErrorKind};
@@ -521,41 +522,27 @@ pub struct EmbedderSettings {
     pub model: String,
 }
 
-impl Default for EmbedderSettings {
-    fn default() -> Self {
-        let d = tsuburu_embed::embedder::EmbedderConfig::default();
-        Self { url: d.url, model: d.model }
-    }
+/// The server a reader saved, if they saved one.
+fn stored_embedder(store: &DialogueStore) -> Option<EmbedderSettings> {
+    store.embedder().ok().flatten().and_then(|json| serde_json::from_str(&json).ok())
 }
 
-fn stored_embedder(store: &DialogueStore) -> EmbedderSettings {
-    store
-        .embedder()
-        .ok()
-        .flatten()
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default()
-}
-
-/// Where to send a phrase to be turned into a vector.
-///
-/// The model tsuburu fetched and is running answers for itself; the stored
-/// address is only for someone who would rather run their own.
-/// Where to turn a phrase into a vector.
+/// Where to turn a phrase into a vector, or why there is nowhere.
 ///
 /// The model this program runs answers on a port it picks at the time, so it
 /// is asked for its address rather than assumed. While it is coming up there
 /// is no address to have - and falling back to whatever was saved before the
 /// switch existed meant blaming the network for a port nobody chose. Once the
-/// switch is on, the model is the answer or the reason there isn't one.
+/// switch is on, the model is the answer or the reason there isn't one. With
+/// it off, only a server the reader saved is asked; none is assumed.
 fn embedder_settings(
     state: &AppState,
     store: &DialogueStore,
 ) -> Result<EmbedderSettings, ApiError> {
-    let mut settings = stored_embedder(store);
+    let stored = stored_embedder(store);
     if let Some(url) = state.model.url() {
-        settings.url = url;
-        return Ok(settings);
+        let model = stored.map_or_else(|| INDEX_MODEL.to_string(), |saved| saved.model);
+        return Ok(EmbedderSettings { url, model });
     }
     if state.model.wanted() {
         return Err(match state.model.progress() {
@@ -576,13 +563,22 @@ fn embedder_settings(
             },
         });
     }
-    Ok(settings)
+    stored.ok_or_else(|| ApiError {
+        error: ErrorKind::Unsupported,
+        message: "there is no model to match meanings with: switch the model on or save an \
+                  embedding server"
+            .into(),
+        code: Some("no_embedder"),
+    })
 }
 
 pub async fn get_embedder(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<EmbedderSettings>, ApiError> {
-    Ok(Json(stored_embedder(dialogue(&state)?)))
+    // Nothing saved reads as an empty address for the form to fill in.
+    let saved = stored_embedder(dialogue(&state)?)
+        .unwrap_or_else(|| EmbedderSettings { url: String::new(), model: INDEX_MODEL.into() });
+    Ok(Json(saved))
 }
 
 pub async fn set_embedder(
@@ -752,7 +748,7 @@ pub async fn phrase(
                 .map_err(|message| ApiError { error: ErrorKind::Storage, message, code: None })?
         }
         // What the model is asked for, which is what the stored vectors are.
-        None => tsuburu_embed::embedder::EmbedderConfig::default().dims,
+        None => tsuburu_embed::embedder::INDEX_DIMS,
     };
     let query = embed(&state, &settings, &params.q, dims).await?;
     let (home, hidden) = (state.home().await, state.hidden().await);

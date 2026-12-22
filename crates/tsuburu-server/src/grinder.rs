@@ -325,7 +325,7 @@ impl Grinder {
         }
         let Ok(Some(json)) = self.store.embedder() else { return };
         // The setting holds the address and the model; the width is the
-        // index's, which is what the default carries. Read as the type that
+        // index's. Read as the type that
         // writes it, so a third field cannot be added there and silently not
         // arrive here.
         let Ok(saved) = serde_json::from_str::<crate::dialogue::EmbedderSettings>(&json) else {
@@ -334,7 +334,7 @@ impl Grinder {
         let config = tsuburu_embed::embedder::EmbedderConfig {
             url: self.embedder_url(saved.url),
             model: saved.model,
-            ..Default::default()
+            dims: tsuburu_embed::embedder::INDEX_DIMS,
         };
         let body = tsuburu_embed::embedder::request_body(&config, text);
         let key = self.embedder_key(&config.url);
