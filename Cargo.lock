@@ -2446,6 +2446,7 @@ name = "tsuburu-embed"
 version = "0.6.18"
 dependencies = [
  "futures-util",
+ "getrandom 0.3.4",
  "libc",
  "memmap2",
  "reqwest",

@@ -312,6 +312,11 @@ impl Grinder {
             .unwrap_or(saved)
     }
 
+    /// The key for `url`, if it is the model this program runs.
+    fn embedder_key(&self, url: &str) -> Option<String> {
+        self.running_model.read().ok()?.as_ref()?.key_for(url)
+    }
+
     async fn embed_read_page(&self, gallery: i32, page: u16, text: &str) {
         let Ok(Some(json)) = self.store.embedder() else { return };
         // The setting holds the address and the model; the width is the
@@ -327,7 +332,8 @@ impl Grinder {
             ..Default::default()
         };
         let body = tsuburu_embed::embedder::request_body(&config, text);
-        let reply = match self.fetcher.post_json(&config.url, &body).await {
+        let key = self.embedder_key(&config.url);
+        let reply = match self.fetcher.post_json(&config.url, &body, key.as_deref()).await {
             Ok(reply) => reply,
             Err(err) => {
                 tracing::debug!(gallery, page, %err, "no embedding server for a read page");

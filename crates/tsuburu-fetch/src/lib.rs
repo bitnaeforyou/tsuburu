@@ -207,16 +207,23 @@ impl HttpFetcher {
     }
 
     /// Posts JSON and returns the body. Used for the embedding endpoint,
-    /// which is the user's own server rather than hitomi.
-    pub async fn post_json(&self, url: &str, body: &str) -> Result<String, FetchError> {
-        let response = self
+    /// which is the user's own server rather than hitomi. `bearer` is the
+    /// key the model server this program runs asks for.
+    pub async fn post_json(
+        &self,
+        url: &str,
+        body: &str,
+        bearer: Option<&str>,
+    ) -> Result<String, FetchError> {
+        let mut request = self
             .client
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body.to_string())
-            .send()
-            .await
-            .map_err(|e| FetchError::Network(e.to_string()))?;
+            .body(body.to_string());
+        if let Some(key) = bearer {
+            request = request.bearer_auth(key);
+        }
+        let response = request.send().await.map_err(|e| FetchError::Network(e.to_string()))?;
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(FetchError::Status(status));
@@ -389,6 +396,25 @@ mod tests {
         let fetcher = HttpFetcher::new(FetchConfig::default()).unwrap();
         let got = fetcher.get_range(&format!("{}/x", server.uri()), 3..7).await.unwrap();
         assert_eq!(got, b"3456");
+    }
+
+    #[tokio::test]
+    async fn a_post_carries_the_key_it_is_given_and_none_otherwise() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::header("authorization", "Bearer k"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("ok"))
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+
+        let fetcher = HttpFetcher::new(FetchConfig::default()).unwrap();
+        let url = format!("{}/v1/embeddings", server.uri());
+        assert_eq!(fetcher.post_json(&url, "{}", Some("k")).await.unwrap(), "ok");
+        assert!(matches!(fetcher.post_json(&url, "{}", None).await, Err(FetchError::Status(401))));
     }
 
     #[test]

@@ -611,15 +611,19 @@ async fn embed(
         dims,
     };
     let body = tsuburu_embed::embedder::request_body(&config, text);
-    let reply = state.fetcher.post_json(&config.url, &body).await.map_err(|err| ApiError {
-        error: ErrorKind::Network,
-        message: format!(
-            "could not reach the model at {} ({err}). Turn \"say it in your own words\" \
+    let key = state.model.key_for(&config.url);
+    let reply =
+        state.fetcher.post_json(&config.url, &body, key.as_deref()).await.map_err(|err| {
+            ApiError {
+                error: ErrorKind::Network,
+                message: format!(
+                    "could not reach the model at {} ({err}). Turn \"say it in your own words\" \
              off and back on in settings.",
-            config.url
-        ),
-        code: Some("embedder_unreachable"),
-    })?;
+                    config.url
+                ),
+                code: Some("embedder_unreachable"),
+            }
+        })?;
     tsuburu_embed::embedder::parse_embedding(&reply, dims).map_err(|e| ApiError {
         error: ErrorKind::Network,
         message: e.to_string(),

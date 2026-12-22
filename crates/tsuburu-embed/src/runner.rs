@@ -110,7 +110,7 @@ pub struct Runner {
     dir: Option<PathBuf>,
     progress: Mutex<Progress>,
     child: Mutex<Option<Child>>,
-    port: Mutex<Option<u16>>,
+    serving: Mutex<Option<Serving>>,
     client: reqwest::Client,
     /// The bring-up that is running, so switching the model off stops it.
     /// Without this, saying no left two and a half gigabytes still coming
@@ -124,7 +124,7 @@ impl Runner {
             dir,
             progress: Mutex::new(Progress::Off),
             child: Mutex::new(None),
-            port: Mutex::new(None),
+            serving: Mutex::new(None),
             client: reqwest::Client::builder()
                 .user_agent(concat!("tsuburu/", env!("CARGO_PKG_VERSION")))
                 // A stalled connection with no deadline left the fetch
@@ -144,9 +144,19 @@ impl Runner {
 
     /// The endpoint to embed against, once there is one.
     pub fn url(&self) -> Option<String> {
-        let port = (*self.port.lock().ok()?)?;
+        let port = self.serving.lock().ok()?.as_ref()?.port;
         matches!(self.progress(), Progress::Ready)
             .then(|| format!("http://127.0.0.1:{port}/v1/embeddings"))
+    }
+
+    /// The key to send with a request to `url`, if `url` is the model this
+    /// program runs. Any other address is somebody else's server and is not
+    /// handed the key.
+    pub fn key_for(&self, url: &str) -> Option<String> {
+        if self.url().as_deref() != Some(url) {
+            return None;
+        }
+        self.serving.lock().ok()?.as_ref().map(|serving| serving.key.clone())
     }
 
     /// Whether the switch should be drawn at all: a build exists for this
@@ -230,8 +240,8 @@ impl Runner {
         {
             let _ = child.start_kill();
         }
-        if let Ok(mut port) = self.port.lock() {
-            *port = None;
+        if let Ok(mut serving) = self.serving.lock() {
+            *serving = None;
         }
         self.set(Progress::Off);
     }
@@ -409,9 +419,13 @@ impl Runner {
 
     async fn start(self: &Arc<Self>, server: &Path, model: &Path) -> Result<(), RunError> {
         let port = free_port().ok_or_else(|| RunError::Start("no free port".into()))?;
+        let key = fresh_key().map_err(|e| RunError::Start(e.to_string()))?;
         let mut command = Command::new(server);
         alone(&mut command);
         let child = command
+            // In the environment rather than on the command line, where every
+            // account on the machine can read it in the process list.
+            .env(API_KEY_VARIABLE, &key)
             .arg("-m")
             .arg(model)
             .args(["--host", "127.0.0.1"])
@@ -433,8 +447,8 @@ impl Runner {
         {
             let _ = old.start_kill();
         }
-        if let Ok(mut held) = self.port.lock() {
-            *held = Some(port);
+        if let Ok(mut held) = self.serving.lock() {
+            *held = Some(Serving { port, key });
         }
 
         // Reading four billion parameters off a disk takes a while, and how
@@ -597,6 +611,26 @@ fn unpacked_from(server: &Path, dir: &Path, sha256: &str) -> bool {
 /// after the reader had decided they wanted it.
 fn supported() -> bool {
     server_asset().is_some()
+}
+
+/// Where the running model server answers, and the key it asks for.
+///
+/// The server listens on loopback, where any local process and any web page
+/// that guesses the port can reach it. A key made for each run and known only
+/// to this program makes it answer nobody else. `/health` stays open, which
+/// is what the start-up wait polls.
+struct Serving {
+    port: u16,
+    key: String,
+}
+
+/// llama.cpp's server reads `--api-key` from this variable as well.
+const API_KEY_VARIABLE: &str = "LLAMA_API_KEY";
+
+fn fresh_key() -> Result<String, getrandom::Error> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn free_port() -> Option<u16> {
@@ -852,6 +886,58 @@ mod tests {
 
         std::fs::write(&file, b"hello, again").unwrap();
         assert!(!verified_before(&file, HELLO));
+    }
+
+    /// The model server is told its key through the environment, where only
+    /// the owner of the process can read it, and never on its command line.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_model_server_is_started_with_a_key_of_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let said = dir.path().join("said");
+        let server = dir.path().join("llama-server");
+        std::fs::write(
+            &server,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n%s\\n' \"${API_KEY_VARIABLE}\" \"$*\" > '{}'\n",
+                said.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let runner = Runner::new(Some(dir.path().to_path_buf()));
+        let stopped = runner.start(&server, &dir.path().join("weights.gguf")).await;
+        assert!(matches!(stopped, Err(RunError::Start(_))), "{stopped:?}");
+
+        let said = std::fs::read_to_string(&said).unwrap();
+        let (key, args) = said.split_once('\n').unwrap();
+        let held = runner.serving.lock().unwrap().as_ref().map(|s| s.key.clone()).unwrap();
+        assert_eq!(key, held);
+        assert_eq!(key.len(), 64);
+        assert!(!args.contains(key));
+        assert!(args.contains("--host 127.0.0.1"), "{args}");
+    }
+
+    #[test]
+    fn the_key_goes_only_to_the_model_this_program_runs() {
+        let runner = Runner::new(None);
+        *runner.serving.lock().unwrap() = Some(Serving { port: 4321, key: "k".into() });
+        runner.set(Progress::Ready);
+
+        assert_eq!(runner.key_for("http://127.0.0.1:4321/v1/embeddings").as_deref(), Some("k"));
+        assert_eq!(runner.key_for("http://127.0.0.1:8080/v1/embeddings"), None);
+        assert_eq!(runner.key_for("https://example.com/v1/embeddings"), None);
+
+        runner.disable();
+        assert_eq!(runner.key_for("http://127.0.0.1:4321/v1/embeddings"), None);
+    }
+
+    #[test]
+    fn each_run_has_a_different_key() {
+        assert_ne!(fresh_key().unwrap(), fresh_key().unwrap());
     }
 
     #[test]
