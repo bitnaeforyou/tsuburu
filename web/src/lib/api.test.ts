@@ -23,7 +23,7 @@ describe('finding among downloads', () => {
 describe('refreshing', () => {
   // A POST a browser could send cross-site without asking first is refused
   // by the server when it cannot tell where the request came from.
-  test('posts JSON rather than a body any page could send', async () => {
+  test('declares JSON rather than a type any page could send', async () => {
     const fetched = vi.fn(async (_path: string, _init?: RequestInit) => new Response(null, { status: 204 }))
     vi.stubGlobal('fetch', fetched)
 
@@ -32,7 +32,6 @@ describe('refreshing', () => {
     const init = fetched.mock.calls[0][1]
     expect(init?.method).toBe('POST')
     expect(new Headers(init?.headers).get('content-type')).toBe('application/json')
-    expect(JSON.parse(String(init?.body))).toEqual({})
   })
 })
 

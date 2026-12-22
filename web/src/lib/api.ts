@@ -125,14 +125,14 @@ export type SearchParams = {
 /// Answered from memory, a search made an hour ago still shows what hitomi
 /// held an hour ago. This is what the reload on the search screen presses.
 ///
-/// It goes as JSON, though the server reads no body: a bodiless POST is one
-/// any page could make cross-site without the browser asking first, which the
-/// server refuses when nothing says where the request came from.
+/// It declares a JSON content type though it sends no body: a POST without
+/// one, or with a type a form could send, is one any page could make
+/// cross-site without the browser asking first, which the server refuses
+/// when nothing says where the request came from.
 export async function refresh(): Promise<void> {
   await fetch('/api/refresh', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: '{}',
   })
 }
 
