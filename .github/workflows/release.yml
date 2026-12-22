@@ -360,11 +360,21 @@ jobs:
           # published as "chore: 0.6.1" - an empty body is better than a wrong
           # one, and the table below still gets written either way.
           if [ "$(git cat-file -t "$GITHUB_REF_NAME")" = tag ]; then
-            git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
+            git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > message.md
           else
             echo "::warning::$GITHUB_REF_NAME carries no notes"
-            : > notes.md
+            : > message.md
           fi
+          # The message is bilingual: English first, then the same notes under
+          # a line that is exactly `## 한국어`. Each half gets the download
+          # guide in its own language, so the Korean one is not left pointing
+          # at English instructions.
+          awk '$0 == "## 한국어" { exit } { print }' message.md > notes.md
+          awk 'seen && (NF || started) { started = 1; print } $0 == "## 한국어" { seen = 1 }' message.md > korean.md
+          # The public README, wherever this runs: the private side publishes
+          # a release too, and its own address would be a dead link to anyone
+          # reading it.
+          readme_ko="$(sed -n 's/^repository = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)/blob/main/README.ko.md#install"
           cat >> notes.md <<'TAIL'
 
           ---
@@ -383,8 +393,10 @@ jobs:
           | **iPhone** | `…unsigned.ipa` | sign it yourself, below |
 
           These builds are not signed, so each system warns once the first
-          time. Windows: *More info → Run anyway*. macOS: right-click
-          `Start tsuburu.command` and choose *Open*.
+          time. Windows: *More info → Run anyway*. macOS: open
+          `Start tsuburu.command` once, then *System Settings › Privacy &
+          Security › Open Anyway* within about an hour; on macOS 14 and
+          earlier, right-click it and choose *Open*.
 
           The iPhone package is not signed by anybody, because Apple only lets
           an app be signed by an Apple account and ours would not work for
@@ -408,6 +420,54 @@ jobs:
 
           </details>
           TAIL
+          if grep -qx '## 한국어' message.md; then
+          printf '\n## 한국어\n\n' >> notes.md
+          cat korean.md >> notes.md
+          cat >> notes.md <<'TAIL'
+
+          ---
+
+          컴퓨터에 맞는 파일을 받아 열고, 안에 든 `START-HERE.txt`를 읽으세요.
+          설치되는 것은 없습니다.
+
+          | | 받을 파일 | 그다음 |
+          | :-- | :-- | :-- |
+          | **Windows** | `…windows-msvc.zip` | `tsuburu.exe` 더블클릭 |
+          | **Mac** (M1 이상) | `…aarch64-apple-darwin.zip` | `Start tsuburu.command` 더블클릭 |
+          | **Mac** (인텔) | `…x86_64-apple-darwin.zip` | `Start tsuburu.command` 더블클릭 |
+          | **Linux** | `…linux-gnu.tar.gz` | `start.sh` 실행 |
+          | **Docker** | `compose.yaml` | `docker compose pull && docker compose up -d` |
+          | **Android** | `tsuburu-….apk` | 폰에서 열고 설치 허용 |
+          | **iPhone** | `…unsigned.ipa` | 직접 서명, 아래 참고 |
+
+          코드 서명이 없는 빌드라 처음 한 번 경고가 뜹니다. Windows: *추가
+          정보 → 실행*. macOS: `Start tsuburu.command`를 한 번 연 뒤 1시간
+          안에 *시스템 설정 › 개인정보 보호 및 보안 › 그래도 열기*. macOS 14
+          이하라면 마우스 오른쪽 버튼으로 클릭하고 *열기*.
+
+          iPhone 패키지는 누구의 서명도 없습니다. Apple은 Apple 계정으로만
+          앱을 서명하게 하고, 저희 계정의 서명은 여러분 기기에서 통하지
+          않습니다. 폰의 **AltStore**나 **SideStore**, 또는 컴퓨터의
+          **Sideloadly**로 본인 계정으로 서명하세요. 무료 Apple ID는 7일마다,
+          유료는 1년마다 다시 서명해야 합니다.
+
+          <details>
+          <summary><code>SHA256SUMS</code> 두 파일은 무엇인가요</summary>
+
+          tsuburu가 업데이트가 진짜인지 아는 방법입니다. `SHA256SUMS`는 위
+          파일 각각의 값을, `SHA256SUMS.sig`는 이 계정에 한 번도 올라온 적
+          없는 키로 그 목록을 서명한 것입니다. 프로그램은 자기를 교체하기
+          전에 둘 다 확인하므로, 배포 계정을 빼앗는 것만으로는 다른
+          tsuburu를 넘길 수 없습니다. 직접 확인하려면:
+
+          ```
+          shasum -a 256 -c SHA256SUMS --ignore-missing
+          ```
+
+          </details>
+          TAIL
+          printf '\n[그림이 있는 설치 안내](%s)\n' "$readme_ko" >> notes.md
+          fi
 
       - uses: softprops/action-gh-release@v2
         with:
