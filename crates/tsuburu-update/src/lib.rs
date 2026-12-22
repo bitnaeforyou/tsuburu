@@ -235,20 +235,25 @@ fn signed_by_publisher(listing: &[u8], signature: &[u8]) -> Result<(), UpdateErr
 /// in memory whole.
 fn digest_of(path: &Path) -> Result<String, UpdateError> {
     use sha2::{Digest, Sha256};
-    use std::io::Read;
 
     let failed = |e: std::io::Error| UpdateError::Replace(e.to_string());
     let mut file = std::fs::File::open(path).map_err(failed)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 1 << 20];
-    loop {
-        let read = file.read(&mut buffer).map_err(failed)?;
-        if read == 0 {
-            break;
+    // sha2 0.11 no longer implements `io::Write`; `io::copy` brings its own
+    // buffer and retries an interrupted read.
+    struct Hashing(Sha256);
+    impl std::io::Write for Hashing {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
         }
-        hasher.update(&buffer[..read]);
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
-    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+
+    let mut hashing = Hashing(Sha256::new());
+    std::io::copy(&mut file, &mut hashing).map_err(failed)?;
+    Ok(hashing.0.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Whether `there` is a later version than `here`.
