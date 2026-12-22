@@ -7,7 +7,7 @@
 //! 100바이트만 읽으면 된다.
 
 use crate::Config;
-use crate::fetcher::Fetcher;
+use crate::fetcher::{FetchError, Fetcher};
 use crate::index::SearchError;
 use std::collections::HashSet;
 
@@ -116,6 +116,20 @@ impl Config {
     pub fn name_list_url(&self, namespace: &str, name: &str, language: &str) -> String {
         let escaped = name.to_lowercase().replace(' ', "%20");
         self.nozomi_url(&format!("{namespace}/{escaped}-{language}.nozomi"))
+    }
+}
+
+/// Reads a term's own list as no works when hitomi has no list of that name.
+///
+/// hitomi answers 404 for a tag, artist or series it does not carry, and in
+/// a language a name has no works in, which is an answer, the same one a bare
+/// word missing from the index gives. Every other failure is hitomi not
+/// answering and stays an error. Only for [`Config::term_list_url`] lists:
+/// a sort or type list that is gone is not "nothing found".
+pub fn missing_term_is_empty<T: Default>(read: Result<T, SearchError>) -> Result<T, SearchError> {
+    match read {
+        Err(SearchError::Fetch(FetchError::Status(404))) => Ok(T::default()),
+        other => other,
     }
 }
 

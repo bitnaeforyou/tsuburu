@@ -182,7 +182,8 @@ async fn search_word(
     // A term that names who it is about, or an artist, has no key in the
     // index; hitomi keeps it as a list instead.
     if let Some(url) = cfg.term_list_url(&word.to_lowercase(), "all") {
-        let mut ids = nozomi::decode_ids(&nozomi::all_ids(fetcher, &url).await?);
+        let listed = nozomi::missing_term_is_empty(nozomi::all_ids(fetcher, &url).await)?;
+        let mut ids = nozomi::decode_ids(&listed);
         if let Some(limit) = limit {
             ids.truncate(limit);
         }
@@ -276,8 +277,11 @@ pub async fn search_page(
         // A list is already in the order this wants, so a page of it is a
         // couple of hundred bytes rather than the whole of it.
         if let Some(url) = cfg.term_list_url(&term.to_lowercase(), language) {
-            let total = nozomi::count_without(fetcher, &url, hidden).await?;
-            let ids = nozomi::page_without(fetcher, &url, hidden, offset, limit).await?;
+            let total =
+                nozomi::missing_term_is_empty(nozomi::count_without(fetcher, &url, hidden).await)?;
+            let ids = nozomi::missing_term_is_empty(
+                nozomi::page_without(fetcher, &url, hidden, offset, limit).await,
+            )?;
             return Ok(SearchPage { total, ids });
         }
         let key = hash_term(&term.to_lowercase());
@@ -301,13 +305,7 @@ pub async fn search_page(
     };
     let mut ids = match &language_list {
         Some(url) => {
-            let listed = match nozomi::all_ids(fetcher, url).await {
-                Ok(bytes) => bytes,
-                // hitomi has no list for a name with no works in that
-                // language; that is an empty answer, as the date order gives.
-                Err(SearchError::Fetch(FetchError::Status(404))) => Vec::new(),
-                Err(err) => return Err(err),
-            };
+            let listed = nozomi::missing_term_is_empty(nozomi::all_ids(fetcher, url).await)?;
             let mut ids = nozomi::decode_ids(&listed);
             for term in &query.exclude {
                 ids = difference(&ids, &search_term(fetcher, cfg, version, term, None).await?);
