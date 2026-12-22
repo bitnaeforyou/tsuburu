@@ -82,8 +82,15 @@ const MAX_STRINGS: usize = 8_000_000;
 const MAX_CONTAINERS: usize = 2_000_000;
 
 impl Shard {
+    /// Packs the shard into its file form.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::TooBig`] when the shard is past what [`Shard::decode`]
+    /// takes, so no file is written that an installed reader would refuse.
     pub fn encode(&self) -> Result<Vec<u8>, ShardError> {
         let json = serde_json::to_vec(self).map_err(|e| ShardError::Corrupt(e.to_string()))?;
+        check_bounds(&json)?;
         let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
         encoder.write_all(&json).map_err(|e| ShardError::Corrupt(e.to_string()))?;
         let body = encoder.finish().map_err(|e| ShardError::Corrupt(e.to_string()))?;
@@ -110,20 +117,8 @@ impl Shard {
         let mut json = Vec::new();
         let mut room = DeflateDecoder::new(&bytes[6..]).take(UNPACKED_LIMIT + 1);
         room.read_to_end(&mut json).map_err(|e| ShardError::Corrupt(e.to_string()))?;
-        if json.len() as u64 > UNPACKED_LIMIT {
-            return Err(ShardError::TooBig);
-        }
-        // Counted before anything is built. Every string has two quotes; an
-        // escaped quote inside one only makes this count higher.
-        if memchr::memchr_iter(b'"', &json).count() / 2 > MAX_STRINGS {
-            return Err(ShardError::TooBig);
-        }
-        // A bracket inside a line is counted too, which only makes this
-        // stricter.
-        let containers = memchr::memchr2_iter(b'[', b'{', &json).count();
-        if containers > MAX_CONTAINERS {
-            return Err(ShardError::TooBig);
-        }
+        // Counted before anything is built.
+        check_bounds(&json)?;
         serde_json::from_slice(&json).map_err(|e| ShardError::Corrupt(e.to_string()))
     }
 
@@ -143,6 +138,24 @@ impl Shard {
         }
         Self::decode(bytes)
     }
+}
+
+/// Refuses unpacked shard JSON past [`UNPACKED_LIMIT`], [`MAX_STRINGS`] or
+/// [`MAX_CONTAINERS`]. Writers and readers share it, so the two cannot drift.
+fn check_bounds(json: &[u8]) -> Result<(), ShardError> {
+    if json.len() as u64 > UNPACKED_LIMIT {
+        return Err(ShardError::TooBig);
+    }
+    // Every string has two quotes; an escaped quote inside one only makes
+    // this count higher.
+    if memchr::memchr_iter(b'"', json).count() / 2 > MAX_STRINGS {
+        return Err(ShardError::TooBig);
+    }
+    // A bracket inside a line is counted too, which only makes this stricter.
+    if memchr::memchr2_iter(b'[', b'{', json).count() > MAX_CONTAINERS {
+        return Err(ShardError::TooBig);
+    }
+    Ok(())
 }
 
 fn short_hash(bytes: &[u8]) -> String {
@@ -172,25 +185,34 @@ mod tests {
     }
     use super::*;
 
-    /// Small in JSON, large once parsed: an empty line is three bytes of
-    /// JSON and a whole `String` in memory.
-    #[test]
-    fn a_shard_of_more_lines_than_this_will_hold_is_refused() {
-        // Measured by the same quote count `decode` uses, on the largest
-        // published shard (ids 900000-999999).
-        const LARGEST_PUBLISHED: usize = 3_825_000;
-        let lines = LARGEST_PUBLISHED * 2 + 500_000;
-        let mut json = Vec::with_capacity(lines * 3 + 128);
+    /// Measured by the same counts `decode` uses, on the largest published
+    /// shard (ids 900000-999999): 3,824,753 strings and 325,297 containers.
+    const LARGEST_PUBLISHED_STRINGS: usize = 3_825_000;
+    const LARGEST_PUBLISHED_CONTAINERS: usize = 325_000;
+
+    /// A packed shard of one gallery whose `pages` share `lines` empty lines.
+    /// Each page adds two containers and two keys; the shard itself adds four
+    /// containers and five keys.
+    fn packed_shard_of_empty_lines(pages: usize, lines: usize) -> Vec<u8> {
+        let mut json = Vec::with_capacity(lines * 3 + pages * 24 + 128);
         json.extend_from_slice(
-            br#"{"first_id":0,"last_id":0,"entries":[{"gallery_id":1,"pages":[{"page":0,"lines":["#,
+            br#"{"first_id":0,"last_id":0,"entries":[{"gallery_id":1,"pages":["#,
         );
-        for at in 0..lines {
-            if at > 0 {
+        for page in 0..pages {
+            if page > 0 {
                 json.push(b',');
             }
-            json.extend_from_slice(br#""""#);
+            json.extend_from_slice(br#"{"page":0,"lines":["#);
+            let here = lines / pages + usize::from(page < lines % pages);
+            for at in 0..here {
+                if at > 0 {
+                    json.push(b',');
+                }
+                json.extend_from_slice(br#""""#);
+            }
+            json.extend_from_slice(b"]}");
         }
-        json.extend_from_slice(b"]}]}]}");
+        json.extend_from_slice(b"]}]}");
         assert!((json.len() as u64) < UNPACKED_LIMIT, "under the byte cap on its own");
 
         let mut out = Vec::new();
@@ -199,7 +221,53 @@ mod tests {
         let mut packer = DeflateEncoder::new(Vec::new(), Compression::fast());
         packer.write_all(&json).unwrap();
         out.extend_from_slice(&packer.finish().unwrap());
+        out
+    }
+
+    /// Small in JSON, large once parsed: an empty line is three bytes of
+    /// JSON and a whole `String` in memory.
+    #[test]
+    fn a_shard_of_more_lines_than_this_will_hold_is_refused() {
+        let out = packed_shard_of_empty_lines(1, LARGEST_PUBLISHED_STRINGS * 2 + 500_000);
         assert!(matches!(Shard::decode(&out), Err(ShardError::TooBig)));
+    }
+
+    /// The bounds hold hostile shards off only as long as the real ones still
+    /// fit; a cut below the largest published shard would stop the corpus
+    /// fetch at it.
+    #[test]
+    fn a_shard_the_size_of_the_largest_published_one_is_taken_and_written() {
+        let pages = LARGEST_PUBLISHED_CONTAINERS / 2;
+        let lines = LARGEST_PUBLISHED_STRINGS - 5 - pages * 2;
+        let out = packed_shard_of_empty_lines(pages, lines);
+        let shard = Shard::decode(&out).expect("a real-sized shard is taken");
+        assert_eq!(shard.entries[0].pages.len(), pages);
+        shard.encode().expect("and can be written again");
+    }
+
+    /// A producer held to the same bounds as every reader cannot publish a
+    /// shard no installed reader will take.
+    #[test]
+    fn a_shard_past_what_readers_take_is_not_written() {
+        let lines = Shard {
+            first_id: 0,
+            last_id: 0,
+            entries: vec![ShardEntry {
+                gallery_id: 1,
+                pages: vec![PageText { page: 0, lines: vec![String::new(); MAX_STRINGS] }],
+            }],
+        };
+        assert!(matches!(lines.encode(), Err(ShardError::TooBig)));
+
+        let pages = Shard {
+            first_id: 0,
+            last_id: 0,
+            entries: vec![ShardEntry {
+                gallery_id: 1,
+                pages: vec![PageText { page: 0, lines: Vec::new() }; MAX_CONTAINERS / 2],
+            }],
+        };
+        assert!(matches!(pages.encode(), Err(ShardError::TooBig)));
     }
 
     /// Structs may also be written as JSON arrays, which need no strings at
