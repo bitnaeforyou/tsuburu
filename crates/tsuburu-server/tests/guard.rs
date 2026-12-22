@@ -1,8 +1,8 @@
 //! Which requests the server takes, judged by the headers a browser adds.
 //!
-//! Nothing here reaches hitomi: the configured address refuses connections,
-//! so a request the guard lets through fails further in, and only whether it
-//! was turned away at the door (403) is asserted.
+//! Nothing here reaches hitomi: a stub that answers 404 to everything stands
+//! in for it, so a request the guard lets through fails quickly further in,
+//! and only whether it was turned away at the door (403) is asserted.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -12,14 +12,25 @@ use tsuburu_fetch::{FetchConfig, HttpFetcher};
 use tsuburu_hitomi::Config;
 use tsuburu_server::guard::Reach;
 use tsuburu_server::{AppState, router};
+use wiremock::MockServer;
 
 const HOST: &str = "127.0.0.1:8420";
 
-fn app() -> axum::Router {
+/// The stub has to outlive the request, so it is handed back beside the app.
+async fn app() -> (axum::Router, MockServer) {
+    let hitomi = MockServer::start().await;
     let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
-    let cfg =
-        Config { scheme: "http".into(), ltn_domain: "127.0.0.1:9".into(), ..Config::default() };
-    router(Arc::new(AppState::new(fetcher, cfg)), Reach::ThisMachine)
+    let cfg = Config {
+        scheme: "http".into(),
+        ltn_domain: hitomi.address().to_string(),
+        ..Config::default()
+    };
+    (router(Arc::new(AppState::new(fetcher, cfg)), Reach::ThisMachine), hitomi)
+}
+
+async fn respond(request: Request<Body>) -> axum::response::Response {
+    let (app, _hitomi) = app().await;
+    app.oneshot(request).await.unwrap()
 }
 
 async fn status(method: &str, uri: &str, headers: &[(&str, &str)]) -> StatusCode {
@@ -27,7 +38,7 @@ async fn status(method: &str, uri: &str, headers: &[(&str, &str)]) -> StatusCode
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    app().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status()
+    respond(request.body(Body::empty()).unwrap()).await.status()
 }
 
 #[tokio::test]
@@ -167,7 +178,7 @@ async fn a_fetch_site_that_cannot_be_read_is_refused() {
         .header("sec-fetch-site", axum::http::HeaderValue::from_bytes(b"same-origin\xff").unwrap())
         .body(Body::empty())
         .unwrap();
-    assert_eq!(app().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(respond(request).await.status(), StatusCode::FORBIDDEN);
 }
 
 /// A link from somewhere else still opens the program and loads its files.
@@ -194,7 +205,7 @@ async fn headers_of_method(
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    app().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().headers().clone()
+    respond(request.body(Body::empty()).unwrap()).await.headers().clone()
 }
 
 /// Nothing may show this program inside a frame of its own: a click there
