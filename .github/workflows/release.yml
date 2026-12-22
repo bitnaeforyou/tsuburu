@@ -228,6 +228,10 @@ jobs:
     permissions:
       # Creates the release and uploads its files.
       contents: write
+      # Attests that the files below came from this workflow, which
+      # tools/publish-release.sh checks before it signs their checksums.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -453,6 +457,15 @@ jobs:
             printf '\n[그림이 있는 설치 안내](%s)\n' "$repository/blob/main/README.ko.md#install" >> notes.md
           fi
           fi
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/SHA256SUMS
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.ipa
+            dist/compose.yaml
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
