@@ -280,7 +280,7 @@ async fn serve(
         Ok(state) => state,
         Err(tsuburu_server::boot::BootError::AlreadyRunning) => {
             eprintln!("tsuburu is already running.");
-            eprintln!("Open http://127.0.0.1:{port}/ , or stop the other one first.");
+            eprintln!("Open {} , or stop the other one first.", running_url(&host, port));
             std::process::exit(1);
         }
         Err(err) => return Err(anyhow::anyhow!("{err}")),
@@ -396,6 +396,21 @@ fn url_for(addr: std::net::SocketAddr) -> String {
         _ => addr,
     };
     format!("http://{open}/")
+}
+
+/// The address of a server already running with `--host host --port port`,
+/// told without binding anything.
+///
+/// An address goes through [`url_for`]. `localhost` stays a name: it binds
+/// `[::1]` on some systems and `127.0.0.1` on others, and a browser tries
+/// both. Any other name is pointed at loopback, which a fallback port can
+/// miss too; only the running server knows where it ended up.
+fn running_url(host: &str, port: u16) -> String {
+    if host.eq_ignore_ascii_case("localhost") {
+        return format!("http://localhost:{port}/");
+    }
+    let ip = host.parse().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
+    url_for(std::net::SocketAddr::new(ip, port))
 }
 
 /// 포맷 변경과 네트워크 오류를 구분해 안내한다(스펙 7절).
@@ -621,6 +636,15 @@ mod tests {
         assert_eq!(reach_of(at("[::]:8420")), Reach::Network);
         assert_eq!(reach_of(at("192.168.1.5:8420")), Reach::Network);
         assert_eq!(reach_of(at("[::ffff:127.0.0.1]:8420")), Reach::ThisMachine);
+    }
+
+    #[test]
+    fn the_running_one_is_pointed_at_by_the_host_it_was_asked_for() {
+        assert_eq!(running_url("127.0.0.1", 8420), "http://127.0.0.1:8420/");
+        assert_eq!(running_url("::1", 8420), "http://[::1]:8420/");
+        assert_eq!(running_url("localhost", 8420), "http://localhost:8420/");
+        assert_eq!(running_url("0.0.0.0", 8420), "http://127.0.0.1:8420/");
+        assert_eq!(running_url("tsuburu.example.com", 8420), "http://127.0.0.1:8420/");
     }
 
     #[test]
