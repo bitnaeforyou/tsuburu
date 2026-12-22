@@ -481,13 +481,24 @@ impl Updater {
         }
     }
 
-    fn check_listing(self: &Arc<Self>, listing: String, retry: Option<Duration>) {
-        if matches!(self.progress(), Progress::Checking | Progress::Fetching { .. }) {
-            return;
+    /// Moves to `Checking` if `may_start` allows what is there now. The test
+    /// and the change are one hold of the lock, so two callers landing
+    /// together cannot both start a check.
+    fn begin_check(&self, may_start: impl Fn(&Progress) -> bool) -> bool {
+        let Ok(mut held) = self.progress.lock() else { return false };
+        if !may_start(&held) {
+            return false;
         }
+        *held = Progress::Checking;
+        true
+    }
+
+    fn check_listing(self: &Arc<Self>, listing: String, retry: Option<Duration>) {
         // Before the task starts, so the answer to the request that asked
         // already says it is being looked at.
-        self.set(Progress::Checking);
+        if !self.begin_check(|p| !matches!(p, Progress::Checking | Progress::Fetching { .. })) {
+            return;
+        }
         let me = Arc::clone(self);
         tokio::spawn(async move {
             me.ask(&listing).await;
@@ -498,8 +509,7 @@ impl Updater {
             tokio::time::sleep(delay).await;
             // Somebody may have pressed "Check now" meanwhile; their answer
             // stands.
-            if matches!(me.progress(), Progress::CheckFailed { .. }) {
-                me.set(Progress::Checking);
+            if me.begin_check(|p| matches!(p, Progress::CheckFailed { .. })) {
                 me.ask(&listing).await;
             }
         });
@@ -1421,6 +1431,47 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(updater.progress(), Progress::CheckFailed { reason: CheckFailure::Refused });
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    /// Two "Check now" presses at once send one request: the second sees the
+    /// first one's `Checking`, however close together they land.
+    #[tokio::test]
+    async fn checks_started_together_ask_only_once() {
+        const PRESSES: usize = 16;
+        const ROUNDS: usize = 20;
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "tag_name": "v0.0.1" }))
+                    .set_delay(Duration::from_millis(50)),
+            )
+            .mount(&server)
+            .await;
+        let url = format!("{}/releases/latest", server.uri());
+        let runtime = tokio::runtime::Handle::current();
+
+        for _ in 0..ROUNDS {
+            let updater = Updater::new();
+            let before = server.received_requests().await.unwrap().len();
+            let together = Arc::new(std::sync::Barrier::new(PRESSES));
+            let presses: Vec<_> = (0..PRESSES)
+                .map(|_| {
+                    let (updater, url, together, runtime) =
+                        (Arc::clone(&updater), url.clone(), Arc::clone(&together), runtime.clone());
+                    std::thread::spawn(move || {
+                        let _inside = runtime.enter();
+                        together.wait();
+                        updater.check_listing(url, None);
+                    })
+                })
+                .collect();
+            for press in presses {
+                press.join().unwrap();
+            }
+            assert_eq!(settled(&updater, asked).await, Progress::Current);
+            assert_eq!(server.received_requests().await.unwrap().len() - before, 1);
+        }
     }
 
     #[test]
