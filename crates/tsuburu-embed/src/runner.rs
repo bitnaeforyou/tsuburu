@@ -918,15 +918,40 @@ mod tests {
         assert_eq!(std::fs::read(&to).unwrap(), b"hello");
     }
 
+    /// Promises a large body, sends `sent`, then holds the connection open.
+    async fn sending_then_stalling(sent: &'static [u8]) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let head = "HTTP/1.1 200 OK\r\ncontent-length: 1000000\r\n\r\n";
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(sent).await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        });
+        format!("http://{address}/a")
+    }
+
+    /// Stops at the pinned size instead of reading on: the rest of this body
+    /// never arrives, so only a download that stops early returns at all.
     #[tokio::test]
-    async fn a_body_longer_than_the_pinned_file_is_not_written_past_its_size() {
-        let server = serving(b"hello and a great deal more").await;
+    async fn a_body_longer_than_the_pinned_file_is_cut_at_its_size() {
+        let url = sending_then_stalling(b"hello and a great deal more").await;
         let dir = tempfile::tempdir().unwrap();
         let runner = Runner::new(Some(dir.path().to_path_buf()));
-        let pinned = pinned_at(&server);
+        let pinned = Pinned { name: "archive".into(), url, sha256: HELLO, bytes: 5 };
         let to = dir.path().join("archive.tar.gz");
 
-        let got = runner.fetch("server", &pinned, &to).await;
+        let got = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            runner.fetch("server", &pinned, &to),
+        )
+        .await
+        .expect("the download stopped at the pinned size");
         assert!(matches!(got, Err(RunError::Digest(_))), "{got:?}");
         assert!(!to.exists());
         assert!(!to.with_extension("part").exists());
@@ -950,9 +975,21 @@ mod tests {
         assert_eq!(std::fs::read(&to).unwrap(), b"hello");
     }
 
+    /// Checked before any range is asked for: resuming past the pinned size
+    /// could only be refused.
     #[tokio::test]
-    async fn a_whole_partial_file_that_is_not_the_pinned_file_is_fetched_again() {
-        let server = serving(b"hello").await;
+    async fn a_whole_partial_file_that_is_not_the_pinned_file_is_fetched_again_without_a_range() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::header_exists("range"))
+            .respond_with(wiremock::ResponseTemplate::new(416))
+            .with_priority(1)
+            .expect(0)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(b"hello"))
+            .mount(&server)
+            .await;
         let dir = tempfile::tempdir().unwrap();
         let runner = Runner::new(Some(dir.path().to_path_buf()));
         let pinned = pinned_at(&server);
