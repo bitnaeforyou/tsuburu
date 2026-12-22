@@ -137,7 +137,10 @@ struct Pace {
 
 /// About 4 KiB a second judged over two minutes, so a stalled transfer is
 /// cut within two minutes. The ceiling lets the largest package (under a
-/// hundred megabytes) finish at about 7 KiB a second on average.
+/// hundred megabytes) finish at about 7 KiB a second on average. A link
+/// between the two keeps the rate in every window, runs the whole four hours,
+/// is cut at the ceiling, and its partial file is discarded: nothing resumes
+/// it, so the next try starts again from zero.
 const PACE: Pace = Pace {
     window: Duration::from_secs(2 * 60),
     at_least: 512 * 1024,
@@ -1122,7 +1125,9 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         let url = trickling(10, 100, Duration::from_millis(100), 1000).await;
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("tsuburu.zip");
-        let updater = Updater::with_pace(quick_pace());
+        // Ten times the gap, so a busy test runner pausing this task does not
+        // read as a stall.
+        let updater = Updater::with_pace(Pace { window: Duration::from_secs(1), ..quick_pace() });
 
         updater.fetch_at_most(&url, &to, 1000).await.unwrap();
         assert_eq!(std::fs::read(&to).unwrap().len(), 1000);
