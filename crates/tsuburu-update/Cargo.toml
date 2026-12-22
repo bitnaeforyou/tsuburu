@@ -9,7 +9,8 @@ license.workspace = true
 thiserror = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "stream", "json"] }
+serde_json = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "stream"] }
 tokio = { workspace = true, features = ["process", "fs", "time", "io-util", "rt"] }
 futures-util = { version = "0.3", default-features = false }
 sha2 = "0.11"
@@ -19,7 +20,8 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"
-serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+wiremock = "0.6"
 
 # Handing an APK to the system installer is the one thing on a phone that
 # cannot be done through the standard library: it is an Android intent, and

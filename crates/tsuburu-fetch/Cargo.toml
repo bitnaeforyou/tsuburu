@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 tsuburu-hitomi = { path = "../tsuburu-hitomi" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "stream", "gzip"] }
+futures-util = { version = "0.3", default-features = false }
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
 quick_cache = "0.6"

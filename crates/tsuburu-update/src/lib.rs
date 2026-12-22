@@ -81,6 +81,8 @@ pub enum UpdateError {
     NotThisVersion(String),
     #[error("version {0} is not newer than this copy")]
     NotNewer(String),
+    #[error("{0} is larger than any release file should be")]
+    TooLarge(String),
 }
 
 #[derive(Deserialize)]
@@ -104,6 +106,16 @@ const SUMS: &str = "SHA256SUMS";
 
 /// The signature over that file.
 const SIGNATURE: &str = "SHA256SUMS.sig";
+
+/// The most the list of digests or its signature may be.
+const SMALL_FILE_LIMIT: u64 = 1024 * 1024;
+
+/// The most the release listing from GitHub's API may be.
+const LISTING_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// The most a release archive or package may be. The phone package, the
+/// largest, is under a hundred megabytes.
+const PACKAGE_LIMIT: u64 = 512 * 1024 * 1024;
 
 /// The key that says a release is ours.
 ///
@@ -267,6 +279,11 @@ impl Updater {
             progress: Mutex::new(Progress::Idle),
             client: reqwest::Client::builder()
                 .user_agent(concat!("tsuburu/", env!("CARGO_PKG_VERSION")))
+                // A stalled transfer with no deadline left the update showing
+                // as fetching for ever, and it cannot be asked for again
+                // while it says that.
+                .connect_timeout(std::time::Duration::from_secs(20))
+                .read_timeout(std::time::Duration::from_secs(120))
                 .build()
                 .unwrap_or_default(),
         })
@@ -326,7 +343,7 @@ impl Updater {
     async fn latest(&self) -> Result<Option<Release>, UpdateError> {
         let repo = RELEASES.ok_or(UpdateError::Unpublished)?;
         let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-        let release: Release = self
+        let response = self
             .client
             .get(url)
             .header("Accept", "application/vnd.github+json")
@@ -334,9 +351,9 @@ impl Updater {
             .await
             .map_err(|e| UpdateError::Unreachable(e.to_string()))?
             .error_for_status()
-            .map_err(|e| UpdateError::Unreachable(e.to_string()))?
-            .json()
-            .await
+            .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
+        let listing = read_at_most(response, LISTING_LIMIT, "the release listing").await?;
+        let release: Release = serde_json::from_slice(&listing)
             .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
 
         Ok(newer(HERE, &release.tag_name).then_some(release))
@@ -512,7 +529,7 @@ impl Updater {
         let want = published_digest(&listing, &asset.name)
             .ok_or_else(|| UpdateError::NotAsPublished(asset.name.clone()))?;
 
-        self.fetch(&asset.browser_download_url, to).await?;
+        self.fetch_at_most(&asset.browser_download_url, to, PACKAGE_LIMIT).await?;
         if digest_of(to)? != want {
             let _ = std::fs::remove_file(to);
             return Err(UpdateError::NotAsPublished(asset.name.clone()));
@@ -520,21 +537,26 @@ impl Updater {
         Ok(())
     }
 
+    /// One of the two small files that say what a release is.
     async fn body(self: &Arc<Self>, url: &str) -> Result<Vec<u8>, UpdateError> {
-        Ok(self
+        let response = self
             .client
             .get(url)
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| UpdateError::Unreachable(e.to_string()))?
-            .bytes()
-            .await
-            .map_err(|e| UpdateError::Unreachable(e.to_string()))?
-            .to_vec())
+            .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
+        read_at_most(response, SMALL_FILE_LIMIT, url).await
     }
 
-    async fn fetch(self: &Arc<Self>, url: &str, to: &Path) -> Result<(), UpdateError> {
+    /// Streams a file to `to`, refusing and removing it once it passes
+    /// `limit` bytes.
+    async fn fetch_at_most(
+        self: &Arc<Self>,
+        url: &str,
+        to: &Path,
+        limit: u64,
+    ) -> Result<(), UpdateError> {
         let response = self
             .client
             .get(url)
@@ -545,6 +567,9 @@ impl Updater {
             .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
 
         let total = response.content_length().unwrap_or(0);
+        if total > limit {
+            return Err(UpdateError::TooLarge(url.to_string()));
+        }
         let mut done = 0u64;
         self.set(Progress::Fetching { done, total });
 
@@ -553,13 +578,40 @@ impl Updater {
         let mut stream = response.bytes_stream();
         while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
             let chunk = chunk.map_err(|e| UpdateError::Unreachable(e.to_string()))?;
-            file.write_all(&chunk).await.map_err(|e| UpdateError::Replace(e.to_string()))?;
             done += chunk.len() as u64;
+            if done > limit {
+                drop(file);
+                let _ = std::fs::remove_file(to);
+                return Err(UpdateError::TooLarge(url.to_string()));
+            }
+            file.write_all(&chunk).await.map_err(|e| UpdateError::Replace(e.to_string()))?;
             self.set(Progress::Fetching { done, total: total.max(done) });
         }
         file.flush().await.map_err(|e| UpdateError::Replace(e.to_string()))?;
         Ok(())
     }
+}
+
+/// A response body, refused once it passes `limit` bytes.
+async fn read_at_most(
+    response: reqwest::Response,
+    limit: u64,
+    what: &str,
+) -> Result<Vec<u8>, UpdateError> {
+    let too_large = || UpdateError::TooLarge(what.to_string());
+    if response.content_length().is_some_and(|said| said > limit) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
+        let chunk = chunk.map_err(|e| UpdateError::Unreachable(e.to_string()))?;
+        if (body.len() + chunk.len()) as u64 > limit {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// Where the phone lets this app keep things it may throw away.
@@ -843,6 +895,37 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         assert_eq!(asset_for("linux", "x86_64"), Some("tsuburu-x86_64-unknown-linux-gnu.tar.gz"));
         assert_eq!(asset_for("windows", "x86_64"), Some("tsuburu-x86_64-pc-windows-msvc.zip"));
         assert_eq!(asset_for("freebsd", "x86_64"), None);
+    }
+
+    async fn serving(bytes: usize) -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(vec![b'x'; bytes]))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_list_of_digests_larger_than_any_release_needs_is_refused() {
+        let server = serving(SMALL_FILE_LIMIT as usize + 1).await;
+        let updater = Updater::new();
+        let got = updater.body(&format!("{}/SHA256SUMS", server.uri())).await;
+        assert!(matches!(got, Err(UpdateError::TooLarge(_))), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_download_larger_than_any_release_file_is_refused_and_removed() {
+        let server = serving(64).await;
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("tsuburu.zip");
+        let updater = Updater::new();
+        let got = updater.fetch_at_most(&format!("{}/x.zip", server.uri()), &to, 32).await;
+        assert!(matches!(got, Err(UpdateError::TooLarge(_))), "{got:?}");
+        assert!(!to.exists());
+
+        updater.fetch_at_most(&format!("{}/x.zip", server.uri()), &to, 64).await.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap().len(), 64);
     }
 
     #[test]

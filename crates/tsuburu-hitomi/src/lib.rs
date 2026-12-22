@@ -118,13 +118,18 @@ pub enum Under {
     Unknown,
 }
 
+/// The most a text answer from hitomi (a version, a gallery's metadata, the
+/// image mapping script) may be. Metadata for a long work runs to a few
+/// hundred kilobytes.
+const TEXT_LIMIT: u64 = 8 * 1024 * 1024;
+
 /// 갤러리 인덱스의 현재 버전 문자열.
 pub async fn galleries_index_version(
     fetcher: &dyn Fetcher,
     cfg: &Config,
 ) -> Result<String, SearchError> {
     let url = cfg.version_url("galleriesindex", now_secs());
-    let body = fetcher.get(&url).await?;
+    let body = fetcher.get_at_most(&url, TEXT_LIMIT).await?;
     let text = String::from_utf8_lossy(&body).trim().to_string();
     if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit()) {
         return Err(SearchError::BlockLength { got: text.len(), want: 0 });
@@ -467,13 +472,13 @@ pub async fn fetch_gallery(
     cfg: &Config,
     id: i32,
 ) -> Result<Gallery, GalleryFetchError> {
-    let body = fetcher.get(&cfg.gallery_info_url(id)).await?;
+    let body = fetcher.get_at_most(&cfg.gallery_info_url(id), TEXT_LIMIT).await?;
     Ok(parse_gallery_info(&String::from_utf8_lossy(&body))?)
 }
 
 /// 이미지 URL 매핑 테이블.
 pub async fn fetch_gg(fetcher: &dyn Fetcher, cfg: &Config) -> Result<GgMap, GalleryFetchError> {
-    let body = fetcher.get(&cfg.gg_url()).await?;
+    let body = fetcher.get_at_most(&cfg.gg_url(), TEXT_LIMIT).await?;
     Ok(parse_gg(&String::from_utf8_lossy(&body))?)
 }
 

@@ -559,7 +559,9 @@ impl Grinder {
                 while inflight.len() < DOWNLOAD_WORKERS {
                     let Some((page, url)) = remaining.next() else { break };
                     let fetcher = Arc::clone(&fetcher);
-                    inflight.spawn(async move { (page, fetcher.get(&url).await) });
+                    inflight.spawn(async move {
+                        (page, fetcher.get_at_most(&url, crate::proxy::MOST_A_PAGE_IS as u64).await)
+                    });
                 }
                 let Some(joined) = inflight.join_next().await else {
                     tracing::debug!(

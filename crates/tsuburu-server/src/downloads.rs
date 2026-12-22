@@ -245,7 +245,7 @@ async fn begin(
             let jobs = Arc::clone(&jobs);
             tasks.spawn(async move {
                 let _permit = permit;
-                match fetcher.get(&url).await {
+                match fetcher.get_at_most(&url, crate::proxy::MOST_A_PAGE_IS as u64).await {
                     Ok(bytes) => match downloads.save_image(&page.hash, &page.ext, &bytes) {
                         Ok(()) => jobs.update(id, |s| s.fetched += 1),
                         Err(err) => {

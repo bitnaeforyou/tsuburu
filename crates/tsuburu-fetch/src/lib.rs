@@ -52,6 +52,10 @@ pub struct FetchConfig {
     /// and every request routed onto it fails the same way. Retrying moves
     /// the request to another connection.
     pub attempts: usize,
+    /// The most any one answer may be, where the call names no smaller
+    /// limit. Holding whatever arrives is how a phone runs out of memory,
+    /// which `panic = "abort"` turns into a kill.
+    pub max_body: u64,
 }
 
 impl Default for FetchConfig {
@@ -65,6 +69,8 @@ impl Default for FetchConfig {
             timeout: Duration::from_secs(20),
             lists_expire_after: Duration::from_secs(10 * 60),
             attempts: 3,
+            // The largest whole file read is a `.nozomi` list of about 5 MB.
+            max_body: 64 * 1024 * 1024,
         }
     }
 }
@@ -123,6 +129,7 @@ pub struct HttpFetcher {
     referer_for: Vec<String>,
     attempts: usize,
     lists_expire_after: Duration,
+    max_body: u64,
 }
 
 /// Whether a referer belongs on a request to `url`.
@@ -169,6 +176,7 @@ impl HttpFetcher {
             referer_for: cfg.referer_for,
             attempts: cfg.attempts.max(1),
             lists_expire_after: cfg.lists_expire_after,
+            max_body: cfg.max_body,
         })
     }
 
@@ -242,13 +250,18 @@ impl HttpFetcher {
 
     /// Retries transient failures. A refusal from the server is final; a
     /// broken connection is not.
-    async fn send(&self, url: &str, range: Option<Range<u64>>) -> Result<Vec<u8>, FetchError> {
+    async fn send(
+        &self,
+        url: &str,
+        range: Option<Range<u64>>,
+        limit: u64,
+    ) -> Result<Vec<u8>, FetchError> {
         let _permit =
             self.limiter.acquire().await.map_err(|e| FetchError::Network(e.to_string()))?;
 
         let mut last = None;
         for attempt in 0..self.attempts {
-            match self.attempt(url, range.clone()).await {
+            match self.attempt(url, range.clone(), limit).await {
                 Ok(body) => return Ok(body),
                 Err(err) if !is_retryable(&err) => return Err(err),
                 Err(err) => {
@@ -261,7 +274,12 @@ impl HttpFetcher {
         Err(last.unwrap_or_else(|| FetchError::Network("no attempts were made".into())))
     }
 
-    async fn attempt(&self, url: &str, range: Option<Range<u64>>) -> Result<Vec<u8>, FetchError> {
+    async fn attempt(
+        &self,
+        url: &str,
+        range: Option<Range<u64>>,
+        limit: u64,
+    ) -> Result<Vec<u8>, FetchError> {
         let mut request = self.asking(url);
         if let Some(r) = &range {
             // Range 헤더의 끝은 포함이다. 호출 쪽은 반열린 구간을 쓴다.
@@ -275,7 +293,12 @@ impl HttpFetcher {
         let whole_file = response.status().as_u16() != 206;
         check_status(response.status().as_u16())?;
 
-        let bytes = response.bytes().await.map_err(|e| FetchError::Network(e.to_string()))?;
+        let bytes = match range.as_ref().filter(|_| whole_file) {
+            // Only the bytes up to the end of the range are of any use.
+            Some(asked) if asked.end <= limit => read_prefix(response, asked.end).await?,
+            Some(_) => return Err(FetchError::TooLarge(limit)),
+            None => read_at_most(response, limit).await?,
+        };
 
         self.counters.requests.fetch_add(1, Ordering::Relaxed);
         self.counters.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
@@ -293,11 +316,43 @@ impl HttpFetcher {
     }
 }
 
+/// The body, refused as soon as it is longer than `limit`.
+async fn read_at_most(response: reqwest::Response, limit: u64) -> Result<Vec<u8>, FetchError> {
+    if response.content_length().is_some_and(|said| said > limit) {
+        return Err(FetchError::TooLarge(limit));
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
+        let chunk = chunk.map_err(|e| FetchError::Network(e.to_string()))?;
+        if (body.len() + chunk.len()) as u64 > limit {
+            return Err(FetchError::TooLarge(limit));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// The first `len` bytes of the body; the rest is not read.
+async fn read_prefix(response: reqwest::Response, len: u64) -> Result<Vec<u8>, FetchError> {
+    let len = len as usize;
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while body.len() < len {
+        let Some(chunk) = futures_util::StreamExt::next(&mut stream).await else { break };
+        let chunk = chunk.map_err(|e| FetchError::Network(e.to_string()))?;
+        let room = len - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    Ok(body)
+}
+
 /// Server refusals are final; transport failures are worth another try.
 fn is_retryable(err: &FetchError) -> bool {
     match err {
         FetchError::Network(_) => true,
         FetchError::Status(code) => (500..600).contains(code),
+        FetchError::TooLarge(_) => false,
     }
 }
 
@@ -330,14 +385,22 @@ impl Fetcher for HttpFetcher {
                 return Ok(hit.value.as_ref().clone());
             }
 
-            let body = self.send(url, Some(range)).await?;
+            let body = self.send(url, Some(range), self.max_body).await?;
             self.cache.insert(key, Kept { value: Arc::new(body.clone()), at: Instant::now() });
             Ok(body)
         })
     }
 
     fn get<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Vec<u8>, FetchError>> {
-        Box::pin(async move { self.send(url, None).await })
+        Box::pin(async move { self.send(url, None, self.max_body).await })
+    }
+
+    fn get_at_most<'a>(
+        &'a self,
+        url: &'a str,
+        limit: u64,
+    ) -> BoxFuture<'a, Result<Vec<u8>, FetchError>> {
+        Box::pin(async move { self.send(url, None, limit).await })
     }
 
     fn length<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<u64, FetchError>> {
@@ -396,6 +459,39 @@ mod tests {
         let fetcher = HttpFetcher::new(FetchConfig::default()).unwrap();
         let got = fetcher.get_range(&format!("{}/x", server.uri()), 3..7).await.unwrap();
         assert_eq!(got, b"3456");
+    }
+
+    async fn serving(body: Vec<u8>, status: u16) -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(status).set_body_bytes(body))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_body_larger_than_the_call_allows_is_refused() {
+        let server = serving(vec![b'x'; 100], 200).await;
+        let fetcher = HttpFetcher::new(FetchConfig::default()).unwrap();
+        let url = format!("{}/gallery.js", server.uri());
+
+        assert!(matches!(fetcher.get_at_most(&url, 10).await, Err(FetchError::TooLarge(10))));
+        assert_eq!(fetcher.get_at_most(&url, 100).await.unwrap().len(), 100);
+    }
+
+    #[tokio::test]
+    async fn every_body_has_a_ceiling_even_where_the_call_names_none() {
+        let server = serving(vec![b'x'; 100], 200).await;
+        let fetcher =
+            HttpFetcher::new(FetchConfig { max_body: 50, ..FetchConfig::default() }).unwrap();
+        let url = format!("{}/big", server.uri());
+
+        assert!(matches!(fetcher.get(&url).await, Err(FetchError::TooLarge(50))));
+        assert!(matches!(fetcher.get_range(&url, 0..80).await, Err(FetchError::TooLarge(50))));
+        // A whole file answered to a small range is read only as far as the
+        // range, so its size does not matter.
+        assert_eq!(fetcher.get_range(&url, 2..6).await.unwrap(), b"xxxx");
     }
 
     #[tokio::test]

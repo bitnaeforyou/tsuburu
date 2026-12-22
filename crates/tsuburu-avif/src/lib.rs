@@ -60,6 +60,22 @@ pub fn decode_luma(encoded: &[u8], max_side: u32) -> Result<Grey, AvifError> {
     Ok(shrink(full, max_side))
 }
 
+/// The most pixels a page may have.
+///
+/// A page is around 1400x2000, about three megapixels. A few kilobytes of
+/// AV1 can describe a frame of 65536x65536, and decoding one allocates
+/// gigabytes, so the decoder refuses anything over this before allocating.
+const FRAME_PIXEL_LIMIT: u32 = 8192 * 8192;
+
+/// Settings for one still page.
+fn page_settings(settings: &mut Dav1dSettings) {
+    // A still frame, decoded once: threads and frame delay would only buy
+    // latency on a sequence there isn't one of.
+    settings.n_threads = 1;
+    settings.max_frame_delay = 1;
+    settings.frame_size_limit = FRAME_PIXEL_LIMIT;
+}
+
 fn decode_av1(payload: &[u8]) -> Result<Grey, AvifError> {
     if payload.is_empty() {
         return Err(AvifError::Decode("the file carries no image".into()));
@@ -71,10 +87,7 @@ fn decode_av1(payload: &[u8]) -> Result<Grey, AvifError> {
     unsafe {
         let mut settings: Dav1dSettings = std::mem::zeroed();
         dav1d_default_settings(NonNull::from(&mut settings));
-        // A still frame, decoded once: threads and frame delay would only buy
-        // latency on a sequence there isn't one of.
-        settings.n_threads = 1;
-        settings.max_frame_delay = 1;
+        page_settings(&mut settings);
 
         let mut context: Option<Dav1dContext> = None;
         if dav1d_open(NonNull::new(&mut context), Some(NonNull::from(&mut settings))).0 < 0 {
@@ -122,6 +135,9 @@ unsafe fn read_luma(picture: &Dav1dPicture) -> Result<Grey, AvifError> {
     let (width, height) = (picture.p.w as usize, picture.p.h as usize);
     if width == 0 || height == 0 {
         return Err(AvifError::Empty);
+    }
+    if width * height > FRAME_PIXEL_LIMIT as usize {
+        return Err(AvifError::Decode(format!("{width}x{height} is larger than a page")));
     }
     // Ten-bit pages exist; this build of rav1d decodes eight.
     if picture.p.bpc != 8 {
@@ -178,6 +194,19 @@ fn shrink(image: Grey, max_side: u32) -> Grey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_decoder_refuses_frames_far_larger_than_a_page() {
+        // SAFETY: a plain settings struct, filled in by rav1d's own defaults.
+        let settings = unsafe {
+            let mut settings: Dav1dSettings = std::mem::zeroed();
+            dav1d_default_settings(NonNull::from(&mut settings));
+            page_settings(&mut settings);
+            settings
+        };
+        assert_eq!(settings.frame_size_limit, FRAME_PIXEL_LIMIT);
+        assert!(FRAME_PIXEL_LIMIT as usize >= 4000 * 6000, "a tall page still fits");
+    }
 
     fn ftyp(brand: &[u8; 4]) -> Vec<u8> {
         let mut bytes = vec![0, 0, 0, 0x20];

@@ -14,10 +14,15 @@ use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 use tsuburu_dialogue::{DialogueStore, Shard};
 use tsuburu_fetch::HttpFetcher;
+use tsuburu_hitomi::Fetcher;
 
 /// Which release carries the corpus. A tag of its own, so publishing a new
 /// program does not mean publishing four hundred megabytes with it.
 const TAG: &str = "corpus";
+
+/// The most the release listing may be. A listing of a hundred shards is a
+/// few hundred kilobytes.
+const LISTING_LIMIT: u64 = 8 * 1024 * 1024;
 
 const RELEASES: Option<&str> = option_env!("TSUBURU_RELEASES");
 
@@ -127,13 +132,10 @@ impl Corpus {
         let repo = RELEASES.ok_or("this build does not say where it was published from")?;
         let url = format!("https://api.github.com/repos/{repo}/releases/tags/{TAG}");
         let body = fetcher
-            .stream(&url)
+            .get_at_most(&url, LISTING_LIMIT)
             .await
-            .map_err(|e| format!("could not reach the corpus: {e}"))?
-            .text()
-            .await
-            .map_err(|e| format!("could not read the corpus listing: {e}"))?;
-        let release: Release = serde_json::from_str(&body)
+            .map_err(|e| format!("could not reach the corpus: {e}"))?;
+        let release: Release = serde_json::from_slice(&body)
             .map_err(|e| format!("the corpus listing is not what was expected: {e}"))?;
 
         let mut shards: Vec<Asset> =
@@ -168,11 +170,11 @@ impl Corpus {
         };
         for (done, asset) in shards.into_iter().enumerate() {
             self.set(fetching(done, bytes_done));
+            // No more than the listing says the file is, and never more than
+            // a shard may unpack to.
+            let limit = asset.size.min(tsuburu_dialogue::shard::UNPACKED_LIMIT);
             let bytes = fetcher
-                .stream(&asset.browser_download_url)
-                .await
-                .map_err(|e| format!("{}: {e}", asset.name))?
-                .bytes()
+                .get_at_most(&asset.browser_download_url, limit)
                 .await
                 .map_err(|e| format!("{}: {e}", asset.name))?;
             // The hash is in the name; a shard that does not match it is not

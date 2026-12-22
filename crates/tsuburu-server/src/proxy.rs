@@ -24,7 +24,7 @@ const CACHE_CONTROL: &str = "public, max-age=604800, immutable";
 /// animated one a few times that. Holding it whole is what lets recognition
 /// have the bytes the reader is already fetching; holding whatever arrives is
 /// how a phone runs out of memory, which `panic = "abort"` turns into a kill.
-const MOST_A_PAGE_IS: usize = 32 * 1024 * 1024;
+pub(crate) const MOST_A_PAGE_IS: usize = 32 * 1024 * 1024;
 
 pub async fn image(
     State(state): State<Arc<AppState>>,

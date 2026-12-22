@@ -16,6 +16,8 @@ pub enum FetchError {
     Network(String),
     #[error("unexpected status {0}")]
     Status(u16),
+    #[error("the answer is larger than the {0} bytes allowed for it")]
+    TooLarge(u64),
 }
 
 /// 트레잇 객체로 쓸 수 있도록 future를 박싱한다. 이 crate의 작업은 전부
@@ -28,6 +30,24 @@ pub trait Fetcher: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<u8>, FetchError>>;
 
     fn get<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Vec<u8>, FetchError>>;
+
+    /// Like [`Fetcher::get`], refusing an answer longer than `limit` bytes.
+    ///
+    /// Upstream answers are not ours to size, so each call says how much it
+    /// expects: a few megabytes for metadata, more for a page.
+    fn get_at_most<'a>(
+        &'a self,
+        url: &'a str,
+        limit: u64,
+    ) -> BoxFuture<'a, Result<Vec<u8>, FetchError>> {
+        Box::pin(async move {
+            let body = self.get(url).await?;
+            if body.len() as u64 > limit {
+                return Err(FetchError::TooLarge(limit));
+            }
+            Ok(body)
+        })
+    }
 
     /// 본문을 받지 않고 길이만 묻는다.
     ///
