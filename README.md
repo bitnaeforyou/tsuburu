@@ -23,7 +23,7 @@ press ctrl+c to stop
 - **Search** hitomi's own index, in Korean or English — nothing is built or synced
 - **Read** at full resolution, and **keep** works or single pages for offline
 - **Follow artists**, keep favorites, resume where you stopped
-- With a published corpus: **1.46M titles offline**, **what a work is about**, and **saying a line in your own words**
+- With a published corpus: **1.46M titles offline** and **what a work is about**
 - Interface in **한국어 / English / 日本語**
 
 ---
@@ -209,7 +209,7 @@ it does not host these files. Download both and unzip them:
 
 | To get | Give it | Size | Import |
 | :-- | :-- | --: | :-- |
-| project-violet's dialogue index, plus the vectors that let [meaning search](#dialogue-meaning) reach 2.5M passages you have not read | the `llm-search-index` directory | 3.9 GB | `import-artifact <dir>` |
+| project-violet's dialogue index | the `llm-search-index` directory | 3.9 GB | `import-artifact <dir>` |
 | Titles, artists and characters offline | `artifact/data.db` | 2.2 GB | `import-meta <file>` |
 | What a work is about, and works about the same things | `artifact/graph.csv` | 190 MB | `import-keywords <file>` |
 
@@ -226,10 +226,6 @@ tab, while the app is running. That field is shown only where recognition
 runs, so on Linux without tesseract use the command. The directory is read
 where it sits and never copied, so keep it wherever you like, including an
 external disk.
-
-**Searching by meaning** is one more switch in the Settings tab,
-*Say it in your own words*: it fetches a 2.3 GB model once. It is there on
-computers only. See [Meaning search](#dialogue-meaning).
 
 <a id="storage"></a>
 
@@ -410,54 +406,6 @@ most popular Korean galleries first. Two shortcuts narrow it:
   are indexed before anything else.
 - **Hunt** — narrow by tags, language and type, and queue only those.
 
-Passages read on this machine are embedded too when a pack is configured, and
-scanned beside the imported index, so this reaches the works you have read.
-
-<a id="dialogue-meaning"></a>
-
-### Meaning search
-
-One switch, *Say it in your own words* on the Settings tab, on computers only:
-nobody builds the model server for a phone. Turning it on fetches 2.3 GB once
-— the weights from the people who trained them, and a model server from the
-people who wrote it — and runs it here. Nothing is fetched before it is
-switched on, nothing leaves this computer after, and switching it off stops
-the server and keeps the file, so switching it on again is only the time to
-read the weights. It comes back on by itself after a restart, because it was
-already asked for.
-
-Both halves are checked against the digests they were published with, and
-the model server is one pinned llama.cpp build. The first time the switch
-comes on after updating from a copy that did not check them, the model server
-(11–19 MB) is fetched again. The weights already kept are read through once
-to check them, which takes a while, and stay if they match; only weights that
-do not match are fetched again.
-
-To use it, open *Filters* under the search box, set *In* to *Dialogue* (listed
-once anything is in the dialogue index) and *How to match* to **in my own
-words**. That choice is there whether or not the switch is on, but it needs
-the switch on to answer. It searches whatever has been read: pages are
-embedded as they are recognised, against the model the program is running, so
-a corpus somebody else built is an addition rather than a requirement. Write
-the line the way you half remember it — wrong words, half the sentence — and
-it finds the real one. What it will not do is find a scene from a description
-of it: the index holds short lines of dialogue, so a description only lands
-near lines that happen to use the same words.
-
-| | |
-| :-- | --: |
-| Weights | Qwen3-Embedding-4B, Q4_K_M, from Qwen, Apache-2.0 |
-| Runs on | llama.cpp's own published build for this computer, one pinned release |
-| Fetched | 2.33 GB once, resumed if it is interrupted, kept only if it matches the published digest |
-| Kept at | the same place as everything else — deleting it frees the space |
-
-If you would rather run your own — a different quantisation, a GPU box on the
-network — there is still an address to point at under *things you almost
-certainly do not need*, and a **Check** button beside it: a different model
-answers with plausible vectors and useless results, so it embeds a passage
-already in the index and compares. Below 0.9 it says so rather than leaving it
-to look like a bad corpus. The right model scores 1.000.
-
 <a id="dialogue-corpus"></a>
 
 ### Corpus sharing
@@ -476,12 +424,12 @@ reading, and a corpus is the importer's to fetch.
 ## Keywords
 
 A keyword graph gives the words running through each work, scored by TF-IDF
-over its dialogue. A few tens of megabytes against the embedding index's 2.6 GB.
+over its dialogue. A few tens of megabytes.
 
 A work shows the words it is about, each a link to everything else those words
 run through, and an **About the same things** row under the reader naming what
-the two have in common. Coarser than the embeddings — shared words, not shared
-meaning — but it costs almost nothing and answers without a model.
+the two have in common. It goes by shared words, so it costs almost nothing
+and answers without a model.
 
 Asked from the second volume of a series it answers with the first: they share
 four character names. Words held by more than 20,000 works are dropped on
@@ -528,7 +476,6 @@ all three files imported.
 | Start to first response | **0.4 s** |
 | Memory, idle | **22 MB** |
 | Memory, searching the dialogue corpus | ~540 MB |
-| Memory, with the embedding index open | 2.5 GB (mapped file, reclaimable) |
 
 <a id="cost-disk"></a>
 
@@ -537,11 +484,9 @@ all three files imported.
 | Imported | Size |
 | :-- | --: |
 | Nothing imported | ~2 MB |
-| The model, if the switch is on | 2.4 GB, deleting it turns it off |
 | Recognised dialogue, 108,340 works | 1.8 GB |
 | Metadata, 1,464,390 works | 1.1 GB |
 | Keywords, 106,155 works | 174 MB |
-| Embedding index, 2,537,826 passages | 2.6 GB, read in place |
 
 <a id="cost-speed"></a>
 
@@ -568,7 +513,6 @@ all three files imported.
 | :-- | --: |
 | A line you remember, exact | **1.2 s** |
 | The same, allowing for misremembering | 0.7 s |
-| By meaning, with a pack running | 1.5–3.4 s, nearly all of it the model |
 
 | The reader | |
 | :-- | --: |
@@ -592,7 +536,7 @@ prefetches the upper levels at startup, which removes about 70 % of the cost.
 ## Platforms
 
 Searching, reading, favorites, history, downloads and the published dialogue
-corpus work everywhere; the file imports and meaning search need a computer.
+corpus work everywhere; the file imports need a computer.
 Text recognition differs, because tsuburu ships no model and calls whatever
 the machine can already reach:
 
@@ -718,22 +662,12 @@ computer, pages are recognised as you open them; beyond that, fetch the
 published dialogue (offered on the search screen once, and in the Settings tab
 any time) or [import a corpus](#requirements).
 
-<a id="faq-meaning"></a>
-
-**There is no "in my own words".** It is under *Filters* below the search box,
-as *How to match*, and only while *In* is set to *Dialogue*. *Dialogue* is
-listed once anything is in the dialogue index: pages read here, or the
-published dialogue. To answer, it needs *Say it in your own words* turned on
-in the Settings tab, which fetches a 2.3 GB model the first time. Phones do
-not have that switch. See [Meaning search](#dialogue-meaning).
-
 <a id="faq-phone"></a>
 
 **Android and iPhone do not recognise pages.** There is no recognition on
 phones, so reading a work does not make it searchable by dialogue there. The
 published dialogue corpus still searches by its words; fetch it from the
-search screen or the Settings tab. Meaning search is not available on phones
-either.
+search screen or the Settings tab.
 
 <a id="faq-iphone"></a>
 
@@ -747,7 +681,7 @@ with; a paid developer account lasts a year.
 [Storage](#storage). For favorites, followed artists and reading progress,
 **Save a copy** in the Settings tab and **Load a copy** on the other machine
 ([Backup](#backup)). For everything else (downloads, recognised dialogue,
-imports, the model), stop tsuburu and copy the whole folder: put it in the same
+imports), stop tsuburu and copy the whole folder: put it in the same
 place on the other machine, or start tsuburu there with `TSUBURU_DATA_DIR` set
 to it. An imported `llm-search-index` directory is not inside that folder; it
 is read from where it was imported, so keep it at the same path or import it
