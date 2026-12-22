@@ -257,13 +257,13 @@ fn is_unspecified(authority: &str) -> bool {
 fn open_instead_of_unspecified(authority: &str) -> String {
     let port = port_of(authority).map(|port| format!(":{port}")).unwrap_or_default();
     format!(
-        "this server is not opened at 0.0.0.0 or [::]; open http://127.0.0.1{port}/ on this \
-         machine (or localhost), or this machine's LAN address from elsewhere"
+        "this server is not opened at 0.0.0.0 or [::]; open http://localhost{port}/ on this \
+         machine, or 127.0.0.1 or this machine's LAN address on that port"
     )
 }
 
-/// The port of a `host:port`, if it names one.
-fn port_of(authority: &str) -> Option<&str> {
+/// The port of a `host:port`, if it names one that fits in a `u16`.
+fn port_of(authority: &str) -> Option<u16> {
     let after_host = match authority.rfind(']') {
         Some(end) => &authority[end + 1..],
         None => authority,
@@ -271,7 +271,9 @@ fn port_of(authority: &str) -> Option<&str> {
     after_host
         .rsplit_once(':')
         .map(|(_, port)| port)
-        .filter(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()))
+        // `u16::from_str` also takes a leading `+`.
+        .filter(|port| port.chars().all(|c| c.is_ascii_digit()))
+        .and_then(|port| port.parse().ok())
 }
 
 /// The host of a `host:port`, without its port and without the brackets an
@@ -323,6 +325,18 @@ mod tests {
         for authority in ["127.0.0.1:8420", "[::1]", "localhost", "0.0.0.0.example", "10.0.0.1"] {
             assert!(!is_unspecified(authority), "{authority}");
         }
+    }
+
+    #[test]
+    fn only_a_real_port_is_taken_from_the_host() {
+        assert_eq!(port_of("0.0.0.0:8420"), Some(8420));
+        assert_eq!(port_of("[::]:9000"), Some(9000));
+        assert_eq!(port_of("0.0.0.0"), None);
+        assert_eq!(port_of("[::]"), None);
+        assert_eq!(port_of("0.0.0.0:"), None);
+        assert_eq!(port_of("0.0.0.0:65536"), None);
+        assert_eq!(port_of("0.0.0.0:99999999999999999999"), None);
+        assert_eq!(port_of("0.0.0.0:+80"), None);
     }
 
     #[test]

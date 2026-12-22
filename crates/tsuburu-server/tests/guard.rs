@@ -303,9 +303,10 @@ async fn a_refused_host_is_told_what_this_server_answers_to() {
 async fn an_unspecified_address_is_told_what_to_open_instead() {
     let (app, _hitomi) = app_reached_by(Reach::Network).await;
     for (host, open) in [
-        ("0.0.0.0:8420", "http://127.0.0.1:8420/"),
-        ("[::]:9000", "http://127.0.0.1:9000/"),
-        ("0.0.0.0", "http://127.0.0.1/"),
+        ("0.0.0.0:8420", "http://localhost:8420/"),
+        ("[::]:9000", "http://localhost:9000/"),
+        ("0.0.0.0", "http://localhost/"),
+        ("0.0.0.0:99999999999999999999", "http://localhost/"),
     ] {
         let request = Request::builder()
             .uri("/api/history")
@@ -317,7 +318,7 @@ async fn an_unspecified_address_is_told_what_to_open_instead() {
         let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
         let text = String::from_utf8(body.to_vec()).unwrap();
         assert!(text.contains(open), "{host}: {text}");
-        assert!(text.contains("localhost"), "{host}: {text}");
+        assert!(text.find("localhost") < text.find("127.0.0.1"), "{host}: {text}");
         assert!(text.contains("LAN address"), "{host}: {text}");
     }
 }
