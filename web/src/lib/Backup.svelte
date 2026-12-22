@@ -2,7 +2,7 @@
   import * as api from './api'
   import { t } from './i18n.svelte'
   import { library } from './library.svelte'
-  import { nameFor, NotABackup, pack, restore, unpack } from './backup'
+  import { checkSize, nameFor, NotABackup, pack, restore, TooBig, unpack } from './backup'
 
   /// Taking what this machine remembers to another one, and back.
   let busy = $state(false)
@@ -86,6 +86,7 @@
     note = null
     progress = null
     try {
+      checkSize(chosen.size)
       const backup = unpack(await chosen.text())
       const result = await restore(
         backup,
@@ -103,7 +104,12 @@
           ? t('backup.restored', { n: result.done })
           : t('backup.restoredSome', { n: result.done - result.failed, failed: result.failed })
     } catch (cause) {
-      failure = cause instanceof NotABackup ? t('backup.notOurs') : String(cause)
+      failure =
+        cause instanceof NotABackup
+          ? t('backup.notOurs')
+          : cause instanceof TooBig
+            ? t('backup.tooBig')
+            : String(cause)
     } finally {
       busy = false
       progress = null

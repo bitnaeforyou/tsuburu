@@ -196,6 +196,7 @@ export const ko: Messages = {
   'backup.restored': '{n}개를 되돌렸습니다.',
   'backup.restoredSome': '{n}개를 되돌렸습니다. {failed}개는 읽을 수 없어 넘어갔고, 나머지는 모두 들어왔습니다.',
   'backup.notOurs': 'tsuburu 파일이 아닙니다. 내보내기로 만든 .json 파일을 고르세요.',
+  'backup.tooBig': 'tsuburu 백업이라기엔 너무 큰 파일이라 불러오지 않았습니다.',
 
   'favorites.artists': '팔로우한 작가',
   'favorites.empty': '아직 없습니다. 결과에서 별을 누르면 여기에 담깁니다.',

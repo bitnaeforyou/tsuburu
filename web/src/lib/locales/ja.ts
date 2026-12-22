@@ -196,6 +196,7 @@ export const ja: Messages = {
   'backup.restored': '{n}件を戻しました。',
   'backup.restoredSome': '{n}件を戻しました。{failed}件は読めずに飛ばし、残りはすべて取り込みました。',
   'backup.notOurs': 'tsuburu のファイルではありません。書き出しで作った .json を選んでください。',
+  'backup.tooBig': 'tsuburu のバックアップとしては大きすぎるため、読み込みませんでした。',
 
   'favorites.artists': 'フォロー中の作家',
   'favorites.empty': 'まだありません。結果の星を押すとここに入ります。',

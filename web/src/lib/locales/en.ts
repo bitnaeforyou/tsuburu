@@ -198,6 +198,7 @@ export const en = {
   'backup.restored': 'Put {n} things back.',
   'backup.restoredSome': 'Put {n} things back. {failed} were refused for being unreadable, and the rest of the file was taken in.',
   'backup.notOurs': 'That is not a tsuburu file. Choose the one an export made — it ends in .json.',
+  'backup.tooBig': 'That file is far larger than any tsuburu backup, so it was not loaded.',
 
   'favorites.artists': 'Artists you follow',
   'favorites.empty': 'No favorites yet. Press the star on any result to keep it here.',

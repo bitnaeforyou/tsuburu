@@ -3,7 +3,19 @@
 
 import { describe, expect, test, vi } from 'vitest'
 import type { Favorite, HistoryEntry } from './api'
-import { nameFor, NotABackup, pack, restore, unpack, VERSION, type Restorer } from './backup'
+import {
+  checkSize,
+  MAX_FILE_BYTES,
+  MAX_RECORDS,
+  nameFor,
+  NotABackup,
+  pack,
+  restore,
+  TooBig,
+  unpack,
+  VERSION,
+  type Restorer,
+} from './backup'
 
 const work = (id: number): Favorite => ({
   id,
@@ -40,6 +52,24 @@ describe('the file', () => {
     const made = pack([work(1), work(2)], ['himura', 'mitsumi'], [read(3, 7)])
     expect(unpack(JSON.stringify(made))).toEqual(made)
     expect(made.tsuburu).toBe(VERSION)
+  })
+})
+
+describe('a file far larger than any library', () => {
+  test('is refused by its size before it is read', () => {
+    expect(() => checkSize(MAX_FILE_BYTES + 1)).toThrow(TooBig)
+    expect(() => checkSize(MAX_FILE_BYTES)).not.toThrow()
+  })
+
+  test('is refused when it holds more records than any library has', () => {
+    const many = {
+      tsuburu: VERSION,
+      favorites: Array.from({ length: MAX_RECORDS - 1 }, (_, i) => ({ id: i })),
+      artists: ['a', 'b'],
+    }
+    expect(() => unpack(JSON.stringify(many))).toThrow(TooBig)
+    many.artists = ['a']
+    expect(unpack(JSON.stringify(many)).favorites).toHaveLength(MAX_RECORDS - 1)
   })
 })
 

@@ -43,6 +43,23 @@ export function nameFor(now = new Date()): string {
 
 export class NotABackup extends Error {}
 
+/// A real library is a few thousand records and well under a megabyte; these
+/// are far past that, and only stop a file that would tie up the page and
+/// the server for a very long time.
+export const MAX_FILE_BYTES = 64 * 1024 * 1024
+export const MAX_RECORDS = 200_000
+
+export class TooBig extends Error {}
+
+/// Refuses a file by its size before it is read into memory.
+export function checkSize(bytes: number): void {
+  if (bytes > MAX_FILE_BYTES) throw new TooBig('larger than any tsuburu backup')
+}
+
+function length(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0
+}
+
 /// Reads a file back, keeping only what has the shape of a record and can be
 /// restored. A file half full of junk restores the half that is not.
 export function unpack(text: string): Backup {
@@ -56,6 +73,8 @@ export function unpack(text: string): Backup {
   const value = raw as Partial<Backup>
   if (typeof value.tsuburu !== 'number') throw new NotABackup('not a tsuburu backup')
   if (value.tsuburu > VERSION) throw new NotABackup('made by a newer tsuburu')
+  const records = length(value.favorites) + length(value.artists) + length(value.history)
+  if (records > MAX_RECORDS) throw new TooBig('more records than any tsuburu backup')
 
   return {
     tsuburu: value.tsuburu,
