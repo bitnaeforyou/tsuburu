@@ -1209,8 +1209,11 @@ impl DialogueStore {
     }
 
     /// Merges a shard. Galleries already indexed here are left alone.
-    pub fn import_shard(&self, shard: &Shard) -> Result<ImportSummary, DialogueError> {
-        let works = shard.entries.iter().map(|e| (e.gallery_id, e.pages.clone()));
+    ///
+    /// Takes the shard by value: on a re-sync nearly every entry is skipped,
+    /// and borrowing would mean copying each one's pages before the skip.
+    pub fn import_shard(&self, shard: Shard) -> Result<ImportSummary, DialogueError> {
+        let works = shard.entries.into_iter().map(|e| (e.gallery_id, e.pages));
         self.import_works(works, "import", 1, |_| {})
     }
 
@@ -2276,7 +2279,7 @@ mod tests {
         a.complete(150_007, &pages(&[&["둘째"]])).unwrap();
         a.complete(150_008, &pages(&[&["셋째"]])).unwrap();
 
-        let shards = a.export_shards(100_000, false).unwrap();
+        let mut shards = a.export_shards(100_000, false).unwrap();
         assert_eq!(shards.len(), 2);
         assert_eq!((shards[0].first_id, shards[0].last_id), (0, 99_999));
         assert_eq!((shards[1].first_id, shards[1].last_id), (100_000, 199_999));
@@ -2287,7 +2290,7 @@ mod tests {
         b.complete(150_007, &pages(&[&["내 것"]])).unwrap();
         b.enqueue(&[150_008], Priority::Hunt).unwrap();
 
-        let summary = b.import_shard(&shards[1]).unwrap();
+        let summary = b.import_shard(shards.swap_remove(1)).unwrap();
         assert_eq!((summary.galleries, summary.added, summary.skipped), (2, 1, 1));
         // Local text wins; the imported one fills the gap and clears its queue entry.
         assert_eq!(b.text(150_007).unwrap().unwrap()[0].lines, vec!["내 것"]);

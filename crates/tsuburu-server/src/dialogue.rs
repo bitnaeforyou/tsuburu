@@ -492,7 +492,7 @@ pub async fn import(
     }
     let shard = Shard::decode_named(&params.name, &body)
         .map_err(|e| ApiError::bad_request(format!("could not read the shard: {e}")))?;
-    let summary = tokio::task::spawn_blocking(move || store.import_shard(&shard))
+    let summary = tokio::task::spawn_blocking(move || store.import_shard(shard))
         .await
         .map_err(|e| storage_error(&e))??;
     Ok(Json(summary))

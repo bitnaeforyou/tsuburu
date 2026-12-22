@@ -182,7 +182,7 @@ impl Corpus {
             let shard = Shard::decode_named(&asset.name, &bytes)
                 .map_err(|e| format!("{}: {e}", asset.name))?;
             let merging = Arc::clone(&store);
-            let summary = tokio::task::spawn_blocking(move || merging.import_shard(&shard))
+            let summary = tokio::task::spawn_blocking(move || merging.import_shard(shard))
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{}: {e}", asset.name))?;
