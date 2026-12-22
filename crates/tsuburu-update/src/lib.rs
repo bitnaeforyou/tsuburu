@@ -1431,6 +1431,38 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
+    /// A "Check now" that got an answer while the retry at start waited
+    /// leaves nothing for the retry to do.
+    #[tokio::test]
+    async fn the_retry_at_start_backs_off_after_a_manual_check_succeeded() {
+        const DELAY: Duration = Duration::from_millis(200);
+        let server = wiremock::MockServer::start().await;
+        listing(&server, 503, "v0.0.1", Some(1)).await;
+        listing(&server, 200, "v0.0.1", None).await;
+        let url = format!("{}/releases/latest", server.uri());
+        let updater = Updater::new();
+
+        updater.check_listing(url.clone(), Some(DELAY));
+        let failed = settled(&updater, asked).await;
+        assert!(matches!(failed, Progress::CheckFailed { .. }), "{failed:?}");
+        updater.check_listing(url, None);
+        assert_eq!(settled(&updater, |p| matches!(p, Progress::Current)).await, Progress::Current);
+
+        tokio::time::sleep(DELAY * 2).await;
+        assert_eq!(updater.progress(), Progress::Current);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_takes_too_long_is_a_network_failure() {
+        let server = slow_to_answer().await;
+        let updater =
+            Updater::with_pace(Pace { ceiling: Duration::from_millis(100), ..quick_pace() });
+        updater.check_listing(format!("{}/releases/latest", server.uri()), None);
+        let got = settled(&updater, asked).await;
+        assert_eq!(got, Progress::CheckFailed { reason: CheckFailure::Network });
+    }
+
     #[tokio::test]
     async fn the_check_at_start_tries_only_once_more() {
         let server = wiremock::MockServer::start().await;
