@@ -111,6 +111,10 @@ struct Row {
     document_frequency: u32,
 }
 
+/// Longest keyword kept, in bytes. A real one is a word or a short phrase;
+/// anything longer is not a keyword and would only bloat the index.
+const MAX_KEYWORD_BYTES: usize = 256;
+
 /// The keyword may hold commas, so the row is read from both ends: two fields
 /// from the left, six from the right, and whatever is left over between them
 /// is the word.
@@ -128,7 +132,7 @@ fn parse_row(line: &str) -> Option<Row> {
     tail.next()?; // tf
     let score = tail.next()?.trim().parse::<f32>().ok()?;
     let keyword = tail.next()?.trim().trim_matches('"').trim();
-    if keyword.is_empty() {
+    if keyword.is_empty() || keyword.len() > MAX_KEYWORD_BYTES {
         return None;
     }
     Some(Row { article, keyword: keyword.to_string(), score, document_frequency })
@@ -168,6 +172,25 @@ mod tests {
         assert_eq!(words[0].word, "에미");
         assert!((words[0].score - 20.360738).abs() < 0.01);
         assert_eq!(store.search("보스", 5).unwrap().first().map(|(id, _)| *id), Some(8040));
+    }
+
+    #[test]
+    fn a_keyword_longer_than_any_word_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "가".repeat(86);
+        let at_limit = "a".repeat(256);
+        let path = write(
+            dir.path(),
+            &format!(
+                "{HEAD}8035,1,{long},20.0,7,292,157,1702,8542\n\
+                 8035,2,{at_limit},18.0,3,38,157,1702,8542\n"
+            ),
+        );
+        let store = KeywordStore::open(dir.path().join("k.redb")).unwrap();
+        import(&store, &path, &mut |_| {}).unwrap();
+
+        let words = store.of(8035).unwrap().unwrap();
+        assert_eq!(words.iter().map(|w| w.word.as_str()).collect::<Vec<_>>(), [at_limit]);
     }
 
     #[test]

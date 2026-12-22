@@ -73,6 +73,8 @@ pub enum KeywordError {
     Io(String, String),
     #[error("{0} is not a keyword graph: {1}")]
     NotGraphCsv(String, String),
+    #[error("a keyword of {0} bytes is too long to store")]
+    TooLong(usize),
 }
 
 /// Starts a write whose commit leaves enough behind to reopen at once.
@@ -185,7 +187,7 @@ impl KeywordStore {
                 Some(raw) => decode(raw.value())?,
                 None => Vec::new(),
             };
-            table.insert(id, encode(&kept).as_slice()).map_err(db_err)?;
+            table.insert(id, encode(&kept)?.as_slice()).map_err(db_err)?;
             previous
         };
 
@@ -323,15 +325,16 @@ fn from_rank_key(key: u32) -> f32 {
     (u32::MAX - key) as f32 / 1000.0
 }
 
-fn encode(words: &[&Scored]) -> Vec<u8> {
+fn encode(words: &[&Scored]) -> Result<Vec<u8>, KeywordError> {
     let mut raw = Vec::with_capacity(words.len() * 16);
     for word in words {
         let bytes = word.word.as_bytes();
-        raw.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+        let length = u16::try_from(bytes.len()).map_err(|_| KeywordError::TooLong(bytes.len()))?;
+        raw.extend_from_slice(&length.to_le_bytes());
         raw.extend_from_slice(&word.score.to_le_bytes());
         raw.extend_from_slice(bytes);
     }
-    lz4_flex::compress_prepend_size(&raw)
+    Ok(lz4_flex::compress_prepend_size(&raw))
 }
 
 fn decode(raw: &[u8]) -> Result<Vec<Scored>, KeywordError> {
@@ -366,6 +369,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = KeywordStore::open(dir.path().join("keywords.redb")).unwrap();
         (dir, store)
+    }
+
+    /// A length that does not fit the record's two-byte field would wrap and
+    /// leave the record unreadable; it is refused and the old record kept.
+    #[test]
+    fn a_word_too_long_for_its_record_is_refused() {
+        let (_dir, store) = store();
+        store.put(7, &scored(&[("보스", 1.0)])).unwrap();
+        let huge = "a".repeat(usize::from(u16::MAX) + 1);
+
+        assert!(store.put(7, &scored(&[(&huge, 2.0)])).is_err());
+        assert_eq!(store.of(7).unwrap().unwrap()[0].word, "보스");
     }
 
     #[test]
