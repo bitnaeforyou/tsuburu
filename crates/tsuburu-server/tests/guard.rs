@@ -28,7 +28,8 @@ async fn app_reached_by(reach: Reach) -> (axum::Router, MockServer) {
         scheme: "http".into(),
         ltn_domain: hitomi.address().to_string(),
         // Image hosts are a subdomain of this, so it is named under
-        // `localhost`, which never leaves the machine either.
+        // `localhost`. That stays on this machine only where the resolver
+        // answers `*.localhost` itself.
         content_domain: format!("localhost:{}", hitomi.address().port()),
         ..Config::default()
     };

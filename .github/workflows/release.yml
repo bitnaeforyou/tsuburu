@@ -189,9 +189,9 @@ jobs:
 
   release:
     needs: [where, build, image, ios]
-    # Only the public half builds anything to publish; the private half's
-    # APK goes up from the maintainer's machine, so there this job would
-    # find nothing and fail. On the public half a failed build stops it.
+    # Only the public half builds anything to publish, so on the private
+    # half this job is skipped and never gets `contents: write`. On the
+    # public half a failed build stops it.
     if: >-
       always() && needs.where.outputs.public == 'true'
       && startsWith(github.ref, 'refs/tags/')
@@ -322,9 +322,8 @@ jobs:
               echo "::warning::$GITHUB_REF_NAME has Korean notes but no '## 한국어' line; they stay in the English half"
             fi
           fi
-          # The public README, wherever this runs: the private side publishes
-          # a release too, and its own address would be a dead link to anyone
-          # reading it.
+          # The README link is the `repository` in Cargo.toml, the public
+          # address, rather than whatever repository this run belongs to.
           repository="$(sed -n 's/^repository = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           if [ -z "$repository" ]; then
             echo "::warning::no repository in Cargo.toml; the release notes carry no README link"
