@@ -19,6 +19,11 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# The Actions token only reads. Everything written goes to the other
+# account, with MIRROR_TOKEN.
+permissions:
+  contents: read
+
 # Pushing a commit and its tag together starts two of these at once, and the
 # second is refused because the first moved the branch under it. They take
 # turns instead.

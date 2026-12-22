@@ -5,6 +5,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# The token only reads; a job that has to write asks for that itself.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -112,6 +116,7 @@ jobs:
     if: needs.where.outputs.public == 'true' && startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: read
+      # Pushes the image to this repository's container registry.
       packages: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -279,6 +284,7 @@ jobs:
       && needs.ios.result != 'failure' && needs.android.result != 'failure'
     runs-on: ubuntu-latest
     permissions:
+      # Creates the release and uploads its files.
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

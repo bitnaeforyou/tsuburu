@@ -10,6 +10,11 @@ name: Corpus
 on:
   workflow_dispatch:
 
+# The Actions token only reads. Everything written goes to the other
+# account, with MIRROR_TOKEN.
+permissions:
+  contents: read
+
 jobs:
   copy:
     runs-on: ubuntu-latest

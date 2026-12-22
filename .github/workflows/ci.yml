@@ -10,6 +10,10 @@ on:
     - cron: '0 3 * * 1'
   workflow_dispatch:
 
+# The token only reads; a job that has to write asks for that itself.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
