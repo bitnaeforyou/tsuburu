@@ -34,8 +34,10 @@ const LLAMA_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download
 /// to be the file whose digest is pinned below.
 const MODEL_URL: &str = "https://huggingface.co/Qwen/Qwen3-Embedding-4B-GGUF/resolve/f4602530db1d980e16da9d7d3a70294cf5c190be/Qwen3-Embedding-4B-Q4_K_M.gguf";
 const MODEL_FILE: &str = "Qwen3-Embedding-4B-Q4_K_M.gguf";
-/// What the weights weigh, so there is something to show progress against
-/// before the first byte arrives.
+/// What the weights weigh, as Hugging Face publishes it for the LFS object
+/// at that commit. Also the hard limit of the download: a body that runs past
+/// it is cut and deleted, so a value smaller than the real file would fail
+/// the model for good.
 const MODEL_BYTES: u64 = 2_496_703_776;
 /// The SHA-256 of the weights, as Hugging Face publishes it for the LFS
 /// object at that commit.
