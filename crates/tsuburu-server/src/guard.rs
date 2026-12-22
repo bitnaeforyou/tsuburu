@@ -56,24 +56,42 @@ pub enum Reach {
 pub struct AllowedHosts(Arc<[String]>);
 
 impl AllowedHosts {
-    /// Takes the names as given, trimmed and lower-cased; empty ones are
-    /// dropped.
-    pub fn new<I, S>(names: I) -> Self
+    /// Takes the names trimmed and lower-cased, with any `:port` dropped the
+    /// way a request's `Host` is read; empty entries are skipped.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidHostName`] for the first entry no `Host` could ever equal:
+    /// one with a scheme, a path, a wildcard, a bracketed address, a space
+    /// inside, or a character other than an ASCII letter, digit, `-`, `.` or
+    /// `_` (a browser sends a non-ASCII name in its `xn--` form).
+    pub fn parse<I, S>(entries: I) -> Result<Self, InvalidHostName>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        Self(
-            names
-                .into_iter()
-                .map(|name| name.as_ref().trim().to_ascii_lowercase())
-                .filter(|name| !name.is_empty())
-                .collect(),
-        )
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.as_ref().trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let name = host_of(entry).to_ascii_lowercase();
+            if entry.starts_with('[') || name.is_empty() || !name.chars().all(is_name_char) {
+                return Err(InvalidHostName { entry: entry.to_string() });
+            }
+            names.push(name);
+        }
+        Ok(Self(names.into()))
     }
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The names in the order they were given.
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
     }
 
     /// Whether the host of `authority`, already lower-cased, is listed.
@@ -82,6 +100,37 @@ impl AllowedHosts {
         self.0.iter().any(|name| name == host)
     }
 }
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')
+}
+
+/// An entry given to [`AllowedHosts::parse`] that is not a bare host name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidHostName {
+    entry: String,
+}
+
+impl InvalidHostName {
+    /// The entry as it was given, trimmed.
+    pub fn entry(&self) -> &str {
+        &self.entry
+    }
+}
+
+impl std::fmt::Display for InvalidHostName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "`{}` can never match a request's host; give a bare host name such as \
+             tsuburu.example.lan, without a scheme, path, wildcard or brackets \
+             (a non-ASCII name in its xn-- form)",
+            self.entry
+        )
+    }
+}
+
+impl std::error::Error for InvalidHostName {}
 
 /// What [`only_this_machine`] judges a `Host` by.
 #[derive(Debug, Clone)]
@@ -416,7 +465,7 @@ mod tests {
     }
 
     fn admission(reach: Reach, names: &[&str]) -> Admission {
-        Admission { reach, allowed_hosts: AllowedHosts::new(names) }
+        Admission { reach, allowed_hosts: AllowedHosts::parse(names).unwrap() }
     }
 
     /// A copy behind a reverse proxy is reached by the name the proxy
@@ -434,11 +483,41 @@ mod tests {
 
     #[test]
     fn a_listed_name_is_kept_trimmed_and_lower_cased() {
-        let allowed = AllowedHosts::new([" Tsuburu.LAN ", "", "  "]);
-        assert_eq!(allowed, AllowedHosts::new(["tsuburu.lan"]));
+        let allowed = AllowedHosts::parse([" Tsuburu.LAN ", "", "  "]).unwrap();
+        assert_eq!(allowed, AllowedHosts::parse(["tsuburu.lan"]).unwrap());
         assert!(allowed.admits("tsuburu.lan:8420"));
         assert!(!allowed.admits("tsuburu.lan."));
         assert!(!allowed.admits("x.tsuburu.lan"));
+    }
+
+    /// What the address bar shows carries the port; the port is no part of
+    /// the name, as it is not in a request's `Host`.
+    #[test]
+    fn a_port_in_a_listed_name_is_dropped() {
+        let allowed = AllowedHosts::parse(["tsuburu.lan:8443"]).unwrap();
+        assert_eq!(allowed.iter().collect::<Vec<_>>(), ["tsuburu.lan"]);
+        assert!(allowed.admits("tsuburu.lan"));
+        assert!(allowed.admits("tsuburu.lan:1234"));
+    }
+
+    /// An entry no `Host` can ever equal would start a server that refuses
+    /// the very name it was given, so it is turned down when it is given.
+    #[test]
+    fn an_entry_that_can_never_match_is_refused() {
+        for entry in [
+            "https://tsuburu.lan",
+            "tsuburu.lan/",
+            "*.lan",
+            "\u{3064}\u{3076}\u{308b}.lan",
+            "tsu buru.lan",
+            "[fe80::1]",
+        ] {
+            let err = AllowedHosts::parse(["ok.lan", entry]).unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(entry), "{entry}: {text}");
+            assert!(text.contains("tsuburu.example.lan"), "{entry}: {text}");
+        }
+        assert!(AllowedHosts::parse(["xn--l8j5f.lan", "my_app", "10.0.0.2"]).is_ok());
     }
 
     #[test]

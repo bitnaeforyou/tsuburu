@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use std::time::Instant;
 use tsuburu_fetch::{FetchConfig, HttpFetcher};
 use tsuburu_hitomi::Config;
+use tsuburu_server::guard::AllowedHosts;
 
 #[derive(Parser)]
 #[command(name = "tsuburu", version, about = "A lightweight hitomi search client")]
@@ -31,9 +32,9 @@ enum Command {
 
         /// A name to answer to when listening on the network, besides any
         /// IP address and `localhost` - the name a reverse proxy forwards,
-        /// for one. Repeat it for more; names in `TSUBURU_ALLOW_HOSTS`,
-        /// comma-separated, count too. Ignored when listening on loopback.
-        #[arg(long = "allow-host", value_name = "NAME")]
+        /// for one. Repeat it or separate names with commas for more; names
+        /// in `TSUBURU_ALLOW_HOSTS`, comma-separated, count too. Ignored when listening on loopback.
+        #[arg(long = "allow-host", value_name = "NAME", value_delimiter = ',')]
         allow_hosts: Vec<String>,
 
         /// 브라우저를 자동으로 열지 않는다.
@@ -117,8 +118,8 @@ async fn main() -> Result<()> {
 
     match command {
         Command::Serve { port, host, allow_hosts, no_open, warm_levels } => {
-            let allowed_hosts = allowed_host_names(&allow_hosts, allow_hosts_env()?.as_deref());
-            serve(cfg, Listen { host, port, allowed_hosts }, no_open, warm_levels).await?;
+            let allowed_hosts = allowed_hosts(&allow_hosts, allow_hosts_env()?.as_deref())?;
+            serve(cfg, &host, port, allowed_hosts, no_open, warm_levels).await?;
         }
 
         Command::Search { query, limit } => {
@@ -291,29 +292,26 @@ fn allow_hosts_env() -> Result<Option<String>> {
 }
 
 /// The names given with `--allow-host`, followed by the comma-separated ones
-/// in `env`, the value of [`ALLOW_HOSTS_ENV`]. Blank entries are dropped.
-fn allowed_host_names(flags: &[String], env: Option<&str>) -> Vec<String> {
+/// in `env`, the value of [`ALLOW_HOSTS_ENV`].
+///
+/// # Errors
+///
+/// When an entry can never match a request's host, naming it.
+fn allowed_hosts(flags: &[String], env: Option<&str>) -> Result<AllowedHosts> {
     let from_env = env.into_iter().flat_map(|value| value.split(','));
-    flags
-        .iter()
-        .map(String::as_str)
-        .chain(from_env)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .collect()
+    let entries = flags.iter().map(String::as_str).chain(from_env);
+    AllowedHosts::parse(entries).context(format!("in --allow-host or {ALLOW_HOSTS_ENV}"))
 }
 
-/// Where the server listens and which names it answers to there.
-struct Listen {
-    host: String,
+async fn serve(
+    cfg: Config,
+    host: &str,
     port: u16,
-    allowed_hosts: Vec<String>,
-}
-
-async fn serve(cfg: Config, listen: Listen, no_open: bool, warm_levels: usize) -> Result<()> {
+    allowed_hosts: AllowedHosts,
+    no_open: bool,
+    warm_levels: usize,
+) -> Result<()> {
     use std::sync::Arc;
-    let Listen { host, port, allowed_hosts } = listen;
 
     // Opening the stores, the sweep and the model is the same work on a
     // desktop and on a phone, so it lives in one place.
@@ -321,7 +319,7 @@ async fn serve(cfg: Config, listen: Listen, no_open: bool, warm_levels: usize) -
         Ok(state) => state,
         Err(tsuburu_server::boot::BootError::AlreadyRunning) => {
             eprintln!("tsuburu is already running.");
-            eprintln!("Open {} , or stop the other one first.", running_url(&host, port));
+            eprintln!("Open {} , or stop the other one first.", running_url(host, port));
             std::process::exit(1);
         }
         Err(err) => return Err(anyhow::anyhow!("{err}")),
@@ -333,10 +331,9 @@ async fn serve(cfg: Config, listen: Listen, no_open: bool, warm_levels: usize) -
     // Asked once, at the start, and only asked: nothing is replaced until
     // somebody presses the button.
     state.updater.check_at_start();
-    let listener = bind(&host, port).await?;
+    let listener = bind(host, port).await?;
     let addr = listener.local_addr().context("could not read the local address")?;
     let reach = reach_of(addr);
-    let allowed_hosts = tsuburu_server::guard::AllowedHosts::new(&allowed_hosts);
     let app =
         tsuburu_server::router_with_allowed_hosts(Arc::clone(&state), reach, allowed_hosts.clone());
 
@@ -709,15 +706,38 @@ mod tests {
     }
 
     #[test]
+    fn allow_host_splits_on_commas_like_the_environment() {
+        let cli = Cli::try_parse_from(["tsuburu", "serve", "--allow-host", "a.lan,b.lan"]).unwrap();
+        let Some(Command::Serve { allow_hosts, .. }) = cli.command else {
+            panic!("not serve");
+        };
+        assert_eq!(allow_hosts, names(&["a.lan", "b.lan"]));
+    }
+
+    fn listed(hosts: &AllowedHosts) -> Vec<&str> {
+        hosts.iter().collect()
+    }
+
+    #[test]
     fn the_flag_and_the_environment_are_combined() {
         let flags = names(&["tsuburu.lan"]);
-        assert_eq!(
-            allowed_host_names(&flags, Some("proxy.example, other.lan,,")),
-            names(&["tsuburu.lan", "proxy.example", "other.lan"])
-        );
-        assert_eq!(allowed_host_names(&flags, None), names(&["tsuburu.lan"]));
-        assert_eq!(allowed_host_names(&[], Some("a.lan")), names(&["a.lan"]));
-        assert!(allowed_host_names(&[], Some(" , ")).is_empty());
+        let hosts = allowed_hosts(&flags, Some("proxy.example, Other.lan:8443,,")).unwrap();
+        assert_eq!(listed(&hosts), ["tsuburu.lan", "proxy.example", "other.lan"]);
+        assert_eq!(listed(&allowed_hosts(&flags, None).unwrap()), ["tsuburu.lan"]);
+        assert_eq!(listed(&allowed_hosts(&[], Some("a.lan")).unwrap()), ["a.lan"]);
+        assert!(allowed_hosts(&[], Some(" , ")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_entry_that_is_not_a_name_stops_the_start() {
+        for entry in
+            ["https://tsuburu.lan", "tsuburu.lan/", "*.lan", "\u{3064}\u{3076}\u{308b}.lan"]
+        {
+            let err = allowed_hosts(&names(&[entry]), None).unwrap_err();
+            assert!(format!("{err:#}").contains(entry), "{entry}: {err:#}");
+            let err = allowed_hosts(&[], Some(entry)).unwrap_err();
+            assert!(format!("{err:#}").contains(entry), "{entry}: {err:#}");
+        }
     }
 
     #[test]

@@ -38,7 +38,7 @@ async fn app_allowing(reach: Reach, names: &[&str]) -> (axum::Router, MockServer
         ..Config::default()
     };
     let state = Arc::new(AppState::new(fetcher, cfg));
-    (router_with_allowed_hosts(state, reach, AllowedHosts::new(names)), hitomi)
+    (router_with_allowed_hosts(state, reach, AllowedHosts::parse(names).unwrap()), hitomi)
 }
 
 /// The response to a plain read of `path` under `host`, as a browser that
