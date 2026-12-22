@@ -89,7 +89,19 @@ impl CheckFailure {
         match error {
             UpdateError::Unreachable(_) => Self::Network,
             UpdateError::Refused(_) => Self::Refused,
-            _ => Self::Unreadable,
+            UpdateError::Unreadable(_) | UpdateError::TooLarge(_) => Self::Unreadable,
+            // Reading the listing never gives these; only fetching or putting
+            // a release in place does. Named, so a new error has to be placed.
+            UpdateError::Unpublished
+            | UpdateError::NoAsset(_)
+            | UpdateError::Unpack(_)
+            | UpdateError::Replace(_)
+            | UpdateError::Install(_)
+            | UpdateError::NotAsPublished(_)
+            | UpdateError::NotSigned
+            | UpdateError::NotFromGitHub(_)
+            | UpdateError::NotThisVersion(_)
+            | UpdateError::NotNewer(_) => Self::Unreadable,
         }
     }
 }
@@ -1472,6 +1484,12 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
             assert_eq!(settled(&updater, asked).await, Progress::Current);
             assert_eq!(server.received_requests().await.unwrap().len() - before, 1);
         }
+    }
+
+    #[test]
+    fn a_listing_too_large_to_read_is_unreadable() {
+        let got = CheckFailure::of(&UpdateError::TooLarge("the release listing".into()));
+        assert_eq!(got, CheckFailure::Unreadable);
     }
 
     #[test]
