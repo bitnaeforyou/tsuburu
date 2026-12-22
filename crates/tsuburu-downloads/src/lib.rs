@@ -137,6 +137,16 @@ pub struct DownloadStore {
     images: PathBuf,
 }
 
+/// Opens the database file, creating it readable and writable by its owner
+/// alone; an existing file keeps the mode its owner gave it.
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 impl DownloadStore {
     /// `dir` holds the database and an `images` directory beside it.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, DownloadError> {
@@ -144,7 +154,10 @@ impl DownloadStore {
         let images = dir.join("images");
         std::fs::create_dir_all(&images)
             .map_err(|e| DownloadError::Io(images.clone(), e.to_string()))?;
-        let db = Database::create(dir.join("downloads.redb"))
+        let file = open_private(&dir.join("downloads.redb"))
+            .map_err(|e| DownloadError::Open(e.to_string()))?;
+        let db = Database::builder()
+            .create_file(file)
             .map_err(|e| DownloadError::Open(e.to_string()))?;
         let store = Self { db, images };
         store.init_schema()?;
@@ -397,6 +410,16 @@ mod tests {
     fn store() -> (DownloadStore, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         (DownloadStore::open(dir.path()).unwrap(), dir)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_database_is_readable_by_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_store, dir) = store();
+        let mode =
+            std::fs::metadata(dir.path().join("downloads.redb")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     fn hash(seed: char) -> String {

@@ -110,11 +110,22 @@ pub struct KeywordStore {
     db: Database,
 }
 
+/// Opens the database file, creating it readable and writable by its owner
+/// alone; an existing file keeps the mode its owner gave it.
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 impl KeywordStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, KeywordError> {
+        let file = open_private(path.as_ref()).map_err(|e| KeywordError::Open(e.to_string()))?;
         let db = Database::builder()
             .set_cache_size(CACHE_BYTES)
-            .create(path)
+            .create_file(file)
             .map_err(|e| KeywordError::Open(e.to_string()))?;
         let store = Self { db };
         store.init_schema()?;

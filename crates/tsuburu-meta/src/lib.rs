@@ -182,12 +182,23 @@ pub struct MetaStore {
     ranges: RwLock<Option<(u64, Ranges)>>,
 }
 
+/// Opens the database file, creating it readable and writable by its owner
+/// alone; an existing file keeps the mode its owner gave it.
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 impl MetaStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, MetaError> {
         let path = path.as_ref().to_path_buf();
+        let file = open_private(&path).map_err(|e| MetaError::Open(e.to_string()))?;
         let db = Database::builder()
             .set_cache_size(CACHE_BYTES)
-            .create(&path)
+            .create_file(file)
             .map_err(|e| MetaError::Open(e.to_string()))?;
         let store = Self { db, path, ranges: RwLock::new(None) };
         store.init_schema()?;

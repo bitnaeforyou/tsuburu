@@ -107,14 +107,50 @@ pub fn data_dir() -> Result<PathBuf, StoreError> {
     // is. Nothing else sets this, so a desktop is unaffected.
     if let Some(given) = std::env::var_os("TSUBURU_DATA_DIR") {
         let dir = PathBuf::from(given);
-        std::fs::create_dir_all(&dir).map_err(|e| StoreError::Open(e.to_string()))?;
+        make_private_dir(&dir).map_err(|e| StoreError::Open(e.to_string()))?;
         return Ok(dir);
     }
     let dirs =
         directories::ProjectDirs::from("la", "tsuburu", "tsuburu").ok_or(StoreError::NoDataDir)?;
     let dir = dirs.data_dir().to_path_buf();
-    std::fs::create_dir_all(&dir).map_err(|e| StoreError::Open(e.to_string()))?;
+    make_private_dir(&dir).map_err(|e| StoreError::Open(e.to_string()))?;
     Ok(dir)
+}
+
+/// Creates `dir` readable by its owner alone, and closes an existing one to
+/// other accounts.
+///
+/// It holds the reading history. On Linux the default place is under a home
+/// directory that many distributions leave traversable, so the umask's 0755
+/// let every account on the machine read it. Only the "other" bits of an
+/// existing directory are removed: group access is something an owner may
+/// have set on purpose.
+#[cfg(unix)]
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let mode = std::fs::metadata(dir)?.permissions().mode();
+    if mode & 0o007 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & !0o007))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+/// Opens a database file, creating it readable and writable by its owner
+/// alone. The mode applies only on creation, so an existing file keeps
+/// whatever its owner gave it.
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 impl Store {
@@ -125,7 +161,9 @@ impl Store {
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
-        let db = Database::create(&path).map_err(|e| StoreError::Open(e.to_string()))?;
+        let file = open_private(&path).map_err(|e| StoreError::Open(e.to_string()))?;
+        let db =
+            Database::builder().create_file(file).map_err(|e| StoreError::Open(e.to_string()))?;
         let store = Self { db, path };
         store.init_schema()?;
         store.move_folders_off_the_favorites()?;
@@ -809,6 +847,56 @@ fn db_err(err: impl std::fmt::Display) -> StoreError {
 
 fn now_millis() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+#[cfg(all(test, unix))]
+mod private_files {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_new_data_directory_is_the_owners_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("a").join("data");
+        make_private_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+    }
+
+    /// Others lose access to an existing directory; the group is the
+    /// owner's choice and is left as it was.
+    #[test]
+    fn an_existing_data_directory_others_can_read_is_closed_to_them() {
+        let root = tempfile::tempdir().unwrap();
+        let open = root.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        make_private_dir(&open).unwrap();
+        assert_eq!(mode(&open), 0o750);
+
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o770)).unwrap();
+        make_private_dir(&shared).unwrap();
+        assert_eq!(mode(&shared), 0o770);
+    }
+
+    #[test]
+    fn a_new_database_is_the_owners_alone_and_an_old_one_keeps_its_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let fresh = root.path().join("fresh.redb");
+        drop(Store::open(&fresh).unwrap());
+        assert_eq!(mode(&fresh), 0o600);
+
+        let old = root.path().join("old.redb");
+        drop(Store::open(&old).unwrap());
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o640)).unwrap();
+        drop(Store::open(&old).unwrap());
+        assert_eq!(mode(&old), 0o640);
+    }
 }
 
 #[cfg(test)]

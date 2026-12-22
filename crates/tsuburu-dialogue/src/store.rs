@@ -368,6 +368,16 @@ pub struct DialogueStore {
     answers: Mutex<Vec<Answer>>,
 }
 
+/// Opens the database file, creating it readable and writable by its owner
+/// alone; an existing file keeps the mode its owner gave it.
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 impl DialogueStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DialogueError> {
         let path = path.as_ref().to_path_buf();
@@ -375,9 +385,10 @@ impl DialogueStore {
         // corpus this large means a search leaves a gigabyte resident. The
         // scan reads the codes table straight through, so a cache big enough
         // to hold a working set is all it can use.
+        let file = open_private(&path).map_err(|e| DialogueError::Open(e.to_string()))?;
         let db = Database::builder()
             .set_cache_size(CACHE_BYTES)
-            .create(&path)
+            .create_file(file)
             .map_err(|e| DialogueError::Open(e.to_string()))?;
         let store = Self {
             db,
