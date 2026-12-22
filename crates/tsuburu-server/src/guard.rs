@@ -77,6 +77,10 @@ pub async fn only_this_machine(
 /// `Origin` against it refuses the very setup it was meant to allow. Anything
 /// that does not send it is held to the older comparison, and something that
 /// sends neither is not a browser and cannot be a page on another site.
+///
+/// An `Origin` that names nobody (`null`) is a browser hiding where the page
+/// is, which a page on another site can ask for. It is taken only for a body
+/// no page can send to another origin without a preflight.
 fn came_from_here(headers: &HeaderMap, host: Option<&str>) -> bool {
     if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
         // `none` is a request the user made themselves - a typed address, a
@@ -85,10 +89,30 @@ fn came_from_here(headers: &HeaderMap, host: Option<&str>) -> bool {
         // serving pages on this machine would count as this one.
         return matches!(site.trim(), "same-origin" | "none");
     }
+    if !headers.contains_key(header::ORIGIN) {
+        return true;
+    }
     match authority(headers, header::ORIGIN) {
         Some(origin) => Some(origin.as_str()) == host,
-        None => true,
+        None => needs_preflight(headers),
     }
+}
+
+/// Whether the body is of a kind a browser sends to another origin only after
+/// asking it first. This server answers no such question, so a request that
+/// carries one was sent by a page of its own.
+fn needs_preflight(headers: &HeaderMap) -> bool {
+    let Some(kind) = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let essence = kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    // The three a form, `<img>` or `no-cors` fetch may send unasked (Fetch,
+    // "CORS-safelisted request-header").
+    !essence.is_empty()
+        && !matches!(
+            essence.as_str(),
+            "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
+        )
 }
 
 fn refuse(why: &str) -> (StatusCode, String) {
@@ -99,7 +123,8 @@ fn refuse(why: &str) -> (StatusCode, String) {
 /// which is dropped: it is the name that decides this, not http or https.
 fn authority(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
     let value = headers.get(&name)?.to_str().ok()?.trim();
-    // `null` is what a sandboxed page sends, and it is nobody's address.
+    // `null` is what a sandboxed page sends, and it is nobody's address; the
+    // caller decides what that means.
     if value.is_empty() || value == "null" {
         return None;
     }
@@ -217,10 +242,37 @@ mod tests {
         assert_eq!(authority(&headers, header::ORIGIN).as_deref(), Some("127.0.0.1:8420"));
     }
 
+    /// A sandboxed frame, a `data:` page, or a form told to send no
+    /// referrer: a browser says `null`, and with no `Sec-Fetch-Site` that is
+    /// all there is to go on.
     #[test]
     fn a_page_with_no_origin_of_its_own_is_not_treated_as_this_one() {
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "null".parse().unwrap());
-        assert_eq!(authority(&headers, header::ORIGIN), None);
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420")));
+
+        headers.insert(header::CONTENT_TYPE, "text/plain;charset=UTF-8".parse().unwrap());
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420")));
+        headers.insert(header::CONTENT_TYPE, "application/x-www-form-urlencoded".parse().unwrap());
+        assert!(!came_from_here(&headers, Some("127.0.0.1:8420")));
+    }
+
+    /// This program's own page sets `no-referrer`, and a browser without
+    /// Fetch Metadata may then say `null` for its own requests too. What it
+    /// sends is JSON or raw bytes, which no other page can send without
+    /// asking first - and this server never says yes to that question.
+    #[test]
+    fn a_request_no_other_page_could_send_is_taken_without_an_origin() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, "null".parse().unwrap());
+        headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        assert!(came_from_here(&headers, Some("127.0.0.1:8420")));
+        headers.insert(header::CONTENT_TYPE, "application/octet-stream".parse().unwrap());
+        assert!(came_from_here(&headers, Some("127.0.0.1:8420")));
+    }
+
+    #[test]
+    fn something_that_names_no_origin_at_all_is_not_a_browser() {
+        assert!(came_from_here(&HeaderMap::new(), Some("127.0.0.1:8420")));
     }
 }

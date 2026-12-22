@@ -53,3 +53,12 @@ async fn the_programs_own_page_still_can() {
     // A client that is not a browser says neither, and is not a page at all.
     assert_eq!(status("POST", "/api/refresh", &[]).await, StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn a_page_that_hides_where_it_is_cannot_change_anything() {
+    let said = status("POST", "/api/refresh", &[("origin", "null")]).await;
+    assert_eq!(said, StatusCode::FORBIDDEN);
+    let said =
+        status("POST", "/api/refresh", &[("origin", "null"), ("content-type", "text/plain")]).await;
+    assert_eq!(said, StatusCode::FORBIDDEN);
+}
