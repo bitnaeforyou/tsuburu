@@ -150,3 +150,24 @@ fn urlencoding(value: &str) -> String {
         })
         .collect()
 }
+
+/// Checked before the name, so the name here is one that is refused anyway and
+/// no case can reach the platform even if this check were gone.
+#[tokio::test]
+async fn a_file_is_taken_only_as_raw_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    for kind in [Some("text/plain"), Some("application/x-www-form-urlencoded"), None] {
+        let mut request =
+            Request::builder().method("POST").uri("/api/handoff?name=..%2Fescaped.json");
+        if let Some(kind) = kind {
+            request = request.header(header::CONTENT_TYPE, kind);
+        }
+        let request = request.body(Body::from("{}")).unwrap();
+        let response = app(Some(dir.path().into())).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{kind:?}");
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(json["message"].as_str().unwrap().contains("octet-stream"), "{kind:?}: {json}");
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

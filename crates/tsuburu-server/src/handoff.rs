@@ -13,6 +13,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
+use axum::http::{HeaderMap, header};
 use serde::{Deserialize, Serialize};
 use tsuburu_host::Handoff;
 
@@ -46,8 +47,12 @@ pub struct HandoffParams {
 pub async fn take(
     State(state): State<Arc<AppState>>,
     Query(params): Query<HandoffParams>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<HandoffState>, ApiError> {
+    if !is_raw_bytes(&headers) {
+        return Err(ApiError::bad_request("a file is sent as application/octet-stream"));
+    }
     if body.is_empty() {
         return Err(ApiError::bad_request("nothing was sent to hand over"));
     }
@@ -59,6 +64,20 @@ pub async fn take(
     hand_over(&[path])?;
     Ok(Json(HandoffState { handoff: tsuburu_host::handoff() }))
 }
+
+/// Whether the body was sent as the interface sends it.
+///
+/// A form on another page can post only the three safelisted types, so
+/// requiring this one keeps every such post out on its own.
+fn is_raw_bytes(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|kind| kind.to_str().ok())
+        .and_then(|kind| kind.split(';').next())
+        .is_some_and(|essence| essence.trim().eq_ignore_ascii_case(RAW_BYTES))
+}
+
+const RAW_BYTES: &str = "application/octet-stream";
 
 /// Hands paths to the platform, said in terms a reader can act on.
 pub fn hand_over(paths: &[PathBuf]) -> Result<(), ApiError> {
