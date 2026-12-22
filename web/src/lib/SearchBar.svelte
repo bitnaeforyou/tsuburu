@@ -2,7 +2,7 @@
   import { untrack } from 'svelte'
   import type { Mode, Scope, Sort, SearchState } from './router'
   import * as api from './api'
-  import { number, t, type Key } from './i18n.svelte'
+  import { kindName, number, t, type Key } from './i18n.svelte'
   import ViewToggle from './ViewToggle.svelte'
   import { forget, recent, remember as rememberSearch } from './recent'
 
@@ -74,7 +74,7 @@
       params.scope !== 'all' ? t(`search.scope${params.scope[0].toUpperCase()}${params.scope.slice(1)}` as Key) : null,
       params.sort !== 'date' ? t(SORTS.find((s) => s.value === params.sort)?.key ?? 'search.sortDate') : null,
       params.language !== 'all' ? t(`lang.${params.language}` as Key) : null,
-      params.kind !== 'all' ? t(`kind.${params.kind}` as Key) : null,
+      params.kind !== 'all' ? kindName(params.kind) : null,
     ].filter(Boolean),
   )
 
@@ -307,7 +307,7 @@
         <span>{t('search.type')}</span>
         <select value={params.kind} onchange={(e) => onchange({ kind: e.currentTarget.value })}>
           {#each KINDS as value (value)}
-            <option {value}>{t(`kind.${value}` as Key)}</option>
+            <option {value}>{kindName(value)}</option>
           {/each}
         </select>
       </label>

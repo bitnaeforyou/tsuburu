@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from '../lib/api'
-  import { t, type Key, number } from '../lib/i18n.svelte'
+  import { kindName, t, type Key, number } from '../lib/i18n.svelte'
   import AppHeader from '../lib/AppHeader.svelte'
   import LocalePicker from '../lib/LocalePicker.svelte'
   import CorpusOffer from '../lib/CorpusOffer.svelte'
@@ -627,7 +627,7 @@
                   checked={settings.kinds.includes(kind)}
                   onchange={() => toggleKind(kind)}
                 />
-                {t(`kind.${kind}` as Key)}
+                {kindName(kind)}
               </label>
             {/each}
           </span>
@@ -700,7 +700,7 @@
             {#each LANGUAGES as l (l)}<option value={l}>{t(`lang.${l}` as Key)}</option>{/each}
           </select>
           <select bind:value={hunt.kind} aria-label={t('search.type')}>
-            {#each KINDS as k (k)}<option value={k}>{t(`kind.${k}` as Key)}</option>{/each}
+            {#each KINDS as k (k)}<option value={k}>{kindName(k)}</option>{/each}
           </select>
           <input
             type="number"

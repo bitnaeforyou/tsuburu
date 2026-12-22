@@ -2,7 +2,7 @@
   import * as api from './api'
   import * as cards from './cards.svelte'
   import type { DialogueHit } from './api'
-  import { t } from './i18n.svelte'
+  import { kindName, t } from './i18n.svelte'
   import { toGallery } from './router'
   import KeptMark from './KeptMark.svelte'
   import CopyNumber from './CopyNumber.svelte'
@@ -88,7 +88,7 @@
               {#if card.artists.length}{card.artists.join(', ')} &middot; {/if}
               {t('common.pages', { n: card.pages })}
               {#if card.language}&middot; {card.language}{/if}
-              {#if card.kind}&middot; {t(`kind.${card.kind}` as 'kind.manga')}{/if}
+              {#if card.kind}&middot; {kindName(card.kind)}{/if}
               {#if copies > 1}
                 <span class="badge" title={t('dialogue.uploads')}>&times;{copies}</span>
               {/if}
