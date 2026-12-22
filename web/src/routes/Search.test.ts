@@ -165,10 +165,13 @@ describe('the order control', () => {
 
 describe('nothing found', () => {
   // hitomi having no list for a tag comes back as an ordinary empty page,
-  // and the reader is told so rather than shown a failure.
+  // and the reader is told so rather than shown a failure. The failure was
+  // in the default order, so this asks in it rather than in lowest first.
   test('an empty page reads as no results, not as an error', async () => {
     asked.search.mockReturnValueOnce({ ids: [], terms: [], total: 0, narrowed: false })
-    const screen = opened({ scope: 'hitomi', query: 'female:zz_no_such_tag_qx' })
+    const screen = opened({ scope: 'hitomi', query: 'female:zz_no_such_tag_qx', order: 'default' })
+    await waitFor(() => expect(asked.search).toHaveBeenCalled())
+    expect(tagOrder()).toBe('default')
     await waitFor(() =>
       expect(screen.getByRole('status')).toHaveTextContent(
         t('search.noResultsFor', { query: 'female:zz_no_such_tag_qx' }),
