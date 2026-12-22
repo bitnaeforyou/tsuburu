@@ -75,14 +75,32 @@ pub fn hand_over(paths: &[PathBuf]) -> Result<(), ApiError> {
 /// name with a separator or a `..` in it would be a request to write wherever
 /// it led. Checked rather than sanitised, because a name that needed cleaning
 /// up is a name nobody meant to send.
+///
+/// Only what the interface sends is taken: a library backup, `<stem>.json`
+/// with a stem of ASCII letters, digits, `-` and `_`. That leaves out drive
+/// prefixes and stream names (`C:x`, `x:y`), which are not separators but
+/// still lead elsewhere on Windows, the names Windows keeps for devices, and
+/// every extension a double click would run.
 fn plain_name(name: &str) -> Result<&str, ApiError> {
-    let sound = !name.is_empty()
-        && name.len() <= 128
-        && name != "."
-        && name != ".."
-        && !name.contains(['/', '\\', '\0'])
-        && name.chars().all(|c| !c.is_control());
+    let stem = name.strip_suffix(BACKUP_EXTENSION).unwrap_or_default();
+    let sound = !stem.is_empty()
+        && name.len() <= MAX_NAME_LEN
+        && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !is_windows_device(stem);
     if sound { Ok(name) } else { Err(ApiError::bad_request("not a file name")) }
+}
+
+const BACKUP_EXTENSION: &str = ".json";
+const MAX_NAME_LEN: usize = 128;
+
+/// `CON`, `NUL`, `COM1` and the rest name a device on Windows whatever
+/// extension follows them.
+fn is_windows_device(stem: &str) -> bool {
+    let stem = stem.to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit())
 }
 
 /// Where a file waits to be handed over.
@@ -99,4 +117,45 @@ fn staging(state: &AppState) -> Result<PathBuf, ApiError> {
 
 fn storage(error: std::io::Error) -> ApiError {
     ApiError { error: ErrorKind::Storage, message: error.to_string(), code: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_name;
+
+    #[test]
+    fn the_name_a_backup_is_given_is_taken() {
+        for name in ["tsuburu-2026-09-12.json", "tsuburu-backup.json", "a_b-1.json"] {
+            assert_eq!(plain_name(name).ok(), Some(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn anything_else_is_not_a_backup_name() {
+        for name in [
+            "",
+            ".json",
+            ".hidden.json",
+            "..",
+            "../x.json",
+            "a/b.json",
+            "a\\b.json",
+            "C:x.json",
+            "x.json:stream",
+            "x.bat",
+            "x.html",
+            "x.json.html",
+            "x.tar.json",
+            "x",
+            "CON.json",
+            "nul.json",
+            "com1.json",
+            "LPT9.json",
+            "x .json",
+            "\u{e9}.json",
+        ] {
+            assert!(plain_name(name).is_err(), "{name:?} was taken");
+        }
+        assert!(plain_name(&format!("{}.json", "a".repeat(200))).is_err());
+    }
 }
