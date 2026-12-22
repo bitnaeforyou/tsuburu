@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use jni::JNIEnv;
-use jni::objects::{JObject, JValue};
+use jni::objects::{JObject, JString, JValue};
 use tsuburu_host::android::{
     GRANT_READ, NEW_TASK, add_flags, application, attached, intent, package_name, start, text, uri,
     uri_for_file,
@@ -82,9 +82,10 @@ fn ask(env: &mut JNIEnv, apk: &Path) -> Result<bool, String> {
     .map_err(|e| e.to_string())?;
     // Addressed to the system installer by name. Left implicit, any app that
     // claims the package type could be picked, and the read grant would hand
-    // it the package. A phone that reports no system handler at all still
-    // gets the implicit intent, so it keeps receiving updates; the grant
-    // covers only this one package either way.
+    // it the package. Only an empty handler list falls back to the implicit
+    // intent, so a phone that reports no system handler still receives
+    // updates; a failed JNI lookup fails the update instead. The grant covers
+    // only this one package either way.
     if let Some(installer) = system_installer(env, &context, &intent)? {
         let installer = text(env, &installer)?;
         env.call_method(
@@ -135,20 +136,26 @@ fn system_installer(
 }
 
 /// The package name of the `index`th `ResolveInfo` in `found`.
+///
+/// Each local reference is released on return, so a long handler list does
+/// not pile them up in the caller's frame.
 fn handler_package(env: &mut JNIEnv, found: &JObject, index: i32) -> Result<String, String> {
     let resolved = env
         .call_method(found, "get", "(I)Ljava/lang/Object;", &[JValue::Int(index)])
         .and_then(|value| value.l())
         .map_err(|e| e.to_string())?;
+    let resolved = env.auto_local(resolved);
     let activity = env
-        .get_field(&resolved, "activityInfo", "Landroid/content/pm/ActivityInfo;")
+        .get_field(&*resolved, "activityInfo", "Landroid/content/pm/ActivityInfo;")
         .and_then(|value| value.l())
         .map_err(|e| e.to_string())?;
+    let activity = env.auto_local(activity);
     let name = env
-        .get_field(&activity, "packageName", "Ljava/lang/String;")
+        .get_field(&*activity, "packageName", "Ljava/lang/String;")
         .and_then(|value| value.l())
         .map_err(|e| e.to_string())?;
-    env.get_string(&name.into()).map(Into::into).map_err(|e| e.to_string())
+    let name = env.auto_local(JString::from(name));
+    env.get_string(&name).map(Into::into).map_err(|e| e.to_string())
 }
 
 fn package_manager<'a>(env: &mut JNIEnv<'a>, context: &JObject) -> Result<JObject<'a>, String> {
