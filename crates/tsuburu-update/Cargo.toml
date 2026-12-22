@@ -20,7 +20,7 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "net"] }
 wiremock = "0.6"
 
 # Handing an APK to the system installer is the one thing on a phone that

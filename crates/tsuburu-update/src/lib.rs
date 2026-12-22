@@ -118,11 +118,63 @@ const LISTING_LIMIT: u64 = 8 * 1024 * 1024;
 /// largest, is under a hundred megabytes.
 const PACKAGE_LIMIT: u64 = 512 * 1024 * 1024;
 
-/// How long fetching any one release file may take as a whole. The read
-/// timeout only bounds the gap between bytes; this bounds the transfer, so
-/// a trickle cannot keep the update fetching for ever. At this length the
-/// largest package still arrives over a link of a few hundred kilobits.
-const TRANSFER_DEADLINE: Duration = Duration::from_secs(30 * 60);
+/// How slowly a release file may arrive before it is given up.
+///
+/// The read timeout only bounds the gap between bytes, so a byte a minute
+/// would keep the update fetching for ever. A fixed deadline would also cut
+/// an honest slow link, and the next try would start again from zero. So the
+/// rule is a minimum rate, which a trickle cannot keep up and a slow link
+/// can, plus a ceiling for a transfer that only just keeps it up.
+#[derive(Debug, Clone, Copy)]
+struct Pace {
+    /// The span over which the rate is judged.
+    window: Duration,
+    /// What has to arrive within every window.
+    at_least: u64,
+    /// How long one file, from request to last byte, may take in all.
+    ceiling: Duration,
+}
+
+/// About 4 KiB a second judged over two minutes, so a stalled transfer is
+/// cut within two minutes. The ceiling lets the largest package (under a
+/// hundred megabytes) finish at about 7 KiB a second on average.
+const PACE: Pace = Pace {
+    window: Duration::from_secs(2 * 60),
+    at_least: 512 * 1024,
+    ceiling: Duration::from_secs(4 * 60 * 60),
+};
+
+/// Hands out a response's chunks, giving up once a window of [`Pace`]
+/// passes with too little.
+struct Meter {
+    pace: Pace,
+    window_ends: tokio::time::Instant,
+    in_window: u64,
+}
+
+impl Meter {
+    fn start(pace: Pace) -> Self {
+        Self { pace, window_ends: tokio::time::Instant::now() + pace.window, in_window: 0 }
+    }
+
+    async fn next<B: AsRef<[u8]>>(
+        &mut self,
+        stream: &mut (impl futures_util::Stream<Item = reqwest::Result<B>> + Unpin),
+        what: &str,
+    ) -> Result<Option<B>, UpdateError> {
+        let next = tokio::time::timeout_at(self.window_ends, futures_util::StreamExt::next(stream))
+            .await
+            .map_err(|_| UpdateError::Unreachable(format!("{what} arrived too slowly")))?;
+        let Some(chunk) = next else { return Ok(None) };
+        let chunk = chunk.map_err(|e| UpdateError::Unreachable(e.to_string()))?;
+        self.in_window += chunk.as_ref().len() as u64;
+        if self.in_window >= self.pace.at_least {
+            self.in_window = 0;
+            self.window_ends = tokio::time::Instant::now() + self.pace.window;
+        }
+        Ok(Some(chunk))
+    }
+}
 
 /// The key that says a release is ours.
 ///
@@ -291,19 +343,18 @@ enum Applied {
 pub struct Updater {
     progress: Mutex<Progress>,
     client: reqwest::Client,
-    /// How long one file, from request to last byte, may take.
-    deadline: Duration,
+    pace: Pace,
 }
 
 impl Updater {
     pub fn new() -> Arc<Self> {
-        Self::with_deadline(TRANSFER_DEADLINE)
+        Self::with_pace(PACE)
     }
 
-    fn with_deadline(deadline: Duration) -> Arc<Self> {
+    fn with_pace(pace: Pace) -> Arc<Self> {
         Arc::new(Self {
             progress: Mutex::new(Progress::Idle),
-            deadline,
+            pace,
             client: reqwest::Client::builder()
                 .user_agent(concat!("tsuburu/", env!("CARGO_PKG_VERSION")))
                 // A stalled transfer with no deadline left the update showing
@@ -381,7 +432,13 @@ impl Updater {
                     .map_err(|e| UpdateError::Unreachable(e.to_string()))?
                     .error_for_status()
                     .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
-                read_at_most(response, LISTING_LIMIT, "the release listing").await
+                read_at_most(
+                    response,
+                    LISTING_LIMIT,
+                    Meter::start(self.pace),
+                    "the release listing",
+                )
+                .await
             })
             .await?;
         let release: Release = serde_json::from_slice(&listing)
@@ -578,24 +635,24 @@ impl Updater {
                 .await
                 .and_then(reqwest::Response::error_for_status)
                 .map_err(|e| UpdateError::Unreachable(e.to_string()))?;
-            read_at_most(response, SMALL_FILE_LIMIT, url).await
+            read_at_most(response, SMALL_FILE_LIMIT, Meter::start(self.pace), url).await
         })
         .await
     }
 
-    /// Gives up on `work` once it passes the deadline for one file.
+    /// Gives up on `work` once it passes the ceiling for one file.
     async fn within<T>(
         &self,
         what: &str,
         work: impl Future<Output = Result<T, UpdateError>>,
     ) -> Result<T, UpdateError> {
-        tokio::time::timeout(self.deadline, work)
+        tokio::time::timeout(self.pace.ceiling, work)
             .await
             .map_err(|_| UpdateError::Unreachable(format!("{what} took too long")))?
     }
 
     /// Streams a file to `to`, refusing and removing it once it passes
-    /// `limit` bytes or the deadline for one file.
+    /// `limit` bytes, falls below the minimum rate or passes the ceiling.
     async fn fetch_at_most(
         self: &Arc<Self>,
         url: &str,
@@ -634,8 +691,8 @@ impl Updater {
         let mut file =
             tokio::fs::File::create(to).await.map_err(|e| UpdateError::Replace(e.to_string()))?;
         let mut stream = response.bytes_stream();
-        while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
-            let chunk = chunk.map_err(|e| UpdateError::Unreachable(e.to_string()))?;
+        let mut meter = Meter::start(self.pace);
+        while let Some(chunk) = meter.next(&mut stream, url).await? {
             done += chunk.len() as u64;
             if done > limit {
                 return Err(UpdateError::TooLarge(url.to_string()));
@@ -652,6 +709,7 @@ impl Updater {
 async fn read_at_most(
     response: reqwest::Response,
     limit: u64,
+    mut meter: Meter,
     what: &str,
 ) -> Result<Vec<u8>, UpdateError> {
     let too_large = || UpdateError::TooLarge(what.to_string());
@@ -660,8 +718,7 @@ async fn read_at_most(
     }
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
-    while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
-        let chunk = chunk.map_err(|e| UpdateError::Unreachable(e.to_string()))?;
+    while let Some(chunk) = meter.next(&mut stream, what).await? {
         if (body.len() + chunk.len()) as u64 > limit {
             return Err(too_large());
         }
@@ -983,20 +1040,87 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         server
     }
 
-    /// Each file has a deadline for the whole transfer, not only between
+    /// Each file has a ceiling for the whole transfer, not only between
     /// reads, so the update always leaves the fetching state.
     #[tokio::test]
-    async fn a_transfer_that_runs_past_its_deadline_is_given_up_and_removed() {
+    async fn a_transfer_that_runs_past_its_ceiling_is_given_up() {
         let server = slow_to_answer().await;
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("tsuburu.zip");
-        let updater = Updater::with_deadline(std::time::Duration::from_millis(100));
+        let updater = Updater::with_pace(Pace {
+            window: Duration::from_secs(60),
+            at_least: 1,
+            ceiling: Duration::from_millis(100),
+        });
 
         let got = updater.fetch_at_most(&format!("{}/x.zip", server.uri()), &to, 64).await;
         assert!(matches!(got, Err(UpdateError::Unreachable(_))), "{got:?}");
         assert!(!to.exists());
         let got = updater.body(&format!("{}/SHA256SUMS", server.uri())).await;
         assert!(matches!(got, Err(UpdateError::Unreachable(_))), "{got:?}");
+    }
+
+    /// Answers with `chunks` pieces of `chunk` bytes, `gap` apart, out of a
+    /// promised `promised` bytes, then holds the connection open.
+    async fn trickling(chunks: usize, chunk: usize, gap: Duration, promised: usize) -> String {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut request = [0u8; 1024];
+                    let _ = socket.read(&mut request).await;
+                    let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {promised}\r\n\r\n");
+                    if socket.write_all(head.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    for _ in 0..chunks {
+                        tokio::time::sleep(gap).await;
+                        if socket.write_all(&vec![b'x'; chunk]).await.is_err() {
+                            return;
+                        }
+                        let _ = socket.flush().await;
+                    }
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                });
+            }
+        });
+        format!("http://{address}/x.zip")
+    }
+
+    fn quick_pace() -> Pace {
+        Pace { window: Duration::from_millis(300), at_least: 100, ceiling: Duration::from_secs(20) }
+    }
+
+    /// A transfer that starts and then stops sending is cut once a window
+    /// passes with too little, and what it wrote is removed.
+    #[tokio::test]
+    async fn a_transfer_that_stalls_after_it_starts_is_given_up_and_removed() {
+        let url = trickling(2, 100, Duration::from_millis(20), 1000).await;
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("tsuburu.zip");
+        let updater = Updater::with_pace(quick_pace());
+
+        let started = std::time::Instant::now();
+        let got = updater.fetch_at_most(&url, &to, 1000).await;
+        assert!(matches!(got, Err(UpdateError::Unreachable(_))), "{got:?}");
+        assert!(started.elapsed() < Duration::from_secs(5), "cut by the window, not the ceiling");
+        assert!(!to.exists());
+    }
+
+    /// Slow is not the same as stalled: a transfer that keeps up the minimum
+    /// rate finishes however long it takes in all.
+    #[tokio::test]
+    async fn a_slow_but_steady_transfer_finishes() {
+        let url = trickling(10, 100, Duration::from_millis(100), 1000).await;
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("tsuburu.zip");
+        let updater = Updater::with_pace(quick_pace());
+
+        updater.fetch_at_most(&url, &to, 1000).await.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap().len(), 1000);
     }
 
     #[tokio::test]
