@@ -24,6 +24,16 @@ services:
     # half a minute and a couple of gigabytes the next time it starts. The
     # program catches TERM and closes properly, so give it room to.
     stop_grace_period: 30s
+    # Nothing outside the data volume is written except scratch files for
+    # page recognition, which go to a tmpfs. No capability is needed to serve
+    # an unprivileged port, and nothing in it should gain privileges later.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   data:

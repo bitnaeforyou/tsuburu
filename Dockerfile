@@ -5,7 +5,10 @@
 # hand - tesseract, with the languages hitomi's pages are actually written in,
 # and ffmpeg to decode an AVIF page for it.
 
-FROM node:22-slim AS web
+# Each base is held to the digest its tag pointed at when it was last checked,
+# so a tag that moves cannot change what is built. The tag stays beside it as
+# the name to look up when refreshing the digest.
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS web
 WORKDIR /web
 # The lockfile alone first, so a change to the source does not re-resolve every
 # dependency.
@@ -14,7 +17,7 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM rust:1-slim-bookworm AS build
+FROM rust:1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS build
 WORKDIR /src
 # `ring` compiles C, so the toolchain needs a C compiler.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -30,7 +33,7 @@ COPY --from=web /web/dist/ web/dist/
 ARG TSUBURU_RELEASES=""
 RUN TSUBURU_RELEASES="$TSUBURU_RELEASES" cargo build --release --locked -p tsuburu
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 # kor/jpn/eng are what the works are in; `osd` is what tesseract wants for
 # page orientation.
 #
