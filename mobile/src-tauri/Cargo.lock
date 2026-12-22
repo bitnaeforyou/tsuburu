@@ -2138,6 +2138,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3262,6 +3268,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustix"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
+dependencies = [
+ "bitflags 2.13.2",
+ "errno",
+ "libc",
+ "linux-raw-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rustls"
 version = "0.23.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4144,6 +4163,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.3",
+ "once_cell",
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tendril"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4606,25 +4638,30 @@ name = "tsuburu-embed"
 version = "0.6.18"
 dependencies = [
  "futures-util",
+ "getrandom 0.3.4",
  "libc",
  "memmap2",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+ "tsuburu-net",
 ]
 
 [[package]]
 name = "tsuburu-fetch"
 version = "0.6.18"
 dependencies = [
+ "futures-util",
  "quick_cache",
  "reqwest 0.12.28",
  "tokio",
  "tracing",
  "tsuburu-hitomi",
+ "tsuburu-net",
 ]
 
 [[package]]
@@ -4697,6 +4734,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsuburu-net"
+version = "0.6.18"
+dependencies = [
+ "reqwest 0.12.28",
+ "url",
+]
+
+[[package]]
 name = "tsuburu-ocr"
 version = "0.6.18"
 dependencies = [
@@ -4706,6 +4751,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-image-io",
  "objc2-vision",
+ "tempfile",
  "thiserror 2.0.20",
  "tracing",
  "tsuburu-avif",
@@ -4764,11 +4810,13 @@ dependencies = [
  "jni",
  "reqwest 0.12.28",
  "serde",
+ "serde_json",
  "sha2 0.11.0",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
  "tsuburu-host",
+ "tsuburu-net",
 ]
 
 [[package]]
