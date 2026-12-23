@@ -551,3 +551,15 @@ async fn a_host_with_a_scheme_is_refused() {
         }
     }
 }
+
+/// Brackets hold an IPv6 address and nothing else.
+#[tokio::test]
+async fn brackets_around_anything_but_an_ipv6_address_are_refused() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_allowing(reach, &["tsuburu.lan"]).await;
+        for host in ["[localhost]", "[127.0.0.1]:8420", "[tsuburu.lan]", "[tsuburu.lan]:8420"] {
+            let said = read_as(&app, host, "/api/history").await.status();
+            assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} {host}");
+        }
+    }
+}

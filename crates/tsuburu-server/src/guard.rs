@@ -505,17 +505,18 @@ fn port_of(authority: &str) -> Option<u16> {
 /// The host of a `host:port`, without its port and without the brackets an
 /// IPv6 address is written in.
 ///
-/// A bracketed address may be followed only by nothing or by `:` and a port
-/// of digits. Anything else is handed back whole, brackets and all, which no
+/// Brackets may hold only an IPv6 address, and a bracketed address may be
+/// followed only by nothing or by `:` and a port of digits. Anything else is handed back whole, brackets and all, which no
 /// address parses and no [`AllowedHosts`] entry equals, so it is refused.
 fn host_of(authority: &str) -> &str {
     if let Some(bracketed) = authority.strip_prefix('[') {
         return match bracketed.split_once(']') {
-            Some((host, "")) => host,
             Some((host, rest))
-                if rest.strip_prefix(':').is_some_and(|port| {
-                    !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
-                }) =>
+                if host.parse::<std::net::Ipv6Addr>().is_ok()
+                    && (rest.is_empty()
+                        || rest.strip_prefix(':').is_some_and(|port| {
+                            !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+                        })) =>
             {
                 host
             }
@@ -569,6 +570,17 @@ mod tests {
             assert!(!is_unspecified(authority), "{authority}");
         }
         assert!(!is_unspecified("[::]evil.example"));
+    }
+
+    #[test]
+    fn brackets_hold_only_an_ipv6_address() {
+        for authority in ["[localhost]", "[127.0.0.1]:8420", "[tsuburu.lan]", "[]", "[]:8420"] {
+            assert_eq!(host_of(authority), authority);
+            assert!(!reachable_by_name(authority), "{authority}");
+            assert!(!is_address_or_localhost(authority), "{authority}");
+        }
+        assert_eq!(host_of("[fe80::1]:8420"), "fe80::1");
+        assert_eq!(host_of("[::ffff:127.0.0.1]"), "::ffff:127.0.0.1");
     }
 
     #[test]
