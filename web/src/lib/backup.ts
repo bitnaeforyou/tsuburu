@@ -1,9 +1,10 @@
 /// Moving what this machine remembers to another one.
 ///
 /// Favorites, followed artists, how far each work was read and the recent
-/// searches are what tsuburu keeps about you, and they are small. This puts them in one
-/// file and puts them back through the same calls the interface uses, so a
-/// restore cannot leave the databases in a shape the program cannot read.
+/// searches are what tsuburu keeps about you, and they are small. This puts
+/// them in one file and puts them back through the same calls the interface
+/// uses, so a restore cannot leave the databases in a shape the program
+/// cannot read.
 
 import type { Favorite, HistoryEntry, Summary } from './api'
 
