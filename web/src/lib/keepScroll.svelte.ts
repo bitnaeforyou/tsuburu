@@ -6,28 +6,12 @@
 /// out of a work therefore landed at the top of a list the reader had spent a
 /// while getting down.
 
-const STORED = 'tsuburu.scroll'
-
-function all(): Record<string, number> {
-  try {
-    return JSON.parse(localStorage.getItem(STORED) ?? '{}') as Record<string, number>
-  } catch {
-    return {}
-  }
-}
-
-function save(rows: Record<string, number>) {
-  try {
-    localStorage.setItem(STORED, JSON.stringify(rows))
-  } catch {
-    // A browser with storage switched off still gets to scroll.
-  }
-}
+import { held, markScroll } from './traces'
 
 /// Records where `key` is left, and puts it back when `ready` says there is
 /// something to put it back to. Returns a teardown.
 export function keepScroll(key: string, ready: () => boolean) {
-  const want = all()[key] ?? 0
+  const want = held.scroll[key] ?? 0
   let settled = false
   const give = () => (settled = true)
 
@@ -35,9 +19,7 @@ export function keepScroll(key: string, ready: () => boolean) {
   const onScroll = () => {
     clearTimeout(timer)
     timer = setTimeout(() => {
-      const rows = all()
-      rows[key] = window.scrollY
-      save(rows)
+      markScroll(key, window.scrollY)
     }, 300)
   }
   addEventListener('scroll', onScroll, { passive: true })

@@ -65,6 +65,12 @@ describe('every request that changes something', () => {
     recordProgress: () =>
       api.recordProgress(1, 1, { title: null, language: null, kind: null, pages: 1, thumbnail_hash: null }),
     clearHistory: () => api.clearHistory(),
+    traces: () => api.traces(),
+    rememberSearch: () => api.rememberSearch('a'),
+    forgetSearches: () => api.forgetSearches('a'),
+    keepResults: () => api.keepResults([]),
+    markScroll: () => api.markScroll('a', 1),
+    takeInTraces: () => api.takeInTraces({ searches: ['a'] }),
     dialogueStatus: () => api.dialogueStatus(),
     corpusState: () => api.corpusState(),
     fetchCorpus: () => api.fetchCorpus(),

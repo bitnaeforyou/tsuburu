@@ -6,6 +6,7 @@
 /// and put back exactly as it was left - including how far down it was.
 
 import type { DialogueHit, Term } from './api'
+import { held, keepResults } from './traces'
 
 /// The result at the top of the screen, and how far down the screen it sat.
 ///
@@ -34,8 +35,6 @@ export type Remembered = Place & {
 /// results and a couple of searches without losing any of them.
 const KEEP = 6
 
-const STORED = 'tsuburu.results'
-
 /// How long a search is put back as it was found, rather than asked again.
 ///
 /// Long enough to read a work and come back to the list at the same place.
@@ -51,7 +50,7 @@ const KEPT_ACROSS_LAUNCHES = 30 * 60 * 1000
 /// A search as it is held: what was found, and when its first page was.
 type Held = Remembered & { foundAt: number }
 
-/// Kept on the disk as well as in memory.
+/// Kept by the server as well as in memory (see `traces.ts`).
 ///
 /// A phone takes the app's window away when it needs the memory and builds it
 /// again on the way back, which to the page is a reload: twenty pressings of
@@ -67,11 +66,9 @@ type Written = Omit<Stored, 'reachable' | 'narrowed' | 'foundAt'> &
 
 function load(): Map<string, Held> {
   try {
-    const raw = localStorage.getItem(STORED)
-    if (!raw) return new Map()
     // Rows written before a field existed come back without it - and one
     // with no time on it is as old as can be, so it is not put back.
-    const rows = JSON.parse(raw) as [string, Written][]
+    const rows = held.results as [string, Written][]
     return new Map(
       rows
         .filter(([, row]) => Date.now() - (row.foundAt ?? 0) < KEPT_ACROSS_LAUNCHES)
@@ -92,65 +89,68 @@ function load(): Map<string, Held> {
   }
 }
 
-const seen: Map<string, Held> = load()
+/// Read on first use rather than when the module loads, which is before
+/// the server's copy has arrived.
+let kept: Map<string, Held> | undefined
+
+function searches(): Map<string, Held> {
+  kept ??= load()
+  return kept
+}
 
 function save() {
-  try {
-    const rows: [string, Stored][] = [...seen].map(
-      ([key, { ids, total, offset, reachable, narrowed, scrollY, anchor, foundAt }]) => [
-        key,
-        { ids, total, offset, reachable, narrowed, scrollY, anchor, foundAt },
-      ],
-    )
-    localStorage.setItem(STORED, JSON.stringify(rows))
-  } catch {
-    // A browser with storage switched off still gets to search.
-  }
+  const rows: [string, Stored][] = [...searches()].map(
+    ([key, { ids, total, offset, reachable, narrowed, scrollY, anchor, foundAt }]) => [
+      key,
+      { ids, total, offset, reachable, narrowed, scrollY, anchor, foundAt },
+    ],
+  )
+  keepResults(rows)
 }
 
 export function remember(key: string, found: Remembered) {
   // Where it was left belongs to the search, not to this particular set of
   // results: loading another page must not send it back to the top.
-  const before = seen.get(key)
+  const before = searches().get(key)
   const scrollY = found.scrollY || (before?.scrollY ?? 0)
   const anchor = found.anchor ?? before?.anchor
   // Loading another page is the same answer, found when its first page was.
   const foundAt = before?.foundAt ?? Date.now()
-  seen.delete(key)
-  seen.set(key, { ...found, scrollY, anchor, foundAt })
+  searches().delete(key)
+  searches().set(key, { ...found, scrollY, anchor, foundAt })
   // A Map keeps insertion order, so the oldest is the first one out.
-  while (seen.size > KEEP) {
-    const oldest = seen.keys().next().value
+  while (searches().size > KEEP) {
+    const oldest = searches().keys().next().value
     if (oldest === undefined) break
-    seen.delete(oldest)
+    searches().delete(oldest)
   }
   save()
 }
 
 export function recall(key: string): Remembered | null {
-  const found = seen.get(key)
+  const found = searches().get(key)
   if (!found) return null
   // Too old to show as it was: dropped, so the search asks again and what
   // it finds is written down as new rather than under the old time.
   if (Date.now() - found.foundAt >= KEPT_FOR) {
-    seen.delete(key)
+    searches().delete(key)
     save()
     return null
   }
   // Asked for again, so it is the freshest thing here.
-  seen.delete(key)
-  seen.set(key, found)
+  searches().delete(key)
+  searches().set(key, found)
   return found
 }
 
 export function forget() {
-  seen.clear()
+  searches().clear()
   save()
 }
 
 /// Where the page was left, for the one that is on screen now.
 export function markScroll(key: string, place: Place) {
-  const found = seen.get(key)
+  const found = searches().get(key)
   if (!found) return
   found.scrollY = place.scrollY
   found.anchor = place.anchor

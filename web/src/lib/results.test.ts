@@ -49,6 +49,15 @@ describe('a search that has been run', () => {
     expect(recall('대사')?.reachable).toBe(100)
   })
 
+  test('what it keeps is handed on to be sent to the server', async () => {
+    const traces = await import('./traces')
+    remember('korean', found(3))
+    markScroll('korean', { scrollY: 640 })
+    expect(traces.held.results).toEqual([
+      ['korean', expect.objectContaining({ ids: [3], scrollY: 640 })],
+    ])
+  })
+
   test('marking a search nobody ran is not an error', () => {
     markScroll('nothing', { scrollY: 500 })
     expect(recall('nothing')).toBeNull()
@@ -99,22 +108,16 @@ describe('a search left for a while', () => {
   /// What a closed program wrote down is only put back if it is recent:
   /// opening the program again is coming back for what is new.
   test('written down by a program since closed, is put back only if recent', async () => {
-    const write = (foundAt?: number) =>
-      localStorage.setItem(
-        'tsuburu.results',
-        JSON.stringify([['home', { ids: [1], total: 1, offset: 1, scrollY: 0, foundAt }]]),
-      )
-    const fresh = async () => {
+    const fresh = async (foundAt?: number) => {
       vi.resetModules()
+      const { held } = await import('./traces')
+      held.results = [['home', { ids: [1], total: 1, offset: 1, scrollY: 0, foundAt }]]
       return (await import('./results.svelte')).recall('home')
     }
 
-    write(Date.now() - 5 * 60 * 1000)
-    expect((await fresh())?.total).toBe(1)
-    write(Date.now() - 2 * 60 * 60 * 1000)
-    expect(await fresh()).toBeNull()
+    expect((await fresh(Date.now() - 5 * 60 * 1000))?.total).toBe(1)
+    expect(await fresh(Date.now() - 2 * 60 * 60 * 1000)).toBeNull()
     // Written by a version that kept no time at all.
-    write(undefined)
-    expect(await fresh()).toBeNull()
+    expect(await fresh(undefined)).toBeNull()
   })
 })

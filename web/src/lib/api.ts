@@ -278,6 +278,67 @@ export function clearHistory(): Promise<{ removed: boolean }> {
   return send('DELETE', '/api/history')
 }
 
+/// What the page keeps between visits about what was looked for, held in
+/// the server's history file.
+export type Traces = {
+  searches: string[]
+  /// The page's own kept result lists, as it sent them.
+  results: unknown[]
+  /// Screen key and scroll offset, oldest written first.
+  scroll: [string, number][]
+}
+
+/// fetch keeps at most 64 KiB of `keepalive` bodies in flight; this leaves
+/// room for a second one.
+const KEEPALIVE_MAX_BYTES = 60_000
+
+/// A write that should still land if the window is taken away right after,
+/// as a phone does when it needs the memory.
+function sendKeptAlive<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const text = body === undefined ? undefined : JSON.stringify(body)
+  const bytes = text === undefined ? 0 : new TextEncoder().encode(text).length
+  return request<T>(path, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: text,
+    keepalive: bytes < KEEPALIVE_MAX_BYTES,
+  })
+}
+
+export function traces(signal?: AbortSignal): Promise<Traces> {
+  return request('/api/traces', { signal })
+}
+
+export function rememberSearch(query: string): Promise<{ searches: string[] }> {
+  return sendKeptAlive('POST', '/api/traces/searches', { query })
+}
+
+/// Forgets one recent search, or all of them when none is named.
+export function forgetSearches(query?: string): Promise<{ searches: string[] }> {
+  const asked = query === undefined ? '' : `?query=${encodeURIComponent(query)}`
+  return sendKeptAlive('DELETE', `/api/traces/searches${asked}`)
+}
+
+export function keepResults(rows: unknown[]): Promise<{ kept: number }> {
+  return sendKeptAlive('PUT', '/api/traces/results', rows)
+}
+
+export function markScroll(key: string, y: number): Promise<unknown> {
+  return sendKeptAlive('PUT', '/api/traces/scroll', { key, y })
+}
+
+/// Adds traces kept elsewhere to the stored ones; what is stored wins, and
+/// the same traces twice is the same as once. Answers after the write is
+/// committed, with everything now kept.
+export function takeInTraces(old: Partial<Traces>, signal?: AbortSignal): Promise<Traces> {
+  return request('/api/traces/import', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(old),
+    signal,
+  })
+}
+
 // --- dialogue ---
 
 export type GrinderSettings = {
