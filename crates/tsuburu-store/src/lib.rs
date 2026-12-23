@@ -147,8 +147,9 @@ pub const KEPT_OUT_OF_SYSTEM_BACKUP: &[&str] = &[
 pub enum StoreError {
     #[error("could not open {0}")]
     Open(String),
-    /// Another copy of the program holds this file (the library or
-    /// [`HISTORY_FILE`]); each file can be open in one place at a time.
+    /// Another copy of the program holds this file (the library,
+    /// [`HISTORY_FILE`] or [`CACHE_FILE`]); each file can be open in one
+    /// place at a time.
     #[error("{0} is already open in another copy of tsuburu")]
     AlreadyOpen(String),
     #[error("library database error: {0}")]
@@ -235,8 +236,9 @@ pub struct Traces {
 
 pub struct Store {
     db: Database,
-    /// [`HISTORY_FILE`], holding only the `history` table and its own schema
-    /// note, or why it could not be used when the store was opened.
+    /// [`HISTORY_FILE`], holding the `history` and `traces` tables and its
+    /// own schema note, or why it could not be used when the store was
+    /// opened.
     history: Result<Database, String>,
     /// [`CACHE_FILE`], holding the `cards` and `words` tables and its own
     /// schema note, or why it could not be used when the store was opened.
@@ -346,7 +348,7 @@ const REDB_MAGIC: [u8; 9] = [b'r', b'e', b'd', b'b', 0x1A, 0x0A, 0xA9, 0x0D, 0x0
 ///
 /// A finished file whose first bytes were damaged later is judged the same
 /// way and set aside too. It is moved, not rewritten or deleted, so it is
-/// kept byte for byte in [`HISTORY_SET_ASIDE_DIR`].
+/// kept byte for byte in the file's set-aside folder.
 fn never_finished(path: &Path) -> bool {
     use std::io::Read;
 
@@ -638,6 +640,9 @@ fn open_split(
                 }
             };
             tracing::warn!(%error, aside = %aside.display(), file = split.name, "set an unreadable file aside");
+            if split.when_unreadable == WhenUnreadable::SetAside {
+                remove_older_copies(&aside);
+            }
             match create_or_open(path) {
                 Ok(db) => (db, true),
                 Err(error) => return Ok(Err(error.to_string())),
@@ -652,6 +657,28 @@ fn open_split(
         tracing::warn!(%error, file = split.name, "created this file but could not sync its directory");
     }
     Ok((split.init)(&db).map(|()| db).map_err(|e| e.to_string()))
+}
+
+/// Removes every copy set aside before `kept` in its folder. For a file
+/// whose contents can all be asked for again, so a file damaged on every
+/// launch does not leave one copy per launch.
+fn remove_older_copies(kept: &Path) {
+    let (Some(dir), Some(name)) = (kept.parent(), kept.file_name()) else { return };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(%error, "could not list a set-aside folder to tidy it");
+            return;
+        }
+    };
+    for entry in entries {
+        let removed = entry.and_then(|entry| {
+            if entry.file_name() == name { Ok(()) } else { std::fs::remove_file(entry.path()) }
+        });
+        if let Err(error) = removed {
+            tracing::warn!(%error, "could not remove an older set-aside copy");
+        }
+    }
 }
 
 /// Moves `path` into the folder `dir_name` beside it as
@@ -740,7 +767,10 @@ fn seen_later(a: &[u8], b: &[u8]) -> bool {
 
 /// A card or word the cache file already holds stays: after an interrupted
 /// move the two rows are the same, and otherwise both are answers hitomi
-/// gave for the same thing, the file's being the one written since.
+/// gave for the same thing. After going back to 0.6.19 and forward again
+/// the library's row may be the newer one; keeping the file's does no harm,
+/// as the server judges a card by its own `at` and asks again for a stale
+/// one.
 fn keep_held(_old: &[u8], _held: &[u8]) -> bool {
     false
 }
@@ -3407,6 +3437,7 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn recent_searches_are_newest_first_once_each_and_cut_to_the_bound() {
         let (store, _dir) = store();
@@ -3873,6 +3904,24 @@ mod tests {
     }
 
     #[test]
+    fn only_the_newest_set_aside_cache_file_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], 3, 1);
+        drop(Store::open(&library).unwrap());
+        let cache = dir.path().join(CACHE_FILE);
+        let mut newest = Vec::new();
+        for _ in 0..3 {
+            unreadable_but_finished(&cache);
+            newest = std::fs::read(&cache).unwrap();
+            drop(Store::open(&library).unwrap());
+        }
+
+        let aside = cache_set_aside_files(dir.path());
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(std::fs::read(&aside[0]).unwrap(), newest);
+    }
+
+    #[test]
     fn a_cut_short_cache_file_is_set_aside_and_the_cards_still_move() {
         let dir = tempfile::tempdir().unwrap();
         let library = library_from_0_6_19(dir.path(), &[], 30, 10);
@@ -4053,20 +4102,6 @@ mod tests {
             file_sizes.push(size(&library));
         }
         let after = table_sizes(&library);
-
-        eprintln!("library.redb before: {file_before} bytes");
-        for (name, rows, bytes) in &before {
-            eprintln!("  before {name}: {rows} rows, {bytes} bytes in pages");
-        }
-        for (name, rows, bytes) in &after {
-            eprintln!("  after {name}: {rows} rows, {bytes} bytes in pages");
-        }
-        eprintln!("library.redb after each of 5 opens: {file_sizes:?}");
-        eprintln!(
-            "history.redb {} bytes, cache.redb {} bytes",
-            size(&dir.path().join(HISTORY_FILE)),
-            size(&dir.path().join(CACHE_FILE))
-        );
 
         let names: Vec<&str> = after.iter().map(|(name, _, _)| name.as_str()).collect();
         for moved in moved_off() {
