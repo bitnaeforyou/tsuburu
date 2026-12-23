@@ -152,3 +152,92 @@ describe('changes', () => {
     expect(console.warn).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('moving what the page kept itself before', () => {
+  const imported = { searches: ['new', 'old'], results: [['old', {}]], scroll: [['home', 70]] }
+
+  function keepOld() {
+    localStorage.setItem('tsuburu.recent', JSON.stringify(['old']))
+    localStorage.setItem('tsuburu.results', JSON.stringify([['old', {}]]))
+    localStorage.setItem('tsuburu.scroll', JSON.stringify({ home: 70, bad: 'x' }))
+  }
+
+  const oldKeys = () =>
+    ['tsuburu.recent', 'tsuburu.results', 'tsuburu.scroll'].filter(
+      (key) => localStorage.getItem(key) !== null,
+    )
+
+  test('sends it, and removes it only once the server has it', async () => {
+    keepOld()
+    answers['POST /api/traces/import'] = () => {
+      expect(oldKeys()).toHaveLength(3)
+      return json(imported)
+    }
+    const traces = await fresh()
+    await traces.hydrate()
+    expect(calls[1]).toEqual({
+      method: 'POST',
+      url: '/api/traces/import',
+      body: { searches: ['old'], results: [['old', {}]], scroll: [['home', 70]] },
+    })
+    expect(oldKeys()).toEqual([])
+    expect(traces.held.searches).toEqual(['new', 'old'])
+    expect(traces.held.scroll).toEqual({ home: 70 })
+  })
+
+  test('keeps it when the server cannot take it', async () => {
+    keepOld()
+    const traces = await fresh()
+    await traces.hydrate()
+    expect(calls.map((c) => c.url)).toEqual(['/api/traces', '/api/traces/import'])
+    expect(oldKeys()).toHaveLength(3)
+    expect(traces.held.searches).toEqual(['kept'])
+  })
+
+  test('keeps it when the request does not arrive', async () => {
+    keepOld()
+    const traces = await fresh()
+    const answer = globalThis.fetch as ReturnType<typeof vi.fn>
+    answer.mockImplementation(async (url: string) => {
+      if (url === '/api/traces') return json(stored)
+      throw new TypeError('Failed to fetch')
+    })
+    await traces.hydrate()
+    expect(oldKeys()).toHaveLength(3)
+  })
+
+  test('without the history file, neither reads it nor removes it', async () => {
+    keepOld()
+    answers = {}
+    const traces = await fresh()
+    await traces.hydrate()
+    expect(calls.map((c) => c.url)).toEqual(['/api/traces'])
+    expect(oldKeys()).toHaveLength(3)
+    expect(traces.held.searches).toEqual([])
+  })
+
+  test('sends nothing when there is nothing', async () => {
+    const traces = await fresh()
+    await traces.hydrate()
+    expect(calls.map((c) => c.url)).toEqual(['/api/traces'])
+  })
+
+  test('sends what reads and removes what does not', async () => {
+    localStorage.setItem('tsuburu.recent', '{broken')
+    localStorage.setItem('tsuburu.scroll', JSON.stringify({ home: 5 }))
+    answers['POST /api/traces/import'] = () => json(imported)
+    const traces = await fresh()
+    await traces.hydrate()
+    expect(calls[1].body).toEqual({ scroll: [['home', 5]] })
+    expect(oldKeys()).toEqual([])
+  })
+
+  test('is done once: the next load finds nothing to send', async () => {
+    keepOld()
+    answers['POST /api/traces/import'] = () => json(imported)
+    await (await fresh()).hydrate()
+    calls = []
+    await (await fresh()).hydrate()
+    expect(calls.map((c) => c.url)).toEqual(['/api/traces'])
+  })
+})

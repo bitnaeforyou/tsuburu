@@ -53,14 +53,67 @@ async function patiently<T>(body: (signal: AbortSignal) => Promise<T>): Promise<
   }
 }
 
-/// Reads the server's copy. Never rejects: without it, the visit keeps
-/// these in memory only.
+/// Reads the server's copy, then moves over anything the page still keeps
+/// in its own storage from before. Never rejects: without the server's
+/// copy, the visit keeps these in memory only.
 export async function hydrate(): Promise<void> {
   try {
     take(await patiently(api.traces))
     live = true
   } catch (cause) {
     console.warn('recent searches are kept for this visit only:', cause)
+    return
+  }
+  await moveOldTraces()
+}
+
+/// Where the page kept these before the server held them.
+const OLD_KEYS = ['tsuburu.recent', 'tsuburu.results', 'tsuburu.scroll'] as const
+
+/// The value under `key` in the page's storage: `undefined` when there is
+/// none, `null` when there is one that does not read.
+function readOld(key: string): unknown {
+  const raw = localStorage.getItem(key)
+  if (raw === null) return undefined
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+/// What the page's storage still holds from before, in the shape the
+/// server takes; a value that does not read is left out. `null` when it
+/// holds none of the keys.
+function oldTraces(): Partial<api.Traces> | null {
+  const [searches, results, scroll] = OLD_KEYS.map(readOld)
+  if ([searches, results, scroll].every((value) => value === undefined)) return null
+  const old: Partial<api.Traces> = {}
+  if (Array.isArray(searches)) {
+    old.searches = searches.filter((row): row is string => typeof row === 'string')
+  }
+  if (Array.isArray(results)) old.results = results
+  if (scroll && typeof scroll === 'object' && !Array.isArray(scroll)) {
+    old.scroll = Object.entries(scroll).filter(
+      (place): place is [string, number] => Number.isFinite(place[1]),
+    )
+  }
+  return old
+}
+
+/// Copies what the page kept in its own storage before 0.6.20 to the
+/// server, once. The keys are removed only after the server has answered
+/// that the copy is written; anything else leaves them for the next load,
+/// and taking the same traces in twice changes nothing.
+async function moveOldTraces() {
+  try {
+    const old = oldTraces()
+    if (!old) return
+    const kept = await patiently((signal) => api.takeInTraces(old, signal))
+    for (const key of OLD_KEYS) localStorage.removeItem(key)
+    take(kept)
+  } catch (cause) {
+    console.warn('recent searches kept in this browser are moved on a later visit:', cause)
   }
 }
 
