@@ -538,3 +538,16 @@ async fn a_request_with_more_than_one_host_is_refused() {
         }
     }
 }
+
+/// A scheme belongs in an `Origin`, never in a `Host`; a `Host` carrying one
+/// names no host this server answers to.
+#[tokio::test]
+async fn a_host_with_a_scheme_is_refused() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_reached_by(reach).await;
+        for host in ["http://127.0.0.1:8420", "x://localhost"] {
+            let said = read_as(&app, host, "/api/history").await.status();
+            assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} {host}");
+        }
+    }
+}

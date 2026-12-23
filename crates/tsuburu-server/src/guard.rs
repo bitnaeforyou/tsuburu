@@ -228,7 +228,8 @@ pub(crate) async fn only_this_machine(
 /// opening. So is more than one `Host`, since a browser writes exactly one
 /// and a proxy in front may route by a different one than is judged here.
 /// `null` means nobody only in an `Origin`; as a `Host` it is a name like any
-/// other and judged as one.
+/// other and judged as one, and a scheme in a `Host` is kept, so it names
+/// no host.
 ///
 /// With no `Host` the request line's authority (HTTP/2 `:authority`, or an
 /// absolute URI) is used, and with neither nothing is judged: every browser
@@ -246,7 +247,7 @@ fn requested_host(request: &Request) -> Result<Option<String>, &'static str> {
     if value.is_empty() {
         return Err(UNREADABLE_HOST);
     }
-    Ok(Some(without_scheme(value).to_ascii_lowercase()))
+    Ok(Some(value.to_ascii_lowercase()))
 }
 
 const UNREADABLE_HOST: &str = "refused a request whose Host header is empty or not readable; \
