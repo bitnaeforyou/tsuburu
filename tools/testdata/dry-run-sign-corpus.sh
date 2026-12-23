@@ -27,6 +27,9 @@ mkdir -p "$HOME" "$TSUBURU_SIGNING_DIR" "$root/bin" "$root/fixtures"
 
 openssl genpkey -algorithm ed25519 -out "$TSUBURU_SIGNING_DIR/releases.key" 2> /dev/null
 openssl pkey -in "$TSUBURU_SIGNING_DIR/releases.key" -pubout -out "$TSUBURU_SIGNING_DIR/releases.pub"
+# verify checks with the app's key unless told otherwise; told here, except in
+# the cases that check the app's key itself.
+export TSUBURU_TEST_PUBLISHER_PEM="$TSUBURU_SIGNING_DIR/releases.pub"
 
 sha256_of() {
   local sum
@@ -226,6 +229,31 @@ grammar() (
   return "$wrong"
 )
 case_run "grammar matches tools/testdata/shard-names.txt" 0 "" grammar
+
+# --- the key verify checks with by default is the app's ---
+# The list and signature tsuburu-update's tests carry were signed with the
+# real key; they must verify with the key read from signed.rs.
+app_key() (
+  # shellcheck source=tools/sign-corpus.sh
+  . "$tools/sign-corpus.sh"
+  local source="$tools/../crates/tsuburu-update/src/signed.rs" hex
+  write_app_key "$root/app.pub"
+  printf 'aaaa  tsuburu-x86_64-unknown-linux-gnu.tar.gz\n' > "$root/listing"
+  hex="$(awk '/const REAL_SIGNATURE: \[u8; 64\] = \[/ { on = 1; next } on && /\];/ { exit } on' "$source" \
+    | grep -o '0x[0-9a-f][0-9a-f]' | sed 's/^0x//' | tr -d '\n')"
+  [ "${#hex}" -eq 128 ] || { echo "could not read REAL_SIGNATURE"; return 1; }
+  # shellcheck disable=SC2059 # the format is the bytes, as \x escapes
+  printf "$(printf '%s' "$hex" | sed 's/../\\x&/g')" > "$root/listing.sig"
+  openssl pkeyutl -verify -pubin -inkey "$root/app.pub" -rawin -in "$root/listing" -sigfile "$root/listing.sig"
+)
+case_run "the key read from signed.rs verifies what the publisher signed" 0 "" app_key
+
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+case_run "verify with the app's key refuses a list signed with another key" 1 \
+  'grep -q "does not carry the publisher" "$root/out"' \
+  env -u TSUBURU_TEST_PUBLISHER_PEM "$tools/sign-corpus.sh" verify stub/corpus
 
 # --- sign-corpus.sh sign ---
 release "$A" "$B"

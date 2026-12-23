@@ -24,14 +24,17 @@
 # copies refuse the corpus as incomplete rather than fetch anything.
 #
 # verify downloads the list and its signature, checks the signature with the
-# public key, checks every line against the shard grammar, and checks that the
-# release holds every listed shard with the listed digest. publish-release.sh
-# runs it before anything is signed, and a release is not tagged until it
-# passes.
+# key the app checks with (PUBLISHER in crates/tsuburu-update/src/signed.rs,
+# read from this checkout), checks every line against the shard grammar, and
+# checks that the release holds every listed shard with the listed digest.
+# publish-release.sh runs it before anything is signed, and a release is not
+# tagged until it passes.
 #
-# The key folder is TSUBURU_SIGNING_DIR, else ~/.tsuburu-signing; only
-# releases.key and releases.pub are read. Tests point TSUBURU_SIGNING_DIR at a
-# throwaway key; nothing else should set it.
+# The key folder is TSUBURU_SIGNING_DIR, else ~/.tsuburu-signing; sign reads
+# releases.key and releases.pub from it, verify reads nothing from it. Tests
+# point TSUBURU_SIGNING_DIR at a throwaway key and set
+# TSUBURU_TEST_PUBLISHER_PEM to its public half, which verify then checks with
+# in place of the app's key; nothing else should set either.
 set -euo pipefail
 # Locale-independent ranges, comparisons and sorting.
 export LC_ALL=C
@@ -126,10 +129,29 @@ release_assets() {
     --jq '.assets[] | [.name, (.digest // "none"), (.state // "none")] | @tsv' > "$1"
 }
 
-# Succeeds if the list and signature in folder $1 verify with releases.pub.
+# Succeeds if the list and signature in folder $1 verify with public key
+# file $2.
 signature_holds() {
-  openssl pkeyutl -verify -pubin -inkey "$keys/releases.pub" -rawin \
+  openssl pkeyutl -verify -pubin -inkey "$2" -rawin \
     -in "$1/$SUMS" -sigfile "$1/$SIGNATURE" > /dev/null 2>&1
+}
+
+# Writes the key the app checks lists with, as a PEM file, to $1: the 32
+# bytes of PUBLISHER in the source, behind the fixed DER header of an Ed25519
+# public key.
+write_app_key() {
+  local source hex
+  source="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/crates/tsuburu-update/src/signed.rs"
+  [ -r "$source" ] || die "cannot read $source; run this from a checkout of tsuburu."
+  hex="$(awk '/^pub const PUBLISHER: \[u8; 32\] = \[/ { on = 1; next } on && /^\];/ { exit } on' "$source" \
+    | grep -o '0x[0-9a-f][0-9a-f]' | sed 's/^0x//' | tr -d '\n')"
+  [ "${#hex}" -eq 64 ] || die "could not read the 32 bytes of PUBLISHER from $source."
+  {
+    echo "-----BEGIN PUBLIC KEY-----"
+    # shellcheck disable=SC2059 # the format is the bytes, as \x escapes
+    printf "$(printf '302a300506032b6570032100%s' "$hex" | sed 's/../\\x&/g')" | base64
+    echo "-----END PUBLIC KEY-----"
+  } > "$1"
 }
 
 # Downloads the release's list and signature into folder $1.
@@ -148,15 +170,19 @@ needs_key() {
 }
 
 verify() {
-  needs_key releases.pub
-  local assets="$work/assets.tsv" name digest state held listed=0 missing=0
+  local assets="$work/assets.tsv" key="$work/app.pub" name digest state held listed=0 missing=0
+  if [ -n "${TSUBURU_TEST_PUBLISHER_PEM:-}" ]; then
+    key="$TSUBURU_TEST_PUBLISHER_PEM"
+  else
+    write_app_key "$key"
+  fi
   release_assets "$assets"
   grep -q "^$SUMS	" "$assets" && grep -q "^$SIGNATURE	" "$assets" || {
     echo "the $TAG release on $repo has no signed list." >&2
     die "run tools/sign-corpus.sh sign $repo first."
   }
   download_signed_list "$work/held"
-  signature_holds "$work/held" || die "$SUMS on the $TAG release of $repo does not carry the publisher's signature."
+  signature_holds "$work/held" "$key" || die "$SUMS on the $TAG release of $repo does not carry the publisher's signature."
   check_list "$work/held/$SUMS" || die "$SUMS on the $TAG release of $repo is not a valid list of shards."
   while IFS= read -r line; do
     digest="${line:0:64}"
@@ -199,7 +225,7 @@ sign() {
   # --- the list signed before, if there is one ---
   if [ "$has_sums" -eq 1 ] && [ "$has_sig" -eq 1 ]; then
     download_signed_list "$work/previous"
-    if signature_holds "$work/previous" && check_list "$work/previous/$SUMS"; then
+    if signature_holds "$work/previous" "$keys/releases.pub" && check_list "$work/previous/$SUMS"; then
       previous="$work/previous/$SUMS"
       echo "the release holds a signed list of $(grep -c '' "$previous") shards; the new one must match it"
     else
@@ -269,7 +295,7 @@ sign() {
     echo "the release already holds this list, signed; nothing to upload"
   else
     openssl pkeyutl -sign -inkey "$keys/releases.key" -rawin -in "$work/$SUMS" -out "$work/$SIGNATURE"
-    signature_holds "$work" || die "the signature just made does not verify with releases.pub; nothing was uploaded."
+    signature_holds "$work" "$keys/releases.pub" || die "the signature just made does not verify with releases.pub; nothing was uploaded."
     (cd "$work" && gh release upload "$TAG" "$SUMS" "$SIGNATURE" --repo "$repo" --clobber)
     echo "signed and uploaded a list of $shards shards"
   fi
