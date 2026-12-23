@@ -3439,6 +3439,12 @@ mod tests {
         Killed,
     }
 
+    /// The endings this OS can imitate. A kill is imitated by copying the
+    /// files while the store still holds them, which Windows refuses: redb
+    /// locks the open file's byte range there.
+    const ENDINGS: &[Ending] =
+        if cfg!(windows) { &[Ending::Closed] } else { &[Ending::Closed, Ending::Killed] };
+
     /// The size of `library.redb` after each of `launches` opens of a
     /// library the move off it has just rebuilt, each running `during`
     /// before ending as `ending` says.
@@ -3486,7 +3492,7 @@ mod tests {
     #[test]
     fn the_library_file_stops_growing_after_the_second_launch() {
         const LAUNCHES: usize = 6;
-        for ending in [Ending::Closed, Ending::Killed] {
+        for &ending in ENDINGS {
             let opened = library_sizes(LAUNCHES, ending, |_| {});
             let used = library_sizes(LAUNCHES, ending, a_session);
             for sizes in [&opened, &used] {
