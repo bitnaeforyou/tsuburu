@@ -27,6 +27,9 @@
 # signature over a file that is no longer there. Every copy out there then
 # refuses to update, which is the safe direction but is still broken.
 #
+# Before anything else, the `corpus` release on owner/repo has to carry a
+# valid signed list of its shards (tools/sign-corpus.sh verify).
+#
 # Before anything is signed or uploaded, the tag on owner/repo is checked to
 # hold the same source as the tag in the checkout this runs in (the mirror
 # rewrites authorship only, so the trees match), and every file SHA256SUMS
@@ -268,6 +271,15 @@ tag="${1:?usage: publish-release.sh <tag> <owner/repo>}"
 repo="${2:?usage: publish-release.sh <tag> <owner/repo>}"
 version="${tag#v}"
 keys="${TSUBURU_SIGNING_DIR:-$HOME/.tsuburu-signing}"
+# A copy of this program refuses the corpus unless the `corpus` release
+# carries a list of its shards signed with the release key, so nothing is
+# published while that list is missing or does not verify. First, because
+# nothing here depends on it and a missing list is fixed without a rebuild.
+"$(cd "$(dirname "$0")" && pwd)/sign-corpus.sh" verify "$repo" || {
+  echo "the corpus release on $repo has no valid signed list." >&2
+  echo "run tools/sign-corpus.sh sign $repo, then run this again." >&2
+  exit 1
+}
 # apksigner and aapt2 are Java programs, so this needs the JDK as much as the
 # build does.
 # shellcheck source=tools/android-sdk.sh
