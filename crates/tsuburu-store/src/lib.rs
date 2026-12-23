@@ -3755,6 +3755,40 @@ mod tests {
         assert!(!holds_marked_cache(&library));
     }
 
+    /// The mirror of the test above: the history move fails while the
+    /// cards and words move, so the rebuild must carry the old `history`
+    /// table, the only copy of those rows, through copy, read-back and
+    /// rename.
+    #[test]
+    fn a_failed_history_move_keeps_the_old_table_through_the_rebuild_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], 30, 10);
+
+        COPIES_STARTED.set(0);
+        let store = failing_at(Step::Merge, || Store::open(&library)).unwrap();
+        assert_eq!(COPIES_STARTED.get(), 1, "the cards and words were rebuilt away");
+        assert_library_intact(&store);
+        store.add_favorite(summary(2)).unwrap();
+        assert_history_unavailable(&store);
+        assert_cache_moved(&store, 30, 10);
+        drop(store);
+        assert!(!spare(&library).exists(), "the rebuilt copy was put in place");
+        assert_eq!(
+            moved_tables_in(&library),
+            vec!["history".to_string()],
+            "the rebuild dropped the cards and words and kept the history"
+        );
+        assert_eq!(rows_in(&library).unwrap().len(), 1, "the old history row came through");
+        assert!(!holds_marked_cache(&library));
+
+        let store = Store::open(&library).unwrap();
+        assert_eq!(by_id(&store), vec![(10, 100, 1)]);
+        assert_eq!(store.favorites().unwrap().len(), 2);
+        assert_cache_moved(&store, 30, 10);
+        drop(store);
+        assert_eq!(moved_tables_in(&library), Vec::<String>::new());
+    }
+
     #[test]
     fn a_combined_rebuild_cut_off_before_the_swap_finishes_next_time() {
         let dir = tempfile::tempdir().unwrap();
@@ -3915,6 +3949,47 @@ mod tests {
         let path = dir.path().join(CACHE_FILE);
         assert!(matches!(Store::open(&path), Err(StoreError::Open(_))));
         assert!(!path.exists());
+    }
+
+    /// A `/proc/self/status` field in kB, on Linux.
+    fn proc_status_kb(field: &str) -> Option<u64> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find(|line| line.starts_with(field))?;
+        line.split_whitespace().nth(1)?.parse().ok()
+    }
+
+    /// Time and peak memory of the first open after the update on a card
+    /// table the size of a heavy reader's. Peak memory is the process's
+    /// (`VmHWM`, reset just before the open), so run it alone:
+    /// `cargo test -p tsuburu-store --release -- --ignored --exact
+    /// tests::measure_the_move_of_a_large_card_table --nocapture`.
+    #[test]
+    #[ignore = "a measurement, run on its own"]
+    fn measure_the_move_of_a_large_card_table() {
+        for cards in [20_000, 50_000] {
+            let dir = tempfile::tempdir().unwrap();
+            let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], cards, 1_000);
+            let data: usize =
+                (FIRST_CARD..FIRST_CARD + cards).map(|id| card_row(id).len() + 4).sum();
+            let file = std::fs::metadata(&library).unwrap().len();
+            // Writing 5 resets VmHWM to the current resident size.
+            let reset = std::fs::write("/proc/self/clear_refs", "5").is_ok();
+            let rss_before = proc_status_kb("VmRSS:");
+
+            let started = Instant::now();
+            let store = Store::open(&library).unwrap();
+            let took = started.elapsed();
+            let peak = proc_status_kb("VmHWM:");
+
+            assert_cache_moved(&store, cards as usize, 1_000);
+            assert_eq!(store.history().unwrap().len(), 1);
+            drop(store);
+            assert_eq!(moved_tables_in(&library), Vec::<String>::new());
+            println!(
+                "{cards} cards: card data {data} B, library {file} B, open {took:?}, \
+                 VmRSS before {rss_before:?} kB, VmHWM during {peak:?} kB (reset: {reset})"
+            );
+        }
     }
 
     /// Rows and bytes in pages of every table in `file`. The file must not
