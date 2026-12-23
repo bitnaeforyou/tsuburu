@@ -35,7 +35,8 @@
 # Releases built before that workflow attested its files carry no
 # attestations, and the check refuses them. For one of those, and only on
 # purpose, set TSUBURU_ALLOW_UNATTESTED to that tag (for example
-# TSUBURU_ALLOW_UNATTESTED=v0.6.19) to sign without the attestation check.
+# TSUBURU_ALLOW_UNATTESTED=v0.6.19) to sign without the attestation check;
+# it is refused for a tag whose own release workflow attests.
 set -euo pipefail
 
 # Prints the build's SHA256SUMS (file $1) with every Android package line
@@ -250,6 +251,14 @@ gh release download "$tag" --repo "$repo" -p SHA256SUMS -D "$work"
 merge_sums "$work/SHA256SUMS" "$version" "" > /dev/null
 commit="$(release_commit)"
 check_source "$commit"
+if [ -n "$allow_unattested" ] && ! predates_attestation; then
+  # Not under the notice: nothing is signed.
+  trap 'rm -rf "$work"' EXIT
+  echo "$tag was built by a release workflow that attests its files, so" >&2
+  echo "TSUBURU_ALLOW_UNATTESTED is refused for it: it is only for tags released" >&2
+  echo "before that. Unset it and find out why the check fails." >&2
+  exit 1
+fi
 if [ -z "$allow_unattested" ]; then
   mkdir "$work/release"
   check_provenance "$work/SHA256SUMS" "$work/release" "$commit"
