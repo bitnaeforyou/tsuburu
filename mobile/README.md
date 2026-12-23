@@ -150,8 +150,10 @@ build, not something to fix.
 
 ## What is generated
 
-`src-tauri/gen/android` is not committed at all: it is a Gradle project
-generated from the config, with a copy of the Gradle wrapper in it.
+`src-tauri/gen/android` is a Gradle project generated from the config, with a
+copy of the Gradle wrapper in it. Its sources are committed anyway, because the
+manifest carries a change that has to survive regeneration; only what a build
+leaves behind (`app/build/`, `build/`, `.gradle/`, `local.properties`) is not.
 
 `src-tauri/gen/apple` holds the Xcode project's *sources* — the plist, the
 entitlements, the launch screen, `project.yml`. The `.xcodeproj` itself is
