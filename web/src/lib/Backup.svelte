@@ -2,7 +2,7 @@
   import * as api from './api'
   import { t } from './i18n.svelte'
   import { library } from './library.svelte'
-  import { checkSize, nameFor, NotABackup, pack, restore, TooBig, unpack } from './backup'
+  import { checkSize, gather, nameFor, NotABackup, restore, TooBig, unpack } from './backup'
 
   /// Taking what this machine remembers to another one, and back.
   let busy = $state(false)
@@ -27,16 +27,12 @@
     failure = null
     note = null
     try {
-      const [favorites, artists, history] = await Promise.all([
-        api.favorites(),
-        api.followedArtists().catch(() => []),
-        api.history(),
-      ])
-      const backup = pack(
-        favorites.items,
-        artists.map((a) => a.name),
-        history.items,
-      )
+      const { backup, historyLeftOut } = await gather({
+        favorites: api.favorites,
+        artists: api.followedArtists,
+        history: api.history,
+      })
+      const leftOut = historyLeftOut ? ` ${t('backup.withoutHistory')}` : ''
       const name = nameFor()
       const text = JSON.stringify(backup, null, 2)
       const counted = {
@@ -48,10 +44,10 @@
         // The server writes it and hands it to the operating system, which
         // asks where it should go. Nothing a page can do reaches that.
         await api.handOverFile(name, text)
-        note = t('backup.sent', counted)
+        note = t('backup.sent', counted) + leftOut
       } else {
         offer(text, name)
-        note = t('backup.saved', counted)
+        note = t('backup.saved', counted) + leftOut
       }
     } catch (cause) {
       failure = cause instanceof Error ? cause.message : String(cause)

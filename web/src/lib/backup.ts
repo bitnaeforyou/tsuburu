@@ -37,6 +37,38 @@ export function pack(
   }
 }
 
+/// Where a backup's records are read from.
+export type Sources = {
+  favorites: () => Promise<{ items: Favorite[] }>
+  artists: () => Promise<{ name: string }[]>
+  history: () => Promise<{ items: HistoryEntry[] }>
+}
+
+export type Gathered = { backup: Backup; historyLeftOut: boolean }
+
+/// Reads everything a backup holds. Followed artists and the reading history
+/// each live apart from the favorites, and either one failing to read leaves
+/// it out of the file rather than stopping the whole backup; the caller is
+/// told when the history was left out, since a reader may count on it.
+export async function gather(from: Sources, now = new Date()): Promise<Gathered> {
+  let historyLeftOut = false
+  const [favorites, artists, history] = await Promise.all([
+    from.favorites(),
+    from.artists().catch(() => []),
+    from.history().catch(() => {
+      historyLeftOut = true
+      return { items: [] }
+    }),
+  ])
+  const backup = pack(
+    favorites.items,
+    artists.map((a) => a.name),
+    history.items,
+    now,
+  )
+  return { backup, historyLeftOut }
+}
+
 export function nameFor(now = new Date()): string {
   return `tsuburu-${now.toISOString().slice(0, 10)}.json`
 }

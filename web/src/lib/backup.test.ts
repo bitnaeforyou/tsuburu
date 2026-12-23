@@ -5,6 +5,7 @@ import { describe, expect, test, vi } from 'vitest'
 import type { Favorite, HistoryEntry } from './api'
 import {
   checkSize,
+  gather,
   MAX_FILE_BYTES,
   MAX_RECORDS,
   nameFor,
@@ -52,6 +53,39 @@ describe('the file', () => {
     const made = pack([work(1), work(2)], ['himura', 'mitsumi'], [read(3, 7)])
     expect(unpack(JSON.stringify(made))).toEqual(made)
     expect(made.tsuburu).toBe(VERSION)
+  })
+})
+
+describe('gathering a backup', () => {
+  const sources = {
+    favorites: async () => ({ items: [work(1)] }),
+    artists: async () => [{ name: 'himura' }],
+    history: async () => ({ items: [read(3, 7)] }),
+  }
+
+  test('holds everything that could be read', async () => {
+    const { backup, historyLeftOut } = await gather(sources)
+    expect(backup.favorites).toEqual([work(1)])
+    expect(backup.artists).toEqual(['himura'])
+    expect(backup.history).toEqual([read(3, 7)])
+    expect(historyLeftOut).toBe(false)
+  })
+
+  test('keeps the rest and says so when the history cannot be read', async () => {
+    const { backup, historyLeftOut } = await gather({
+      ...sources,
+      history: () => Promise.reject(new Error('reading history (history.redb): unavailable')),
+    })
+    expect(backup.favorites).toEqual([work(1)])
+    expect(backup.artists).toEqual(['himura'])
+    expect(backup.history).toEqual([])
+    expect(historyLeftOut).toBe(true)
+  })
+
+  test('still fails when the favorites cannot be read', async () => {
+    await expect(
+      gather({ ...sources, favorites: () => Promise.reject(new Error('down')) }),
+    ).rejects.toThrow('down')
   })
 })
 

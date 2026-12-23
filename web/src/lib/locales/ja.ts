@@ -197,6 +197,7 @@ export const ja: Messages = {
   'backup.saved': 'お気に入り {works}件、作家 {artists}人、履歴 {read}件を保存しました。',
   'backup.sent':
     'お気に入り {works}件、作家 {artists}人、履歴 {read}件を渡しました。どこに置くか選んでください。',
+  'backup.withoutHistory': '履歴は読めなかったため、このコピーには入っていません。',
   'backup.putting': '戻しています… {done} / {total}',
   'backup.restored': '{n}件を戻しました。',
   'backup.restoredSome': '{n}件を戻しました。{failed}件は読めずに飛ばし、残りはすべて取り込みました。',

@@ -197,6 +197,7 @@ export const ko: Messages = {
   'backup.saved': '즐겨찾기 {works}개, 작가 {artists}명, 기록 {read}개를 담았습니다.',
   'backup.sent':
     '즐겨찾기 {works}개, 작가 {artists}명, 기록 {read}개를 넘겼습니다. 어디에 둘지 고르세요.',
+  'backup.withoutHistory': '기록은 읽을 수 없어 이번 사본에 담지 못했습니다.',
   'backup.putting': '되돌리는 중… {done} / {total}',
   'backup.restored': '{n}개를 되돌렸습니다.',
   'backup.restoredSome': '{n}개를 되돌렸습니다. {failed}개는 읽을 수 없어 넘어갔고, 나머지는 모두 들어왔습니다.',

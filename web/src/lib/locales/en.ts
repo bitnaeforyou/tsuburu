@@ -199,6 +199,7 @@ export const en = {
   'backup.saved': 'Saved {works} favorites, {artists} artists, {read} read.',
   'backup.sent':
     '{works} favorites, {artists} artists and {read} read, handed over. Choose where to keep it.',
+  'backup.withoutHistory': 'Reading history could not be read, so this copy leaves it out.',
   'backup.putting': 'Putting it back… {done} / {total}',
   'backup.restored': 'Put {n} things back.',
   'backup.restoredSome': 'Put {n} things back. {failed} were refused for being unreadable, and the rest of the file was taken in.',
