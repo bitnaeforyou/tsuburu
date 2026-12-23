@@ -98,7 +98,10 @@ jobs:
           # A tag nobody annotated has no notes, and the commit message is not
           # a stand-in for them. Better an empty release body than a wrong one.
           [ -n "$object" ] || { echo "::warning::$GITHUB_REF_NAME is not annotated"; exit 0; }
-          gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq '.message' \
+          # A template rather than --jq, which appends a newline of its own:
+          # the copy has to be the message byte for byte, or the check on the
+          # re-created tag below could never pass.
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --template '{{.message}}' \
             > "$RUNNER_TEMP/tag.txt"
           echo "carrying $(wc -c < "$RUNNER_TEMP/tag.txt") characters of notes across"
 
@@ -143,7 +146,16 @@ jobs:
           [ -s "$RUNNER_TEMP/tag.txt" ] || exit 0
           git config user.name "$MIRROR_NAME"
           git config user.email "$MIRROR_EMAIL"
-          git tag -f -a "$GITHUB_REF_NAME" -F "$RUNNER_TEMP/tag.txt" HEAD
+          # Verbatim, or git strips every line starting with '#' as a comment,
+          # and with it the "## 한국어" heading of the bilingual notes.
+          git tag -f -a --cleanup=verbatim "$GITHUB_REF_NAME" -F "$RUNNER_TEMP/tag.txt" HEAD
+          # A release with silently trimmed notes is worse than a failed run.
+          # %(contents) ends with one newline of its own, hence the echo.
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" \
+            | cmp - <(cat "$RUNNER_TEMP/tag.txt"; echo) || {
+              echo "::error::the re-created $GITHUB_REF_NAME does not say what the original tag said"
+              exit 1
+            }
 
       # Only a run for main force-moves the public main. A tag run used to
       # force its own commit there too, which rewound main whenever it
