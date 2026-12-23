@@ -25,6 +25,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ARG CMDLINE_TOOLS=commandlinetools-linux-17093898_latest.zip
 ARG CMDLINE_TOOLS_SHA256=c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3
+# sdkmanager always installs a package's newest revision and cannot be asked
+# for another, so the revision is checked instead: a new one stops the image
+# build rather than slipping into a release.
+ARG PLATFORM_REVISION=2
 ENV ANDROID_HOME=/opt/android-sdk
 RUN curl -fsSL -o /tmp/cmdline-tools.zip "https://dl.google.com/android/repository/$CMDLINE_TOOLS" \
     && echo "$CMDLINE_TOOLS_SHA256  /tmp/cmdline-tools.zip" | sha256sum -c - \
@@ -37,7 +41,7 @@ RUN curl -fsSL -o /tmp/cmdline-tools.zip "https://dl.google.com/android/reposito
         "platforms;android-36" \
         "build-tools;35.0.0" \
         "ndk;27.1.12297006" \
-        "platform-tools" \
+    && grep -qx "Pkg.Revision=$PLATFORM_REVISION" "$ANDROID_HOME/platforms/android-36/source.properties" \
     && chmod -R a+rX "$ANDROID_HOME"
 ENV NDK_HOME=/opt/android-sdk/ndk/27.1.12297006
 
