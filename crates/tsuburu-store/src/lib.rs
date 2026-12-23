@@ -1,13 +1,17 @@
 //! 로컬 라이브러리 — 즐겨찾기, 읽음 기록, 이어보기.
 //!
-//! redb 파일 하나에 담는다. 순수 Rust라 C 의존성이 없고, 단일 바이너리 배포와
+//! redb 파일에 담는다. 순수 Rust라 C 의존성이 없고, 단일 바이너리 배포와
 //! 크로스컴파일이 조건 없이 성립한다.
+//!
+//! The reading history has a file of its own, [`HISTORY_FILE`], beside the
+//! library: a phone's system backup and device transfer work file by file, and
+//! they are to carry favorites and settings without the history.
 //!
 //! 즐겨찾기와 기록은 **카드 요약을 함께 저장한다.** 목록을 그리려고 갤러리
 //! 메타데이터를 다시 받으면 한 건에 최대 230 KB가 오간다. 요약을 들고 있으면
 //! 목록이 즉시 뜨고 오프라인에서도 보인다.
 
-use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,6 +33,12 @@ const WORDS: TableDefinition<&str, &str> = TableDefinition::new("words");
 const FOLDERS: TableDefinition<i32, &str> = TableDefinition::new("folders");
 
 const SCHEMA_VERSION: &str = "1";
+
+/// The file the reading history is kept in, beside the library file.
+pub const HISTORY_FILE: &str = "history.redb";
+
+/// Left in the library once its history has been moved to [`HISTORY_FILE`].
+const HISTORY_MOVED: &str = "history_moved";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -97,6 +107,9 @@ pub struct HistoryEntry {
 
 pub struct Store {
     db: Database,
+    /// [`HISTORY_FILE`], holding only the `history` table and its own schema
+    /// note.
+    history: Database,
     path: PathBuf,
 }
 
@@ -169,19 +182,183 @@ fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+fn open_database(path: &Path) -> Result<Database, StoreError> {
+    let file = open_private(path).map_err(|e| StoreError::Open(e.to_string()))?;
+    Database::builder().create_file(file).map_err(|e| StoreError::Open(e.to_string()))
+}
+
+/// 테이블을 만들고 스키마 버전을 확인한다.
+///
+/// 더 새로운 버전이 쓴 파일을 만나면 열지 않는다. 모르는 형식을 덮어써서
+/// 사용자의 즐겨찾기를 날리는 것보다 열지 못하는 편이 낫다.
+///
+/// The `history` table is not made here: a library made by this version
+/// never has one, and one that does is from before [`HISTORY_FILE`].
+fn init_library_schema(db: &Database) -> Result<(), StoreError> {
+    let tx = begin_write(db)?;
+    tx.open_table(FAVORITES).map_err(db_err)?;
+    tx.open_table(ARTISTS).map_err(db_err)?;
+    check_schema(&tx)?;
+    tx.commit().map_err(db_err)?;
+    Ok(())
+}
+
+/// The history file carries a schema note of its own, so a later version
+/// that changes it is refused here the same way a newer library is.
+fn init_history_schema(db: &Database) -> Result<(), StoreError> {
+    let tx = begin_write(db)?;
+    tx.open_table(HISTORY).map_err(db_err)?;
+    check_schema(&tx)?;
+    tx.commit().map_err(db_err)?;
+    Ok(())
+}
+
+fn check_schema(tx: &redb::WriteTransaction) -> Result<(), StoreError> {
+    let mut meta = tx.open_table(META).map_err(db_err)?;
+    let existing = meta.get("schema").map_err(db_err)?.map(|v| v.value().to_string());
+    match existing {
+        None => {
+            meta.insert("schema", SCHEMA_VERSION).map_err(db_err)?;
+            Ok(())
+        }
+        Some(found) if found == SCHEMA_VERSION => Ok(()),
+        Some(found) => Err(StoreError::NewerSchema { found, expected: SCHEMA_VERSION.into() }),
+    }
+}
+
+/// Moves reading history a library from before [`HISTORY_FILE`] still holds
+/// into that file, and hands back the history file to use from here on.
+///
+/// In this order, so that stopping anywhere loses nothing: the rows are
+/// copied in one transaction; the history file is closed, opened again and
+/// read back against what was meant to be in it; only then does the library
+/// drop its table and take a note, in one more transaction. Cut off before
+/// that last commit, the next open finds the old table again and repeats the
+/// move, which [`merge_history`] makes safe to do twice.
+///
+/// Whether to move is decided by the old table being there, not by the note:
+/// 0.6.19 recreates the table when it opens a library, so after going back to
+/// it and forward again, what it wrote is moved as well.
+fn move_history_off_the_library(
+    library: &Database,
+    history: Database,
+    history_path: &Path,
+) -> Result<Database, StoreError> {
+    let Some(old) = legacy_history(library)? else {
+        return Ok(history);
+    };
+    let kept = merge_history(&history, &old)?;
+    drop(history);
+    let history = open_database(history_path)?;
+    if !reads_back(&history, &kept)? {
+        // Nothing is lost by stopping here: the library keeps its rows and
+        // the next open tries again.
+        tracing::warn!("the moved reading history did not read back; keeping the old copy");
+        return Ok(history);
+    }
+    let tx = begin_write(library)?;
+    tx.delete_table(HISTORY).map_err(db_err)?;
+    tx.open_table(META).map_err(db_err)?.insert(HISTORY_MOVED, "1").map_err(db_err)?;
+    tx.commit().map_err(db_err)?;
+    tracing::info!(rows = old.len(), "moved the reading history to its own file");
+    Ok(history)
+}
+
+/// The library's own history rows, as stored, or `None` when it has no
+/// history table.
+fn legacy_history(library: &Database) -> Result<Option<Vec<(i32, String)>>, StoreError> {
+    let tx = library.begin_read().map_err(db_err)?;
+    let table = match tx.open_table(HISTORY) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(error) => return Err(db_err(error)),
+    };
+    let mut rows = Vec::new();
+    for row in table.iter().map_err(db_err)? {
+        let (id, value) = row.map_err(db_err)?;
+        rows.push((id.value(), value.value().to_string()));
+    }
+    Ok(Some(rows))
+}
+
+/// Writes `old` into the history file in one transaction and returns, for
+/// each of its works, the row the file holds afterwards.
+///
+/// A work already in the file keeps whichever reading was seen last, and the
+/// file's row on a tie or when the library's row cannot be read: after an
+/// interrupted move the two are the same row, and the file is where every
+/// reading since the move went. Rows are copied as stored, not re-encoded.
+fn merge_history(
+    history: &Database,
+    old: &[(i32, String)],
+) -> Result<Vec<(i32, String)>, StoreError> {
+    let tx = begin_write(history)?;
+    let mut kept = Vec::with_capacity(old.len());
+    {
+        let mut table = tx.open_table(HISTORY).map_err(db_err)?;
+        for (id, row) in old {
+            let held = table.get(*id).map_err(db_err)?.map(|v| v.value().to_string());
+            let chosen = match held {
+                Some(held) if !seen_later(row, &held) => held,
+                _ => {
+                    table.insert(*id, row.as_str()).map_err(db_err)?;
+                    row.clone()
+                }
+            };
+            kept.push((*id, chosen));
+        }
+    }
+    tx.commit().map_err(db_err)?;
+    Ok(kept)
+}
+
+/// Whether history row `a` was seen strictly later than row `b`.
+fn seen_later(a: &str, b: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Seen {
+        last_seen_at: u64,
+    }
+    let seen = |row: &str| serde_json::from_str::<Seen>(row).ok().map(|s| s.last_seen_at);
+    match (seen(a), seen(b)) {
+        (Some(a), Some(b)) => a > b,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Whether the history file holds every row in `kept` exactly.
+fn reads_back(history: &Database, kept: &[(i32, String)]) -> Result<bool, StoreError> {
+    let tx = history.begin_read().map_err(db_err)?;
+    let table = tx.open_table(HISTORY).map_err(db_err)?;
+    if (table.len().map_err(db_err)? as usize) < kept.len() {
+        return Ok(false);
+    }
+    for (id, row) in kept {
+        match table.get(*id).map_err(db_err)? {
+            Some(held) if held.value() == row.as_str() => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 impl Store {
     /// OS 표준 애플리케이션 데이터 디렉터리에 연다.
     pub fn open_default() -> Result<Self, StoreError> {
         Self::open(data_dir()?.join("library.redb"))
     }
 
+    /// Opens the library at `path` and the reading history in
+    /// [`HISTORY_FILE`] beside it, creating either if missing.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
-        let file = open_private(&path).map_err(|e| StoreError::Open(e.to_string()))?;
-        let db =
-            Database::builder().create_file(file).map_err(|e| StoreError::Open(e.to_string()))?;
-        let store = Self { db, path };
-        store.init_schema()?;
+        let db = open_database(&path)?;
+        init_library_schema(&db)?;
+        let history_path = path.with_file_name(HISTORY_FILE);
+        let history = open_database(&history_path)?;
+        init_history_schema(&history)?;
+        let history = move_history_off_the_library(&db, history, &history_path)?;
+        let store = Self { db, history, path };
         store.move_folders_off_the_favorites()?;
         Ok(store)
     }
@@ -220,32 +397,6 @@ impl Store {
 
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    /// 테이블을 만들고 스키마 버전을 확인한다.
-    ///
-    /// 더 새로운 버전이 쓴 파일을 만나면 열지 않는다. 모르는 형식을 덮어써서
-    /// 사용자의 즐겨찾기를 날리는 것보다 열지 못하는 편이 낫다.
-    fn init_schema(&self) -> Result<(), StoreError> {
-        let tx = begin_write(&self.db)?;
-        {
-            tx.open_table(FAVORITES).map_err(db_err)?;
-            tx.open_table(HISTORY).map_err(db_err)?;
-            tx.open_table(ARTISTS).map_err(db_err)?;
-            let mut meta = tx.open_table(META).map_err(db_err)?;
-            let existing = meta.get("schema").map_err(db_err)?.map(|v| v.value().to_string());
-            match existing {
-                None => {
-                    meta.insert("schema", SCHEMA_VERSION).map_err(db_err)?;
-                }
-                Some(found) if found == SCHEMA_VERSION => {}
-                Some(found) => {
-                    return Err(StoreError::NewerSchema { found, expected: SCHEMA_VERSION.into() });
-                }
-            }
-        }
-        tx.commit().map_err(db_err)?;
-        Ok(())
     }
 
     // --- 즐겨찾기 ---
@@ -522,7 +673,7 @@ impl Store {
     }
 
     pub fn clear_history(&self) -> Result<(), StoreError> {
-        let tx = begin_write(&self.db)?;
+        let tx = begin_write(&self.history)?;
         {
             let mut table = tx.open_table(HISTORY).map_err(db_err)?;
             table.retain(|_, _| false).map_err(db_err)?;
@@ -701,6 +852,12 @@ impl Store {
 
     // --- 공통 ---
 
+    /// The file a table lives in. Every keyed read and write goes through
+    /// this, so none of them can reach the history in the library file.
+    fn database_for(&self, table: TableDefinition<i32, &'static str>) -> &Database {
+        if table.name() == HISTORY.name() { &self.history } else { &self.db }
+    }
+
     fn put<T: Serialize>(
         &self,
         table: TableDefinition<i32, &'static str>,
@@ -708,7 +865,7 @@ impl Store {
         value: &T,
     ) -> Result<(), StoreError> {
         let json = serde_json::to_string(value)?;
-        let tx = begin_write(&self.db)?;
+        let tx = begin_write(self.database_for(table))?;
         {
             let mut t = tx.open_table(table).map_err(db_err)?;
             t.insert(id, json.as_str()).map_err(db_err)?;
@@ -722,7 +879,7 @@ impl Store {
         table: TableDefinition<i32, &'static str>,
         id: i32,
     ) -> Result<Option<T>, StoreError> {
-        let tx = self.db.begin_read().map_err(db_err)?;
+        let tx = self.database_for(table).begin_read().map_err(db_err)?;
         let t = tx.open_table(table).map_err(db_err)?;
         match t.get(id).map_err(db_err)? {
             Some(v) => Ok(Some(serde_json::from_str(v.value())?)),
@@ -735,7 +892,7 @@ impl Store {
         table: TableDefinition<i32, &'static str>,
         id: i32,
     ) -> Result<bool, StoreError> {
-        let tx = begin_write(&self.db)?;
+        let tx = begin_write(self.database_for(table))?;
         let existed;
         {
             let mut t = tx.open_table(table).map_err(db_err)?;
@@ -749,7 +906,7 @@ impl Store {
         &self,
         table: TableDefinition<i32, &'static str>,
     ) -> Result<Vec<T>, StoreError> {
-        let tx = self.db.begin_read().map_err(db_err)?;
+        let tx = self.database_for(table).begin_read().map_err(db_err)?;
         let t = tx.open_table(table).map_err(db_err)?;
         let mut out = Vec::new();
         for row in t.iter().map_err(db_err)? {
@@ -1321,5 +1478,267 @@ mod tests {
             tx.commit().unwrap();
         }
         assert!(matches!(Store::open(&path), Err(StoreError::NewerSchema { .. })));
+    }
+
+    fn entry(id: i32, last_seen_at: u64, last_page: usize) -> HistoryEntry {
+        HistoryEntry { summary: summary(id), last_seen_at, last_page }
+    }
+
+    /// Writes reading history where versions up to 0.6.19 kept it: a table
+    /// inside the library file. The library must not be open.
+    fn plant_in_library(library: &Path, entries: &[HistoryEntry]) {
+        let db = Database::open(library).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut table = tx.open_table(HISTORY).unwrap();
+            for entry in entries {
+                let json = serde_json::to_string(entry).unwrap();
+                table.insert(entry.summary.id, json.as_str()).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+
+    fn plant_in_history_file(dir: &Path, entries: &[HistoryEntry]) {
+        let db = Database::create(dir.join(HISTORY_FILE)).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut table = tx.open_table(HISTORY).unwrap();
+            for entry in entries {
+                let json = serde_json::to_string(entry).unwrap();
+                table.insert(entry.summary.id, json.as_str()).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+
+    /// The rows of a history table, raw, or `None` when the file has no such
+    /// table. The file must not be open.
+    fn rows_in(file: &Path) -> Option<Vec<(i32, String)>> {
+        let db = Database::open(file).unwrap();
+        let tx = db.begin_read().unwrap();
+        let table = match tx.open_table(HISTORY) {
+            Ok(table) => table,
+            Err(redb::TableError::TableDoesNotExist(_)) => return None,
+            Err(error) => panic!("{error}"),
+        };
+        let rows = table
+            .iter()
+            .unwrap()
+            .map(|row| {
+                let (id, value) = row.unwrap();
+                (id.value(), value.value().to_string())
+            })
+            .collect();
+        Some(rows)
+    }
+
+    fn moved_note(library: &Path) -> Option<String> {
+        let db = Database::open(library).unwrap();
+        let tx = db.begin_read().unwrap();
+        let meta = tx.open_table(META).unwrap();
+        meta.get(HISTORY_MOVED).unwrap().map(|v| v.value().to_string())
+    }
+
+    /// A library as 0.6.19 left it: favorites, artists, a shelf and both tag
+    /// lists in `library.redb`, the reading history beside them, and no
+    /// history file yet.
+    fn library_from_before_the_split(dir: &Path, history: &[HistoryEntry]) -> PathBuf {
+        let library = dir.join("library.redb");
+        {
+            let store = Store::open(&library).unwrap();
+            store.add_favorite(summary(1)).unwrap();
+            store.set_folder(1, Some("shelf")).unwrap();
+            store.follow_artist("someone").unwrap();
+            store.set_hidden_tags(&["yaoi".into()]).unwrap();
+            store.set_home_tags(&["female:glasses".into()]).unwrap();
+        }
+        std::fs::remove_file(dir.join(HISTORY_FILE)).unwrap();
+        plant_in_library(&library, history);
+        library
+    }
+
+    fn by_id(store: &Store) -> Vec<(i32, u64, usize)> {
+        let mut all: Vec<_> = store
+            .history()
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.summary.id, h.last_seen_at, h.last_page))
+            .collect();
+        all.sort_unstable();
+        all
+    }
+
+    #[test]
+    fn history_from_before_the_split_moves_to_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = [entry(10, 100, 1), entry(20, 200, 2), entry(30, 300, 3)];
+        let library = library_from_before_the_split(dir.path(), &old);
+        {
+            let store = Store::open(&library).unwrap();
+            assert_eq!(by_id(&store), vec![(10, 100, 1), (20, 200, 2), (30, 300, 3)]);
+            assert_eq!(store.history_entry(20).unwrap(), Some(old[1].clone()));
+
+            assert_eq!(store.favorites().unwrap().len(), 1);
+            assert_eq!(store.folder(1).unwrap().as_deref(), Some("shelf"));
+            assert_eq!(store.followed_artists().unwrap(), vec!["someone".to_string()]);
+            assert_eq!(store.hidden_tags().unwrap(), vec!["yaoi".to_string()]);
+            assert_eq!(store.home_tags().unwrap(), vec!["female:glasses".to_string()]);
+        }
+        assert_eq!(rows_in(&library), None, "the library keeps no history table");
+        assert_eq!(rows_in(&dir.path().join(HISTORY_FILE)).unwrap().len(), 3);
+        assert_eq!(moved_note(&library).as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn a_second_open_moves_nothing_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let library =
+            library_from_before_the_split(dir.path(), &[entry(10, 100, 1), entry(20, 200, 2)]);
+        drop(Store::open(&library).unwrap());
+        let after_first = rows_in(&dir.path().join(HISTORY_FILE)).unwrap();
+
+        drop(Store::open(&library).unwrap());
+
+        assert_eq!(rows_in(&dir.path().join(HISTORY_FILE)).unwrap(), after_first);
+        assert_eq!(rows_in(&library), None);
+        let store = Store::open(&library).unwrap();
+        assert_eq!(store.history().unwrap().len(), 2, "no row is doubled");
+        assert_eq!(store.favorites().unwrap().len(), 1);
+    }
+
+    /// The copy was committed and the process ended before the library let
+    /// go of its rows: both files hold the same history and the library has
+    /// no note yet.
+    #[test]
+    fn a_move_cut_off_after_the_copy_finishes_on_the_next_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = [entry(10, 100, 1), entry(20, 200, 2), entry(30, 300, 3)];
+        let library = library_from_before_the_split(dir.path(), &old);
+        plant_in_history_file(dir.path(), &old);
+
+        let store = Store::open(&library).unwrap();
+        assert_eq!(by_id(&store), vec![(10, 100, 1), (20, 200, 2), (30, 300, 3)]);
+        drop(store);
+        assert_eq!(rows_in(&library), None);
+        assert_eq!(rows_in(&dir.path().join(HISTORY_FILE)).unwrap().len(), 3);
+        assert_eq!(moved_note(&library).as_deref(), Some("1"));
+    }
+
+    /// The copy is one transaction, so an interruption cannot leave half of
+    /// it. The history file can still hold a different set of rows than the
+    /// library - after a downgrade wrote to the old table, say - and then each
+    /// work keeps the reading seen last, with the history file winning a tie.
+    #[test]
+    fn rows_in_both_files_keep_the_reading_seen_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(
+            dir.path(),
+            &[entry(1, 100, 2), entry(2, 200, 7), entry(3, 300, 3), entry(5, 500, 5)],
+        );
+        plant_in_history_file(
+            dir.path(),
+            &[entry(1, 900, 9), entry(2, 50, 0), entry(4, 400, 4), entry(5, 500, 6)],
+        );
+
+        let store = Store::open(&library).unwrap();
+        assert_eq!(
+            by_id(&store),
+            vec![(1, 900, 9), (2, 200, 7), (3, 300, 3), (4, 400, 4), (5, 500, 6)]
+        );
+        drop(store);
+        assert_eq!(rows_in(&library), None);
+    }
+
+    #[test]
+    fn a_new_library_has_both_files_and_nothing_to_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library.redb");
+        drop(Store::open(&library).unwrap());
+
+        assert!(library.exists());
+        assert_eq!(rows_in(&dir.path().join(HISTORY_FILE)), Some(Vec::new()));
+        assert_eq!(rows_in(&library), None, "the library never gets a history table");
+        assert_eq!(moved_note(&library), None, "there was nothing to move");
+    }
+
+    #[test]
+    fn history_after_the_move_is_written_to_its_own_file_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
+        {
+            let store = Store::open(&library).unwrap();
+            store.record_progress(summary(99), 4).unwrap();
+        }
+        assert_eq!(rows_in(&library), None);
+        let ids: Vec<i32> = rows_in(&dir.path().join(HISTORY_FILE))
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, vec![10, 99]);
+
+        let store = Store::open(&library).unwrap();
+        store.clear_history().unwrap();
+        assert!(store.history().unwrap().is_empty());
+        assert_eq!(store.favorites().unwrap().len(), 1, "clearing history keeps favorites");
+    }
+
+    /// What 0.6.19 does when it opens a library: create its tables if they
+    /// are missing, check the schema note, then read.
+    fn open_as_0_6_19(library: &Path) -> (usize, usize) {
+        let db = Database::open(library).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            tx.open_table(FAVORITES).unwrap();
+            tx.open_table(HISTORY).unwrap();
+            tx.open_table(ARTISTS).unwrap();
+            let meta = tx.open_table(META).unwrap();
+            assert_eq!(meta.get("schema").unwrap().unwrap().value(), SCHEMA_VERSION);
+        }
+        tx.commit().unwrap();
+        let tx = db.begin_read().unwrap();
+        let favorites = tx.open_table(FAVORITES).unwrap().len().unwrap() as usize;
+        let history = tx.open_table(HISTORY).unwrap().len().unwrap() as usize;
+        (favorites, history)
+    }
+
+    #[test]
+    fn the_previous_version_still_opens_a_library_whose_history_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
+        drop(Store::open(&library).unwrap());
+
+        assert_eq!(open_as_0_6_19(&library), (1, 0), "favorites stay, history reads as empty");
+    }
+
+    /// Going back to 0.6.19 and forward again: what it wrote to its own
+    /// table in the meantime is brought over too, not left behind.
+    #[test]
+    fn history_written_by_the_previous_version_moves_on_the_next_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
+        drop(Store::open(&library).unwrap());
+        open_as_0_6_19(&library);
+        plant_in_library(&library, &[entry(20, 200, 2)]);
+
+        let store = Store::open(&library).unwrap();
+        assert_eq!(by_id(&store), vec![(10, 100, 1), (20, 200, 2)]);
+        drop(store);
+        assert_eq!(rows_in(&library), None);
+    }
+
+    #[test]
+    fn a_library_from_a_newer_version_keeps_its_history_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
+        {
+            let db = Database::open(&library).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(META).unwrap().insert("schema", "99").unwrap();
+            tx.commit().unwrap();
+        }
+        assert!(matches!(Store::open(&library), Err(StoreError::NewerSchema { .. })));
+        assert_eq!(rows_in(&library).unwrap().len(), 1);
     }
 }
