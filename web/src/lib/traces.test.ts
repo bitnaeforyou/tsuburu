@@ -47,6 +47,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -101,7 +102,143 @@ describe('reading the server copy', () => {
     await vi.advanceTimersByTimeAsync(2000)
     await expect(done).resolves.toBeUndefined()
     expect(traces.held.searches).toEqual([])
-    vi.useRealTimers()
+  })
+})
+
+/// A fetch that answers `answer` after `ms`, or rejects when aborted first.
+function later(ms: number, answer: () => Response, init?: RequestInit): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(answer()), ms)
+    init?.signal?.addEventListener('abort', () => {
+      clearTimeout(timer)
+      reject(new DOMException('gave up', 'AbortError'))
+    })
+  })
+}
+
+describe('the first screen', () => {
+  test('waits two seconds in all, and a slow move finishes after it', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('tsuburu.recent', JSON.stringify(['old']))
+    const imported = { searches: ['kept', 'old'], results: [], scroll: [] }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) =>
+        url === '/api/traces'
+          ? later(1500, () => json(stored), init)
+          : later(1500, () => json(imported), init),
+      ),
+    )
+    const traces = await fresh()
+    let drawn = false
+    void traces.hydrate().then(() => (drawn = true))
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(drawn).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(drawn).toBe(true)
+    expect(localStorage.getItem('tsuburu.recent')).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(localStorage.getItem('tsuburu.recent')).toBeNull()
+    expect(traces.held.searches).toEqual(['kept', 'old'])
+  })
+
+  test('a move answered late does not undo a change made since', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('tsuburu.scroll', JSON.stringify({ home: 70 }))
+    const imported = { searches: ['kept'], results: [], scroll: [['home', 70]] }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url === '/api/traces') return Promise.resolve(json(stored))
+        if (url === '/api/traces/import') return later(3000, () => json(imported), init)
+        return Promise.resolve(json({}))
+      }),
+    )
+    const traces = await fresh()
+    const done = traces.hydrate()
+    await vi.advanceTimersByTimeAsync(2000)
+    await done
+    traces.markScroll('home', 5)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(localStorage.getItem('tsuburu.scroll')).toBeNull()
+    expect(traces.held.scroll).toEqual({ home: 5 })
+  })
+})
+
+describe('a first read that fails', () => {
+  beforeEach(() => {
+    answers['PUT /api/traces/scroll'] = () => json({})
+    answers['POST /api/traces/searches'] = () => json({ searches: ['q', 'kept'] })
+  })
+
+  function failFirstRead() {
+    const answer = globalThis.fetch as ReturnType<typeof vi.fn>
+    const real = answer.getMockImplementation()!
+    let failed = false
+    answer.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/traces' && !failed) {
+        failed = true
+        calls.push({ method: 'GET', url, body: undefined })
+        throw new TypeError('Failed to fetch')
+      }
+      return real(url, init)
+    })
+  }
+
+  test('is tried again on the next change, which is then sent', async () => {
+    failFirstRead()
+    const traces = await fresh()
+    await traces.hydrate()
+    traces.markScroll('home', 5)
+    await vi.waitFor(() => expect(calls.map((c) => c.url)).toContain('/api/traces/scroll'))
+    await traces.settled()
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/traces',
+      'GET /api/traces',
+      'PUT /api/traces/scroll',
+    ])
+    expect(traces.held.scroll).toEqual({ home: 5 })
+    expect(traces.held.searches).toEqual(['kept'])
+  })
+
+  test('is tried again when the page is shown again', async () => {
+    failFirstRead()
+    // Called directly: every module loaded by an earlier test listens too.
+    const listen = vi.spyOn(document, 'addEventListener')
+    const traces = await fresh()
+    const shown = listen.mock.calls.find(([type]) => type === 'visibilitychange')![1] as () => void
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    await traces.hydrate()
+    expect(traces.held.searches).toEqual([])
+    shown()
+    await vi.waitFor(() => expect(traces.held.searches).toEqual(['kept']))
+    traces.rememberSearch('q')
+    await traces.settled()
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/traces',
+      '/api/traces',
+      '/api/traces/searches',
+    ])
+  })
+
+  test('that timed out is tried again too', async () => {
+    vi.useFakeTimers()
+    const answer = globalThis.fetch as ReturnType<typeof vi.fn>
+    const real = answer.getMockImplementation()!
+    let reads = 0
+    answer.mockImplementation((url: string, init?: RequestInit) =>
+      url === '/api/traces' && reads++ === 0 ? later(5000, () => json(stored), init) : real(url, init),
+    )
+    const traces = await fresh()
+    const done = traces.hydrate()
+    await vi.advanceTimersByTimeAsync(2000)
+    await done
+    traces.markScroll('home', 5)
+    await vi.waitFor(() => expect(calls.map((c) => c.url)).toContain('/api/traces/scroll'))
+    await traces.settled()
+    expect(reads).toBe(2)
+    expect(traces.held.searches).toEqual(['kept'])
+    expect(traces.held.scroll).toEqual({ home: 5 })
   })
 })
 
@@ -118,7 +255,7 @@ describe('changes', () => {
     await traces.hydrate()
     traces.keepResults([['a', {}]])
     traces.rememberSearch('q')
-    traces.markScroll('home', 40)
+    traces.markScroll('home', 40.4)
     traces.keepResults([['b', {}]])
     traces.forgetSearches('q')
     await traces.settled()
@@ -131,6 +268,15 @@ describe('changes', () => {
     ])
     expect(calls[4].body).toEqual([['b', {}]])
     expect(calls[3].body).toEqual({ key: 'home', y: 40 })
+  })
+
+  test('a scroll pulled past the top is sent as the top', async () => {
+    const traces = await fresh()
+    await traces.hydrate()
+    traces.markScroll('home', -30)
+    await traces.settled()
+    expect(calls[1].body).toEqual({ key: 'home', y: 0 })
+    expect(traces.held.scroll.home).toBe(0)
   })
 
   test("take the server's list of searches once nothing later is waiting", async () => {
@@ -220,6 +366,24 @@ describe('moving what the page kept itself before', () => {
     const traces = await fresh()
     await traces.hydrate()
     expect(calls.map((c) => c.url)).toEqual(['/api/traces'])
+  })
+
+  test('leaves out what passes the server\'s bounds, so the body is taken', async () => {
+    localStorage.setItem('tsuburu.recent', JSON.stringify(['ok', 'x'.repeat(1025)]))
+    localStorage.setItem('tsuburu.results', JSON.stringify([['big', 'x'.repeat(1024 * 1024)]]))
+    localStorage.setItem(
+      'tsuburu.scroll',
+      JSON.stringify(Object.fromEntries(Array.from({ length: 205 }, (_, i) => [`k${i}`, i]))),
+    )
+    answers['POST /api/traces/import'] = () => json(imported)
+    const traces = await fresh()
+    await traces.hydrate()
+    const body = calls[1].body as { searches: string[]; results?: unknown; scroll: unknown[] }
+    expect(body.searches).toEqual(['ok'])
+    expect(body.results).toBeUndefined()
+    expect(body.scroll).toHaveLength(200)
+    expect(body.scroll[0]).toEqual(['k5', 5])
+    expect(oldKeys()).toEqual([])
   })
 
   test('sends what reads and removes what does not', async () => {
