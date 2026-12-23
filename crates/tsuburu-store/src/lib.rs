@@ -14,7 +14,7 @@
 use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FAVORITES: TableDefinition<i32, &str> = TableDefinition::new("favorites");
 const HISTORY: TableDefinition<i32, &str> = TableDefinition::new("history");
@@ -59,6 +59,10 @@ pub const KEPT_OUT_OF_SYSTEM_BACKUP: &[&str] = &[HISTORY_FILE, HISTORY_SET_ASIDE
 pub enum StoreError {
     #[error("could not open {0}")]
     Open(String),
+    /// Another copy of the program holds this file (the library or
+    /// [`HISTORY_FILE`]); each file can be open in one place at a time.
+    #[error("{0} is already open in another copy of tsuburu")]
+    AlreadyOpen(String),
     #[error("library database error: {0}")]
     Database(String),
     #[error("stored record could not be read: {0}")]
@@ -231,6 +235,10 @@ const REDB_MAGIC: [u8; 9] = [b'r', b'e', b'd', b'b', 0x1A, 0x0A, 0xA9, 0x0D, 0x0
 
 /// Whether `path` is a non-empty file that does not start with
 /// [`REDB_MAGIC`]: a creation cut short, which cannot hold a committed row.
+///
+/// A finished file whose first bytes were damaged later is judged the same
+/// way and set aside too. It is moved, not rewritten or deleted, so it is
+/// kept byte for byte in [`HISTORY_SET_ASIDE_DIR`].
 fn never_finished(path: &Path) -> bool {
     use std::io::Read;
 
@@ -248,7 +256,10 @@ fn create_or_open(path: &Path) -> Result<Database, redb::DatabaseError> {
 }
 
 fn open_database(path: &Path) -> Result<Database, StoreError> {
-    create_or_open(path).map_err(|e| StoreError::Open(format!("{}: {e}", file_label(path))))
+    create_or_open(path).map_err(|error| match error {
+        redb::DatabaseError::DatabaseAlreadyOpen => StoreError::AlreadyOpen(file_label(path)),
+        error => StoreError::Open(format!("{}: {error}", file_label(path))),
+    })
 }
 
 /// Whether redb refused a file for its contents rather than for access to
@@ -394,7 +405,8 @@ fn settle_history(
 ///
 /// # Errors
 ///
-/// [`StoreError::Open`] when another copy of the program holds the file.
+/// [`StoreError::AlreadyOpen`] when another copy of the program holds the
+/// file.
 /// Any other failure is the inner `Err`: history is unavailable this time.
 fn open_history(
     path: &Path,
@@ -403,8 +415,8 @@ fn open_history(
     let existed = path.try_exists().unwrap_or(true);
     let (db, created) = match create_or_open(path) {
         Ok(db) => (db, !existed),
-        Err(error @ redb::DatabaseError::DatabaseAlreadyOpen) => {
-            return Err(StoreError::Open(format!("{HISTORY_FILE}: {error}")));
+        Err(redb::DatabaseError::DatabaseAlreadyOpen) => {
+            return Err(StoreError::AlreadyOpen(HISTORY_FILE.into()));
         }
         Err(error) if is_unreadable(&error) && (old_table_present || never_finished(path)) => {
             let aside = match set_aside(path) {
@@ -444,9 +456,9 @@ fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
         n += 1;
     }
     std::fs::rename(path, &aside)?;
-    sync_dir(&dir)?;
-    if let Some(parent) = path.parent() {
-        sync_dir(parent)?;
+    let synced = sync_dir(&dir).and_then(|()| path.parent().map_or(Ok(()), sync_dir));
+    if let Err(error) = synced {
+        tracing::warn!(%error, "set {HISTORY_FILE} aside but could not sync its directory");
     }
     Ok(aside)
 }
@@ -659,7 +671,31 @@ fn rebuild_without_history(library: Database, path: &Path) -> Result<Database, S
             }
         }
     }
-    open_database(path)
+    reopen_library(path)
+}
+
+/// How long [`reopen_library`] waits for another copy to let go of the
+/// library. A second copy started in the moment the library was closed for
+/// the swap takes it, finds [`HISTORY_FILE`] held and exits within a few
+/// milliseconds; a second is far more than that.
+const REOPEN_PATIENCE: Duration = Duration::from_secs(1);
+
+/// The pause between two tries of [`reopen_library`].
+const REOPEN_PAUSE: Duration = Duration::from_millis(50);
+
+/// Opens the library again after the swap, waiting up to
+/// [`REOPEN_PATIENCE`] while another copy holds it, so that copy is the one
+/// that exits as already running and this one keeps going.
+fn reopen_library(path: &Path) -> Result<Database, StoreError> {
+    let deadline = Instant::now() + REOPEN_PATIENCE;
+    loop {
+        match open_database(path) {
+            Err(StoreError::AlreadyOpen(_)) if Instant::now() < deadline => {
+                std::thread::sleep(REOPEN_PAUSE);
+            }
+            result => return result,
+        }
+    }
 }
 
 fn remove_if_present(path: &Path) -> std::io::Result<()> {
@@ -775,9 +811,10 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Open`] if `path` names [`HISTORY_FILE`] or the library
-    /// file cannot be opened, [`StoreError::NewerSchema`] if a newer version
-    /// wrote it.
+    /// [`StoreError::AlreadyOpen`] if another copy of the program holds the
+    /// library or [`HISTORY_FILE`], [`StoreError::Open`] if `path` names
+    /// [`HISTORY_FILE`] or the library file cannot be opened,
+    /// [`StoreError::NewerSchema`] if a newer version wrote it.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
         if path.file_name() == Some(std::ffi::OsStr::new(HISTORY_FILE)) {
@@ -1104,7 +1141,9 @@ impl Store {
     }
 
     /// Empties the reading history, in the library's old table as well
-    /// while one is left, so the next open has nothing to bring back.
+    /// while one is left, so the next open has nothing to bring back, and
+    /// removes the files set aside in [`HISTORY_SET_ASIDE_DIR`]. A file that
+    /// cannot be removed is logged and does not fail the clear.
     ///
     /// # Errors
     ///
@@ -1113,6 +1152,7 @@ impl Store {
     /// rows, so the history is not reported cleared.
     pub fn clear_history(&self) -> Result<(), StoreError> {
         self.clear_old_history()?;
+        self.remove_set_aside_history();
         let history = self.history_database()?;
         File::History.attribute(empty_history_in(history))
     }
@@ -1132,6 +1172,24 @@ impl Store {
         tx.open_table(HISTORY).map_err(db_err)?.retain(|_, _| false).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(())
+    }
+
+    /// Removes what [`set_aside`] moved beside the library, as far as it can.
+    fn remove_set_aside_history(&self) {
+        let dir = self.path.with_file_name(HISTORY_SET_ASIDE_DIR);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                tracing::warn!(%error, "could not list {HISTORY_SET_ASIDE_DIR} to clear it");
+                return;
+            }
+        };
+        for entry in entries {
+            if let Err(error) = entry.and_then(|entry| std::fs::remove_file(entry.path())) {
+                tracing::warn!(%error, "could not remove a file in {HISTORY_SET_ASIDE_DIR}");
+            }
+        }
     }
 
     /// The history file, or why it is unavailable since the store opened.
@@ -2496,20 +2554,87 @@ mod tests {
         let held = Database::create(dir.path().join(HISTORY_FILE)).unwrap();
 
         let error = Store::open(&library).err().expect("the open is refused");
-        assert!(matches!(error, StoreError::Open(_)), "{error:?}");
-        assert!(error.to_string().to_lowercase().contains("already open"), "{error}");
+        assert!(
+            matches!(&error, StoreError::AlreadyOpen(file) if file == HISTORY_FILE),
+            "{error:?}"
+        );
         assert_eq!(rows_in(&library).unwrap().len(), 1, "nothing moved");
         drop(held);
 
         let held = Database::open(&library).unwrap();
         let library_error = Store::open(&library).err().expect("a held library is refused");
-        assert_eq!(
-            std::mem::discriminant(&library_error),
-            std::mem::discriminant(&error),
+        assert!(
+            matches!(&library_error, StoreError::AlreadyOpen(file) if file == "library.redb"),
             "{library_error:?}"
         );
-        assert!(library_error.to_string().to_lowercase().contains("already open"));
         drop(held);
+    }
+
+    /// Holds the file at `path` open, as another copy of the program would,
+    /// and lets go of it after `held_for`.
+    fn hold_for(path: &Path, held_for: std::time::Duration) -> std::thread::JoinHandle<()> {
+        let held = Database::open(path).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(held_for);
+            drop(held);
+        })
+    }
+
+    /// A second copy that took the library while the first had it closed
+    /// for the swap lets go within moments; the first waits for it rather
+    /// than exiting as already running too.
+    #[test]
+    fn the_reopen_after_a_swap_waits_for_a_copy_that_lets_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library.redb");
+        drop(Database::create(&library).unwrap());
+        let other_copy = hold_for(&library, std::time::Duration::from_millis(300));
+
+        reopen_library(&library).expect("opened once the other copy let go");
+        other_copy.join().unwrap();
+    }
+
+    #[test]
+    fn the_reopen_after_a_swap_gives_up_on_a_copy_that_keeps_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library.redb");
+        drop(Database::create(&library).unwrap());
+        let other_copy = hold_for(&library, REOPEN_PATIENCE * 3);
+
+        let started = Instant::now();
+        let error = reopen_library(&library).err().expect("still held");
+        assert!(matches!(error, StoreError::AlreadyOpen(_)), "{error:?}");
+        assert!(started.elapsed() >= REOPEN_PATIENCE, "{:?}", started.elapsed());
+        other_copy.join().unwrap();
+    }
+
+    #[test]
+    fn clearing_the_history_removes_the_files_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
+        cut_short(&dir.path().join(HISTORY_FILE));
+        let store = Store::open(&library).unwrap();
+        assert_eq!(set_aside_files(dir.path()).len(), 1);
+
+        store.clear_history().unwrap();
+
+        assert!(set_aside_files(dir.path()).is_empty());
+        assert!(store.history().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_set_aside_entry_that_cannot_be_removed_does_not_fail_the_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
+        cut_short(&dir.path().join(HISTORY_FILE));
+        let store = Store::open(&library).unwrap();
+        // A folder: removing it as a file fails on every system.
+        std::fs::create_dir(dir.path().join(HISTORY_SET_ASIDE_DIR).join("a folder")).unwrap();
+
+        store.clear_history().expect("the clear goes through");
+
+        assert!(set_aside_files(dir.path()).is_empty(), "the file beside it is still removed");
+        assert!(store.history().unwrap().is_empty());
     }
 
     #[test]

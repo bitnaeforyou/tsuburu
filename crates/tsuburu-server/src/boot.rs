@@ -33,13 +33,9 @@ impl std::fmt::Display for BootError {
 
 impl std::error::Error for BootError {}
 
-/// Whether a database refused to open because another copy holds it.
-///
-/// redb says so in words rather than a distinct error, so this reads them.
-/// Being wrong in the cautious direction only costs a clearer message.
-fn already_running(message: &str) -> bool {
-    let message = message.to_lowercase();
-    message.contains("already open") || message.contains("acquire lock")
+/// Whether the library refused to open because another copy holds it.
+fn already_running(error: &tsuburu_store::StoreError) -> bool {
+    matches!(error, tsuburu_store::StoreError::AlreadyOpen(_))
 }
 
 /// Opens what can be opened and reports what cannot.
@@ -53,7 +49,7 @@ pub async fn assemble(cfg: Config) -> Result<Arc<AppState>, BootError> {
             tracing::info!(path = %store.path().display(), "opened the library");
             Some(store)
         }
-        Err(err) if already_running(&err.to_string()) => return Err(BootError::AlreadyRunning),
+        Err(err) if already_running(&err) => return Err(BootError::AlreadyRunning),
         Err(err) => {
             tracing::warn!(%err, "favorites and history are disabled");
             None
@@ -188,4 +184,28 @@ fn open_grinder(
         Arc::from(ocr),
         tsuburu_ocr::platform_ocr,
     ))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tsuburu_store::{HISTORY_FILE, StoreError};
+
+    #[test]
+    fn a_held_library_or_history_file_reads_as_already_running() {
+        assert!(already_running(&StoreError::AlreadyOpen("library.redb".into())));
+        assert!(already_running(&StoreError::AlreadyOpen(HISTORY_FILE.into())));
+    }
+
+    #[test]
+    fn another_failure_that_mentions_a_lock_does_not() {
+        let error = StoreError::Open("library.redb: could not acquire lock: already open".into());
+        assert!(!already_running(&error));
+        assert!(!already_running(&StoreError::NoDataDir));
+    }
+
+    #[test]
+    fn already_running_says_so_as_before() {
+        assert_eq!(BootError::AlreadyRunning.to_string(), "tsuburu is already running");
+    }
 }
