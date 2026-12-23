@@ -162,8 +162,8 @@ Everything it keeps lives in the `data` volume and survives `docker compose
 down`; `down -v` throws that away too. To build from a checkout instead of
 pulling, the `compose.yaml` in this repository does that.
 
-Recent searches are kept there too, with the reading history, so every browser
-that opens the server shares one list of them.
+Recent searches, kept result lists and scroll places are kept there too, with
+the reading history, so every browser that opens the server shares them.
 
 The rest of the container is read-only. tsuburu writes to the `data` volume,
 mounted at `/data`, and keeps scratch files for page recognition in a 256 MB
@@ -358,9 +358,8 @@ checkout has nowhere to ask and offers nothing.
 
 ## Backup
 
-Favorites, the artists you follow, how far you have read and your recent
-searches are the only things tsuburu keeps about you. **Save a copy** in the
-Settings tab puts them in one JSON file (on a phone it is **Send a copy**, handed to the system to keep); **Load a copy** puts them back through the same calls
+**Save a copy** in the Settings tab puts your favorites, the artists you
+follow, how far you have read and your recent searches in one JSON file (on a phone it is **Send a copy**, handed to the system to keep); **Load a copy** puts them back through the same calls
 the interface uses, adding to what is there rather than replacing it. A record
 the program will not accept is skipped and counted; the rest still go in. A
 file larger than 64 MiB, or holding more than 200,000 records, is far beyond
