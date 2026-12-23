@@ -159,9 +159,9 @@ async fn serve(listener: tokio::net::TcpListener, key: Option<LaunchKey>) {
     }
 }
 
-/// Marks the files [`tsuburu_store::KEPT_OUT_OF_SYSTEM_BACKUP`] names as
-/// left out of iCloud and computer backups, so a restored or new iPhone gets
-/// favorites and settings without the reading history.
+/// Marks the files and folders [`tsuburu_store::KEPT_OUT_OF_SYSTEM_BACKUP`]
+/// names as left out of iCloud and computer backups, so they leave out
+/// reading history. A marked folder leaves out everything inside it.
 ///
 /// Done at every start: marking a file again changes nothing, and a file
 /// made again after it was deleted - clearing the app's data, say - starts

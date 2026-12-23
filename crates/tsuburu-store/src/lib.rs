@@ -4,8 +4,8 @@
 //! 크로스컴파일이 조건 없이 성립한다.
 //!
 //! The reading history has a file of its own, [`HISTORY_FILE`], beside the
-//! library: a phone's system backup and device transfer work file by file, and
-//! they are to carry favorites and settings without the history.
+//! library: a phone's system backup and device transfer work file by file,
+//! and this way they can leave out the reading history.
 //!
 //! 즐겨찾기와 기록은 **카드 요약을 함께 저장한다.** 목록을 그리려고 갤러리
 //! 메타데이터를 다시 받으면 한 건에 최대 230 KB가 오간다. 요약을 들고 있으면
@@ -41,14 +41,19 @@ const LIBRARY_FILE: &str = "library.redb";
 /// The file the reading history is kept in, beside the library file.
 pub const HISTORY_FILE: &str = "history.redb";
 
+/// The folder beside the library an unreadable [`HISTORY_FILE`] is moved
+/// into rather than deleted. It holds reading history too, so it is left out
+/// of the system backup with the file.
+pub const HISTORY_SET_ASIDE_DIR: &str = "history-set-aside";
+
 /// Added to the library's file name for the copy a rebuild writes.
 const REBUILD_SUFFIX: &str = ".rebuild";
 
-/// Files in the data directory a phone's own system backup and device
-/// transfer leave out, so they carry favorites and settings but not what was
-/// read. The Android rules in `mobile/src-tauri/gen/android` list the same
-/// names, and the iOS shell marks these files.
-pub const KEPT_OUT_OF_SYSTEM_BACKUP: &[&str] = &[HISTORY_FILE];
+/// Files and folders in the data directory a phone's own system backup and
+/// device transfer leave out, so they leave out reading history. The Android
+/// rules in `mobile/src-tauri/gen/android` list the same names, and the iOS
+/// shell marks these entries; a marked folder leaves out what is inside it.
+pub const KEPT_OUT_OF_SYSTEM_BACKUP: &[&str] = &[HISTORY_FILE, HISTORY_SET_ASIDE_DIR];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -201,6 +206,42 @@ fn file_label(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into())
 }
 
+/// A handle `path` can be flushed to disk through. Windows flushes only
+/// through a handle opened for writing; a read-only one fails there.
+fn open_for_sync(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).open(path)
+}
+
+/// Makes the entries of `dir` durable, so a file created or renamed in it is
+/// still there after a power cut. Only Unix needs, and allows, this.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// The bytes redb starts every finished file with (redb 2.6
+/// `tree_store/page_store/header.rs` `MAGICNUMBER`). It writes them last
+/// when it creates a file, so a file without them was never finished.
+const REDB_MAGIC: [u8; 9] = [b'r', b'e', b'd', b'b', 0x1A, 0x0A, 0xA9, 0x0D, 0x0A];
+
+/// Whether `path` is a non-empty file that does not start with
+/// [`REDB_MAGIC`]: a creation cut short, which cannot hold a committed row.
+fn never_finished(path: &Path) -> bool {
+    use std::io::Read;
+
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut start = Vec::with_capacity(REDB_MAGIC.len());
+    if file.take(REDB_MAGIC.len() as u64).read_to_end(&mut start).is_err() {
+        return false;
+    }
+    !start.is_empty() && start != REDB_MAGIC
+}
+
 fn create_or_open(path: &Path) -> Result<Database, redb::DatabaseError> {
     let file = open_private(path).map_err(|e| redb::DatabaseError::Storage(e.into()))?;
     Database::builder().create_file(file)
@@ -273,11 +314,17 @@ enum Step {
     /// After the rebuilt library is written and read back, before it
     /// replaces the old one.
     Swap,
+    /// Not a failure: a row of the rebuilt copy is changed after it is
+    /// written, as a bad disk might, before it is read back.
+    #[cfg(test)]
+    CopyDiffers,
 }
 
 #[cfg(test)]
 thread_local! {
     static FAIL_AT: std::cell::Cell<Option<Step>> = const { std::cell::Cell::new(None) };
+    /// How many times a rebuild has started writing a copy.
+    static COPIES_STARTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn checkpoint(step: Step) -> Result<(), String> {
@@ -295,9 +342,12 @@ fn checkpoint(step: Step) -> Result<(), String> {
 /// move went through) and the history file, or why history cannot be used
 /// this time.
 ///
-/// Nothing here can keep the library from opening. A history that cannot be
-/// opened, copied or read back is logged once and left unavailable, and the
-/// library keeps its old table, so the next open tries again.
+/// Only two things here keep the library from opening: another copy of the
+/// program holding [`HISTORY_FILE`], which is reported like a library held
+/// by one, and the library failing to open again after a rebuild. A history
+/// that cannot be opened, copied or read back for any other reason is logged
+/// once and left unavailable, and the library keeps its old table, so the
+/// next open tries again.
 fn settle_history(
     library_path: &Path,
     library: Database,
@@ -310,7 +360,7 @@ fn settle_history(
             return Ok((library, Err(error.to_string())));
         }
     };
-    let history = match open_history(history_path, old.is_some()) {
+    let history = match open_history(history_path, old.is_some())? {
         Ok(history) => history,
         Err(reason) => {
             tracing::warn!(%reason, "could not open {HISTORY_FILE}; history is unavailable");
@@ -332,40 +382,72 @@ fn settle_history(
     Ok((library, Ok(history)))
 }
 
-/// Opens [`HISTORY_FILE`], setting an unreadable one aside first when the
-/// library still holds the old table.
+/// Opens [`HISTORY_FILE`], setting an unreadable one aside first when that
+/// cannot lose a row.
 ///
-/// While that table is there, a fresh file loses nothing the move cannot
-/// bring back, and the unreadable one is kept under another name. Once the
-/// table is gone the file is the only copy, so it is left exactly as it is.
-fn open_history(path: &Path, old_table_present: bool) -> Result<Database, String> {
-    let db = match create_or_open(path) {
-        Ok(db) => db,
-        Err(error) if old_table_present && is_unreadable(&error) => {
-            let aside = set_aside(path).map_err(|e| {
-                format!("{HISTORY_FILE} could not be read ({error}) or set aside ({e})")
-            })?;
-            tracing::warn!(%error, aside = %aside.display(), "set an unreadable {HISTORY_FILE} aside");
-            create_or_open(path).map_err(|e| format!("{HISTORY_FILE}: {e}"))?
+/// That is so in two cases. A file redb never finished creating holds no
+/// committed row at all. And while the library still holds the old table,
+/// the move fills the fresh file with every row the library has; anything
+/// only the unreadable file held stays in it, in
+/// [`HISTORY_SET_ASIDE_DIR`]. Otherwise the file may be the only copy of the
+/// history, so it is left exactly as it is.
+///
+/// # Errors
+///
+/// [`StoreError::Open`] when another copy of the program holds the file.
+/// Any other failure is the inner `Err`: history is unavailable this time.
+fn open_history(
+    path: &Path,
+    old_table_present: bool,
+) -> Result<Result<Database, String>, StoreError> {
+    let existed = path.try_exists().unwrap_or(true);
+    let (db, created) = match create_or_open(path) {
+        Ok(db) => (db, !existed),
+        Err(error @ redb::DatabaseError::DatabaseAlreadyOpen) => {
+            return Err(StoreError::Open(format!("{HISTORY_FILE}: {error}")));
         }
-        Err(error) => return Err(format!("{HISTORY_FILE}: {error}")),
+        Err(error) if is_unreadable(&error) && (old_table_present || never_finished(path)) => {
+            let aside = match set_aside(path) {
+                Ok(aside) => aside,
+                Err(e) => {
+                    return Ok(Err(format!("could not be read ({error}) or set aside ({e})")));
+                }
+            };
+            tracing::warn!(%error, aside = %aside.display(), "set an unreadable {HISTORY_FILE} aside");
+            match create_or_open(path) {
+                Ok(db) => (db, true),
+                Err(error) => return Ok(Err(error.to_string())),
+            }
+        }
+        Err(error) => return Ok(Err(error.to_string())),
     };
-    init_history_schema(&db).map_err(|e| e.to_string())?;
-    Ok(db)
+    if created
+        && let Some(dir) = path.parent()
+        && let Err(error) = sync_dir(dir)
+    {
+        tracing::warn!(%error, "created {HISTORY_FILE} but could not sync its directory");
+    }
+    Ok(init_history_schema(&db).map(|()| db).map_err(|e| e.to_string()))
 }
 
-/// Renames `path` to `<name>.broken-<unix seconds>`, never over a file that
-/// is already there.
+/// Moves `path` into [`HISTORY_SET_ASIDE_DIR`] beside it as
+/// `<name>.broken-<unix seconds>`, never over a file that is already there.
 fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let dir = path.with_file_name(HISTORY_SET_ASIDE_DIR);
+    make_private_dir(&dir)?;
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let base = format!("{}.broken-{seconds}", file_label(path));
-    let mut aside = path.with_file_name(&base);
+    let mut aside = dir.join(&base);
     let mut n = 1;
     while aside.try_exists()? {
-        aside = path.with_file_name(format!("{base}-{n}"));
+        aside = dir.join(format!("{base}-{n}"));
         n += 1;
     }
     std::fs::rename(path, &aside)?;
+    sync_dir(&dir)?;
+    if let Some(parent) = path.parent() {
+        sync_dir(parent)?;
+    }
     Ok(aside)
 }
 
@@ -553,7 +635,9 @@ const LIBRARY_TABLES: &[&dyn LibraryTable] =
 /// way.
 fn rebuild_without_history(library: Database, path: &Path) -> Result<Database, StoreError> {
     let spare = path.with_file_name(format!("{}{REBUILD_SUFFIX}", file_label(path)));
-    if let Err(error) = write_spare(&library, path, &spare) {
+    if let Err(error) =
+        only_known_tables(&library).and_then(|()| write_spare(&library, path, &spare))
+    {
         tracing::warn!(%error, "could not rebuild the library without its old history; trying again next time");
         if let Err(error) = remove_if_present(&spare) {
             tracing::warn!(%error, "could not remove the unfinished library copy");
@@ -561,8 +645,19 @@ fn rebuild_without_history(library: Database, path: &Path) -> Result<Database, S
         return Ok(library);
     }
     drop(library);
-    if let Err(error) = checkpoint(Step::Swap).and_then(|()| swap(&spare, path)) {
-        tracing::warn!(%error, "could not put the rebuilt library in place; trying again next time");
+    match checkpoint(Step::Swap)
+        .and_then(|()| std::fs::rename(&spare, path).map_err(|e| e.to_string()))
+    {
+        Err(error) => {
+            tracing::warn!(%error, "could not put the rebuilt library in place; trying again next time");
+        }
+        Ok(()) => {
+            if let Some(dir) = path.parent()
+                && let Err(error) = sync_dir(dir)
+            {
+                tracing::warn!(%error, "put the rebuilt library in place but could not sync its directory");
+            }
+        }
     }
     open_database(path)
 }
@@ -574,22 +669,31 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Writes a copy of `library` without its history table to `spare`, syncs
-/// it and checks it holds the same rows.
-fn write_spare(library: &Database, path: &Path, spare: &Path) -> Result<(), StoreError> {
-    remove_if_present(spare)
-        .map_err(|e| StoreError::Open(format!("{}: {e}", file_label(spare))))?;
-    let from = library.begin_read().map_err(db_err)?;
+/// Refuses, before anything is copied, a library holding a table a rebuild
+/// would not carry over.
+fn only_known_tables(library: &Database) -> Result<(), StoreError> {
+    let tx = library.begin_read().map_err(db_err)?;
     let known: Vec<&str> = LIBRARY_TABLES.iter().map(|t| t.table_name()).collect();
-    for table in from.list_tables().map_err(db_err)? {
+    for table in tx.list_tables().map_err(db_err)? {
         let name = table.name();
         if name != HISTORY.name() && !known.contains(&name) {
             return Err(db_err(format!("the library holds a table it does not know: {name}")));
         }
     }
-    if from.list_multimap_tables().map_err(db_err)?.next().is_some() {
+    if tx.list_multimap_tables().map_err(db_err)?.next().is_some() {
         return Err(db_err("the library holds a multimap table it does not know"));
     }
+    Ok(())
+}
+
+/// Writes a copy of `library`'s [`LIBRARY_TABLES`] to `spare`, checks it
+/// holds the same rows, gives it the library's mode and syncs it.
+fn write_spare(library: &Database, path: &Path, spare: &Path) -> Result<(), StoreError> {
+    #[cfg(test)]
+    COPIES_STARTED.set(COPIES_STARTED.get() + 1);
+    let spare_err = |e: std::io::Error| StoreError::Open(format!("{}: {e}", file_label(spare)));
+    remove_if_present(spare).map_err(spare_err)?;
+    let from = library.begin_read().map_err(db_err)?;
     {
         let target = open_database(spare)?;
         let to = begin_write(&target)?;
@@ -597,6 +701,8 @@ fn write_spare(library: &Database, path: &Path, spare: &Path) -> Result<(), Stor
             table.copy(&from, &to)?;
         }
         to.commit().map_err(db_err)?;
+        #[cfg(test)]
+        alter_copy_for_test(&target)?;
     }
     let target = open_database(spare)?;
     let copy = target.begin_read().map_err(db_err)?;
@@ -605,25 +711,32 @@ fn write_spare(library: &Database, path: &Path, spare: &Path) -> Result<(), Stor
             return Err(db_err(format!("the copy of {} did not read back", table.table_name())));
         }
     }
+    drop(copy);
+    drop(target);
     if let Ok(permissions) = std::fs::metadata(path).map(|m| m.permissions()) {
         // The library keeps whatever mode its owner gave it.
-        std::fs::set_permissions(spare, permissions)
-            .map_err(|e| StoreError::Open(format!("{}: {e}", file_label(spare))))?;
+        std::fs::set_permissions(spare, permissions).map_err(spare_err)?;
     }
-    std::fs::File::open(spare)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| StoreError::Open(format!("{}: {e}", file_label(spare))))?;
+    open_for_sync(spare).and_then(|f| f.sync_all()).map_err(spare_err)?;
     Ok(())
 }
 
-/// Renames `spare` over `path` and makes the rename itself durable.
-fn swap(spare: &Path, path: &Path) -> Result<(), String> {
-    std::fs::rename(spare, path).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
+/// Changes one favorite in a freshly written copy when a test asks for a
+/// copy that does not read back.
+#[cfg(test)]
+fn alter_copy_for_test(copy: &Database) -> Result<(), StoreError> {
+    if FAIL_AT.get() != Some(Step::CopyDiffers) {
+        return Ok(());
     }
-    Ok(())
+    let tx = begin_write(copy)?;
+    {
+        let mut favorites = tx.open_table(FAVORITES).map_err(db_err)?;
+        let first = favorites.first().map_err(db_err)?.map(|(id, _)| id.value());
+        if let Some(id) = first {
+            favorites.insert(id, "altered").map_err(db_err)?;
+        }
+    }
+    tx.commit().map_err(db_err)
 }
 
 /// Which file a table lives in, so an error names the right one.
@@ -992,9 +1105,15 @@ impl Store {
 
     /// Empties the reading history, in the library's old table as well
     /// while one is left, so the next open has nothing to bring back.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::History`] when the history file is unavailable, after
+    /// the old table has been emptied all the same: the file may still hold
+    /// rows, so the history is not reported cleared.
     pub fn clear_history(&self) -> Result<(), StoreError> {
-        let history = self.history_database()?;
         self.clear_old_history()?;
+        let history = self.history_database()?;
         File::History.attribute(empty_history_in(history))
     }
 
@@ -2145,7 +2264,6 @@ mod tests {
         assert!(matches!(error, StoreError::History(_)), "{error:?}");
         assert!(error.to_string().contains(HISTORY_FILE), "{error}");
         assert!(store.record_progress(summary(5), 1).is_err());
-        assert!(store.clear_history().is_err());
     }
 
     fn spare(library: &Path) -> PathBuf {
@@ -2202,10 +2320,13 @@ mod tests {
             tx.commit().unwrap();
         }
 
+        COPIES_STARTED.set(0);
         let store = Store::open(&library).unwrap();
         assert_library_intact(&store);
         assert_eq!(by_id(&store), vec![(10, 100, 1)]);
         drop(store);
+        drop(Store::open(&library).unwrap());
+        assert_eq!(COPIES_STARTED.get(), 0, "refused before any copy, every time");
         assert_eq!(rows_in(&library).unwrap().len(), 1, "nothing is dropped");
     }
 
@@ -2233,12 +2354,20 @@ mod tests {
         std::fs::write(file, vec![0u8; 4096]).unwrap();
     }
 
-    fn set_aside_files(dir: &Path) -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .unwrap()
+    fn broken_files_in(dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+        entries
             .map(|e| e.unwrap().path())
             .filter(|p| file_label(p).starts_with("history.redb.broken-"))
             .collect()
+    }
+
+    /// The history files set aside beside the library, checking they are in
+    /// the folder the system backup leaves out and nowhere else.
+    fn set_aside_files(dir: &Path) -> Vec<PathBuf> {
+        assert!(broken_files_in(dir).is_empty(), "set aside outside {HISTORY_SET_ASIDE_DIR}");
+        assert!(KEPT_OUT_OF_SYSTEM_BACKUP.contains(&HISTORY_SET_ASIDE_DIR));
+        broken_files_in(&dir.join(HISTORY_SET_ASIDE_DIR))
     }
 
     #[test]
@@ -2258,22 +2387,157 @@ mod tests {
         assert_eq!(rows_in(&library), None);
     }
 
+    /// A finished file redb refuses for its contents: the first commit
+    /// slot names a file format that does not exist.
+    fn unreadable_but_finished(file: &Path) {
+        let mut raw = std::fs::read(file).unwrap();
+        assert_eq!(raw[..REDB_MAGIC.len()], REDB_MAGIC, "a finished file to start from");
+        raw[64] = 0xEE;
+        std::fs::write(file, raw).unwrap();
+    }
+
     #[test]
-    fn a_cut_short_history_file_is_left_alone_once_the_history_has_moved() {
+    fn an_unreadable_history_file_is_left_alone_once_the_history_has_moved() {
         let dir = tempfile::tempdir().unwrap();
         let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
         drop(Store::open(&library).unwrap());
         let history = dir.path().join(HISTORY_FILE);
-        cut_short(&history);
+        unreadable_but_finished(&history);
+        let before = std::fs::read(&history).unwrap();
 
         let store = Store::open(&library).unwrap();
         assert_library_intact(&store);
         store.set_hidden_tags(&["other".into()]).unwrap();
         assert_history_unavailable(&store);
+        assert!(store.clear_history().is_err());
         drop(store);
-        assert_eq!(std::fs::read(&history).unwrap(), vec![0u8; 4096], "left untouched");
+        assert_eq!(std::fs::read(&history).unwrap(), before, "left untouched");
         assert!(set_aside_files(dir.path()).is_empty());
         assert_eq!(rows_in(&library), None, "no table appears in the library");
+    }
+
+    /// A history file redb never finished creating holds no committed row,
+    /// so setting it aside loses nothing even with no old table to refill
+    /// it from.
+    #[test]
+    fn a_history_file_never_finished_is_set_aside_on_a_new_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library.redb");
+        cut_short(&dir.path().join(HISTORY_FILE));
+
+        let store = Store::open(&library).unwrap();
+        store.record_progress(summary(5), 2).unwrap();
+        assert_eq!(by_id(&store).len(), 1);
+        drop(store);
+        let aside = set_aside_files(dir.path());
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(&aside[0]).unwrap(), vec![0u8; 4096], "kept as it was");
+    }
+
+    #[test]
+    fn a_history_file_never_finished_is_set_aside_once_the_history_has_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
+        drop(Store::open(&library).unwrap());
+        cut_short(&dir.path().join(HISTORY_FILE));
+
+        let store = Store::open(&library).unwrap();
+        assert_library_intact(&store);
+        assert!(store.history().unwrap().is_empty());
+        store.record_progress(summary(5), 2).unwrap();
+        drop(store);
+        assert_eq!(set_aside_files(dir.path()).len(), 1);
+        assert_eq!(rows_in(&library), None);
+    }
+
+    #[test]
+    fn never_finished_is_only_a_non_empty_file_without_the_magic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        assert!(!never_finished(&path), "no file");
+        std::fs::write(&path, b"").unwrap();
+        assert!(!never_finished(&path), "an empty file is one redb starts afresh");
+        std::fs::write(&path, b"redb").unwrap();
+        assert!(never_finished(&path), "shorter than the magic");
+        cut_short(&path);
+        assert!(never_finished(&path));
+        let mut finished = REDB_MAGIC.to_vec();
+        finished.extend([0u8; 100]);
+        std::fs::write(&path, finished).unwrap();
+        assert!(!never_finished(&path));
+    }
+
+    /// Clearing empties the library's old table even when the history file
+    /// cannot be reached, and still says the history was not cleared.
+    #[test]
+    fn clearing_while_the_history_file_is_unavailable_still_empties_the_old_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let library =
+            library_from_before_the_split(dir.path(), &[entry(10, 100, 1), entry(20, 200, 2)]);
+        let store = failing_at(Step::Merge, || Store::open(&library)).unwrap();
+
+        let error = store.clear_history().unwrap_err();
+        assert!(matches!(error, StoreError::History(_)), "{error:?}");
+        assert_eq!(rows_in_open(&store.db), Some(0), "the old table is emptied");
+        drop(store);
+
+        let store = Store::open(&library).unwrap();
+        assert!(store.history().unwrap().is_empty(), "nothing comes back");
+        assert_library_intact(&store);
+    }
+
+    /// Another copy of the program holding the history file is refused the
+    /// way a held library is, so it reads as already running. This is the
+    /// moment a first copy is rebuilding the library and has let go of it.
+    #[test]
+    fn a_history_file_held_by_another_copy_stops_the_open_like_a_held_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
+        let held = Database::create(dir.path().join(HISTORY_FILE)).unwrap();
+
+        let error = Store::open(&library).err().expect("the open is refused");
+        assert!(matches!(error, StoreError::Open(_)), "{error:?}");
+        assert!(error.to_string().to_lowercase().contains("already open"), "{error}");
+        assert_eq!(rows_in(&library).unwrap().len(), 1, "nothing moved");
+        drop(held);
+
+        let held = Database::open(&library).unwrap();
+        let library_error = Store::open(&library).err().expect("a held library is refused");
+        assert_eq!(
+            std::mem::discriminant(&library_error),
+            std::mem::discriminant(&error),
+            "{library_error:?}"
+        );
+        assert!(library_error.to_string().to_lowercase().contains("already open"));
+        drop(held);
+    }
+
+    #[test]
+    fn a_rebuild_whose_copy_does_not_read_back_keeps_the_old_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &marked_history());
+
+        let store = failing_at(Step::CopyDiffers, || Store::open(&library)).unwrap();
+        assert_library_intact(&store);
+        assert_eq!(store.favorites().unwrap()[0].summary, summary(1), "the row is the original");
+        assert_eq!(store.history().unwrap().len(), 400, "the history moved all the same");
+        drop(store);
+        assert_eq!(rows_in(&library).unwrap().len(), 400, "the old library is still whole");
+        assert!(!spare(&library).exists());
+    }
+
+    /// The handle a file is synced through has to be able to write, or the
+    /// sync fails on Windows. A read-only handle fails this on every system.
+    #[test]
+    fn the_handle_a_file_is_synced_through_can_write() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        std::fs::write(&path, b"abc").unwrap();
+        let mut handle = open_for_sync(&path).unwrap();
+        handle.write_all(b"x").expect("a handle opened for writing");
+        handle.sync_all().unwrap();
     }
 
     #[test]

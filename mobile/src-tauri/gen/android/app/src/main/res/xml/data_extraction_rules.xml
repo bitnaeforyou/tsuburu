@@ -2,15 +2,18 @@
 <!-- Android 12 and later. Everything in the app's data directory goes to the
      system backup and to a new phone, except the reading history: favorites,
      followed artists, folders and settings are in library.redb, and the
-     history in history.redb beside it. The "root" domain is the directory
+     history in history.redb beside it, with any unreadable copy of it moved
+     into the history-set-aside folder. The "root" domain is the directory
      Tauri's app_data_dir() returns, which is where tsuburu keeps its files.
-     The list of files is tsuburu_store::KEPT_OUT_OF_SYSTEM_BACKUP; a test
+     The list of names is tsuburu_store::KEPT_OUT_OF_SYSTEM_BACKUP; a test
      there checks this file against it. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="history.redb" />
+        <exclude domain="root" path="history-set-aside" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="root" path="history.redb" />
+        <exclude domain="root" path="history-set-aside" />
     </device-transfer>
 </data-extraction-rules>
