@@ -281,10 +281,15 @@ fn published_digest(sums: &str, name: &str) -> Option<String> {
 ///
 /// `verify_strict` rather than `verify`: it refuses the small-order keys and
 /// signatures that make a plain check accept one thing as two.
+#[cfg(test)]
 fn signed_by_publisher(listing: &[u8], signature: &[u8]) -> Result<(), UpdateError> {
+    signed_by(&PUBLISHER, listing, signature)
+}
+
+fn signed_by(key: &[u8; 32], listing: &[u8], signature: &[u8]) -> Result<(), UpdateError> {
     use ed25519_dalek::{Signature, VerifyingKey};
 
-    let key = VerifyingKey::from_bytes(&PUBLISHER).map_err(|_| UpdateError::NotSigned)?;
+    let key = VerifyingKey::from_bytes(key).map_err(|_| UpdateError::NotSigned)?;
     let signature: [u8; 64] = signature.try_into().map_err(|_| UpdateError::NotSigned)?;
     key.verify_strict(listing, &Signature::from_bytes(&signature))
         .map_err(|_| UpdateError::NotSigned)
@@ -390,6 +395,47 @@ fn belongs_to(listing: &str, tag: &str, here: &str) -> Result<String, UpdateErro
         return Err(UpdateError::NotNewer(version));
     }
     Ok(version)
+}
+
+/// Where a release's signed list and its signature are, checked before
+/// either is fetched: both and `asset` must be published where releases are.
+fn signed_list_of<'release>(
+    release: &'release Release,
+    asset: &Asset,
+) -> Result<(&'release str, &'release str), UpdateError> {
+    let sums = release
+        .assets
+        .iter()
+        .find(|a| a.name == SUMS)
+        .ok_or_else(|| UpdateError::NotAsPublished(SUMS.to_string()))?;
+    for url in [&sums.browser_download_url, &asset.browser_download_url] {
+        if !is_published_at(url) {
+            return Err(UpdateError::NotFromGitHub(url.clone()));
+        }
+    }
+
+    let signature =
+        release.assets.iter().find(|a| a.name == SIGNATURE).ok_or(UpdateError::NotSigned)?;
+    if !is_published_at(&signature.browser_download_url) {
+        return Err(UpdateError::NotFromGitHub(signature.browser_download_url.clone()));
+    }
+    Ok((&sums.browser_download_url, &signature.browser_download_url))
+}
+
+/// The digest `asset` must come to, once the list it is read from has been
+/// shown to be signed by `key` and to belong to `tag`.
+fn digest_to_fetch(
+    key: &[u8; 32],
+    listing: &[u8],
+    signature: &[u8],
+    tag: &str,
+    here: &str,
+    asset: &str,
+) -> Result<String, UpdateError> {
+    signed_by(key, listing, signature)?;
+    let listing = std::str::from_utf8(listing).map_err(|_| UpdateError::NotSigned)?;
+    belongs_to(listing, tag, here)?;
+    published_digest(listing, asset).ok_or_else(|| UpdateError::NotAsPublished(asset.to_string()))
 }
 
 /// The published file for this computer, by the name the workflow gives it.
@@ -719,31 +765,11 @@ impl Updater {
         asset: &Asset,
         to: &Path,
     ) -> Result<(), UpdateError> {
-        let sums = release
-            .assets
-            .iter()
-            .find(|a| a.name == SUMS)
-            .ok_or_else(|| UpdateError::NotAsPublished(SUMS.to_string()))?;
-        for url in [&sums.browser_download_url, &asset.browser_download_url] {
-            if !is_published_at(url) {
-                return Err(UpdateError::NotFromGitHub(url.clone()));
-            }
-        }
-
-        let signature =
-            release.assets.iter().find(|a| a.name == SIGNATURE).ok_or(UpdateError::NotSigned)?;
-        if !is_published_at(&signature.browser_download_url) {
-            return Err(UpdateError::NotFromGitHub(signature.browser_download_url.clone()));
-        }
-
-        let listing = self.body(&sums.browser_download_url).await?;
-        let signed = self.body(&signature.browser_download_url).await?;
-        signed_by_publisher(&listing, &signed)?;
-
-        let listing = String::from_utf8(listing).map_err(|_| UpdateError::NotSigned)?;
-        belongs_to(&listing, &release.tag_name, HERE)?;
-        let want = published_digest(&listing, &asset.name)
-            .ok_or_else(|| UpdateError::NotAsPublished(asset.name.clone()))?;
+        let (sums, signature) = signed_list_of(release, asset)?;
+        let listing = self.body(sums).await?;
+        let signed = self.body(signature).await?;
+        let want =
+            digest_to_fetch(&PUBLISHER, &listing, &signed, &release.tag_name, HERE, &asset.name)?;
 
         self.fetch_at_most(&asset.browser_download_url, to, PACKAGE_LIMIT).await?;
         if digest_of(to)? != want {
@@ -1105,6 +1131,213 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
             belongs_to(&two, "v9.9.9", "0.6.17"),
             Err(UpdateError::NotThisVersion(_))
         ));
+    }
+
+    #[test]
+    fn a_digest_is_read_from_the_first_line_naming_the_file_as_written() {
+        let sums = "\
+AAAA  tsuburu-aarch64-apple-darwin.zip  
+bbbb  tsuburu-aarch64-apple-darwin.zip
+ cccc   tsuburu-x86_64-pc-windows-msvc.zip
+dddd tsuburu-0.4.0.apk
+";
+        // The digest is lowercased and the name trimmed; the first line wins.
+        assert_eq!(
+            published_digest(sums, "tsuburu-aarch64-apple-darwin.zip").as_deref(),
+            Some("aaaa")
+        );
+        // Split on the first two spaces, so the name's own leading space is trimmed.
+        assert_eq!(
+            published_digest(sums, "tsuburu-x86_64-pc-windows-msvc.zip").as_deref(),
+            Some("cccc")
+        );
+        // One space is not the separator.
+        assert_eq!(published_digest(sums, "tsuburu-0.4.0.apk"), None);
+    }
+
+    /// A key that only these tests know, so nothing signed here is a list
+    /// any installed copy would take.
+    fn test_key() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[7u8; 32])
+    }
+
+    fn signed(key: &ed25519_dalek::SigningKey, listing: &[u8]) -> Vec<u8> {
+        use ed25519_dalek::Signer;
+        key.sign(listing).to_bytes().to_vec()
+    }
+
+    /// Every check `fetch_as_published` makes on the list, in its order,
+    /// with the key swapped for the test one.
+    fn chain(
+        key: &ed25519_dalek::SigningKey,
+        listing: &[u8],
+        signature: &[u8],
+        tag: &str,
+        asset: &str,
+    ) -> Result<String, UpdateError> {
+        digest_to_fetch(&key.verifying_key().to_bytes(), listing, signature, tag, "0.6.17", asset)
+    }
+
+    const LINUX: &str = "tsuburu-x86_64-unknown-linux-gnu.tar.gz";
+
+    #[test]
+    fn a_signed_list_for_the_offered_version_gives_the_digest_to_fetch() {
+        let key = test_key();
+        let listing = listing_for("9.9.9").replace("eeee", "EEEE");
+        let got =
+            chain(&key, listing.as_bytes(), &signed(&key, listing.as_bytes()), "v9.9.9", LINUX);
+        assert_eq!(got.unwrap(), "eeee");
+    }
+
+    #[test]
+    fn a_list_changed_after_signing_is_not_signed() {
+        let key = test_key();
+        let listing = listing_for("9.9.9");
+        let signature = signed(&key, listing.as_bytes());
+        let changed = listing.replace("eeee", "ffff");
+        let got = chain(&key, changed.as_bytes(), &signature, "v9.9.9", LINUX);
+        assert!(matches!(got, Err(UpdateError::NotSigned)), "{got:?}");
+    }
+
+    #[test]
+    fn a_list_signed_by_another_key_is_not_signed() {
+        let key = test_key();
+        let other = ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]);
+        let listing = listing_for("9.9.9");
+        let got =
+            chain(&key, listing.as_bytes(), &signed(&other, listing.as_bytes()), "v9.9.9", LINUX);
+        assert!(matches!(got, Err(UpdateError::NotSigned)), "{got:?}");
+        let got = chain(&key, listing.as_bytes(), &[0u8; 63], "v9.9.9", LINUX);
+        assert!(matches!(got, Err(UpdateError::NotSigned)), "{got:?}");
+    }
+
+    #[test]
+    fn a_signed_list_that_is_not_text_is_not_signed() {
+        let key = test_key();
+        let mut listing = listing_for("9.9.9").into_bytes();
+        listing.push(0xff);
+        let got = chain(&key, &listing, &signed(&key, &listing), "v9.9.9", LINUX);
+        assert!(matches!(got, Err(UpdateError::NotSigned)), "{got:?}");
+    }
+
+    /// The signature is checked before what the list says: an unsigned list
+    /// for the wrong version is refused as unsigned.
+    #[test]
+    fn the_signature_is_checked_before_the_version() {
+        let key = test_key();
+        let listing = listing_for("0.6.0");
+        let got = chain(&key, listing.as_bytes(), &[0u8; 64], "v9.9.9", LINUX);
+        assert!(matches!(got, Err(UpdateError::NotSigned)), "{got:?}");
+    }
+
+    #[test]
+    fn a_signed_list_for_another_version_is_refused_before_its_digests_are_read() {
+        let key = test_key();
+        let listing = listing_for("0.6.0");
+        let signature = signed(&key, listing.as_bytes());
+        let got = chain(&key, listing.as_bytes(), &signature, "v9.9.9", "not-in-the-list.zip");
+        assert!(matches!(got, Err(UpdateError::NotThisVersion(_))), "{got:?}");
+        let got = chain(&key, listing.as_bytes(), &signature, "v0.6.0", LINUX);
+        assert!(matches!(got, Err(UpdateError::NotNewer(_))), "{got:?}");
+    }
+
+    #[test]
+    fn a_file_the_signed_list_does_not_name_is_not_as_published() {
+        let key = test_key();
+        let listing = listing_for("9.9.9");
+        let signature = signed(&key, listing.as_bytes());
+        let got = chain(
+            &key,
+            listing.as_bytes(),
+            &signature,
+            "v9.9.9",
+            "tsuburu-x86_64-apple-darwin.zip",
+        );
+        assert!(
+            matches!(&got, Err(UpdateError::NotAsPublished(name)) if name == "tsuburu-x86_64-apple-darwin.zip"),
+            "{got:?}"
+        );
+    }
+
+    /// The corpus is signed with the same key, and its list names shards
+    /// only: it can never be taken as the list of a release.
+    #[test]
+    fn a_signed_list_of_corpus_shards_is_no_release() {
+        let key = test_key();
+        let listing =
+            format!("{}  dialogue-0-99999-0123456789abcdef.tsd\n", "0123456789abcdef".repeat(4));
+        let signature = signed(&key, listing.as_bytes());
+        let got = chain(
+            &key,
+            listing.as_bytes(),
+            &signature,
+            "v9.9.9",
+            "dialogue-0-99999-0123456789abcdef.tsd",
+        );
+        assert!(matches!(got, Err(UpdateError::NotThisVersion(_))), "{got:?}");
+    }
+
+    /// The screen shows this sentence as it is.
+    #[test]
+    fn an_unsigned_release_says_so_in_the_same_words() {
+        assert_eq!(
+            UpdateError::NotSigned.to_string(),
+            "this release was not signed by whoever publishes tsuburu"
+        );
+    }
+
+    fn release_of(assets: &[(&str, &str)]) -> Release {
+        Release {
+            tag_name: "v9.9.9".into(),
+            body: String::new(),
+            assets: assets
+                .iter()
+                .map(|(name, url)| Asset {
+                    name: (*name).into(),
+                    browser_download_url: (*url).into(),
+                })
+                .collect(),
+        }
+    }
+
+    const AT_GITHUB: &str = "https://github.com/o/r/releases/download/v9.9.9/";
+
+    #[test]
+    fn the_signed_list_and_its_signature_are_found_where_releases_are_published() {
+        let sums = format!("{AT_GITHUB}SHA256SUMS");
+        let sig = format!("{AT_GITHUB}SHA256SUMS.sig");
+        let file = format!("{AT_GITHUB}{LINUX}");
+        let release = release_of(&[(SUMS, &sums), (SIGNATURE, &sig), (LINUX, &file)]);
+        let (got_sums, got_sig) = signed_list_of(&release, &release.assets[2]).unwrap();
+        assert_eq!((got_sums, got_sig), (sums.as_str(), sig.as_str()));
+    }
+
+    #[test]
+    fn each_missing_or_misplaced_part_of_a_release_is_refused_in_order() {
+        let sums = format!("{AT_GITHUB}SHA256SUMS");
+        let file = format!("{AT_GITHUB}{LINUX}");
+        let away = "https://evil.example/x";
+        let asset = Asset { name: LINUX.into(), browser_download_url: file };
+        let elsewhere = Asset { name: LINUX.into(), browser_download_url: away.into() };
+        let refusal = |assets: &[(&str, &str)], asset: &Asset| {
+            signed_list_of(&release_of(assets), asset).err()
+        };
+
+        // No list at all, even when nothing else is right either.
+        let got = refusal(&[(SIGNATURE, away)], &elsewhere);
+        assert!(matches!(&got, Some(UpdateError::NotAsPublished(n)) if n == SUMS), "{got:?}");
+        // The list, then the file, must be where releases are; before the
+        // signature is looked for.
+        let got = refusal(&[(SUMS, away)], &asset);
+        assert!(matches!(&got, Some(UpdateError::NotFromGitHub(u)) if u == away), "{got:?}");
+        let got = refusal(&[(SUMS, &sums)], &elsewhere);
+        assert!(matches!(&got, Some(UpdateError::NotFromGitHub(u)) if u == away), "{got:?}");
+        // No signature.
+        let got = refusal(&[(SUMS, &sums)], &asset);
+        assert!(matches!(got, Some(UpdateError::NotSigned)), "{got:?}");
+        // A signature somewhere else.
+        let got = refusal(&[(SUMS, &sums), (SIGNATURE, away)], &asset);
+        assert!(matches!(&got, Some(UpdateError::NotFromGitHub(u)) if u == away), "{got:?}");
     }
 
     #[test]
