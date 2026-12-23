@@ -692,11 +692,13 @@ is read from where it was imported, so keep it at the same path or import it
 again. The dialogue you recognised yourself can also travel as `.tsd` shards
 ([Corpus sharing](#dialogue-corpus)).
 
-**Does the phone's own backup keep my reading history?** No. The system backup
-and the move to a new phone leave out the reading history; the rest of the
-app's data goes as it did before. Backups made before the updated app was
-first opened still contain it. To take the history to a new phone, use **Send a copy** in the
-Settings tab and **Load a copy** on the new phone ([Backup](#backup)).
+**What does the phone's own backup keep?** Favorites, followed artists,
+folders and settings. The system backup and the move to a new phone leave out
+the reading history, downloads, recognised dialogue and model files; downloads
+can be fetched again. Backups made before the updated app was first opened
+still contain the reading history. To take the history to a new phone, use
+**Send a copy** in the Settings tab and **Load a copy** on the new phone
+([Backup](#backup)); that copy holds the same as before.
 
 <a id="build"></a>
 
