@@ -416,6 +416,8 @@ export type CorpusState = {
   /** How long fetching has taken so far. */
   seconds?: number
   error?: string
+  /** Names a refusal the screen explains as `error.code.<code>`. */
+  code?: string
 }
 
 export function corpusState(): Promise<CorpusState> {

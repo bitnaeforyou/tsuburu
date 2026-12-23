@@ -76,6 +76,12 @@ export const ko: Messages = {
   'error.code.nothing_embedded':
     '아직 읽은 것이 없습니다. 작품을 열어 읽으면 페이지가 그때그때 인식되고, 이 검색은 그렇게 읽힌 내용을 찾습니다.',
   'error.code.corpus_empty': '아직 인식된 것이 없어 견줄 대상이 없습니다.',
+  'error.code.corpus_no_list':
+    '공개된 코퍼스에 아직 서명된 목록이 없습니다. 아무것도 받지 않았습니다. 나중에 다시 시도하세요.',
+  'error.code.corpus_not_ours':
+    '공개된 코퍼스가 배포자가 서명한 목록과 맞지 않아 더는 받지 않았습니다. 갱신 중이라면 나중에 다시 시도하세요.',
+  'error.code.corpus_incomplete':
+    '공개된 코퍼스를 갱신하는 중입니다. 아무것도 받지 않았습니다. 나중에 다시 시도하세요.',
   'error.code.unpublished': '내려받은 것이 아니라 직접 빌드한 것이라, 코퍼스를 받아올 곳이 없습니다.',
   'error.changedHint': 'tsuburu가 갱신되기 전에는 다시 시도해도 소용이 없습니다.',
 

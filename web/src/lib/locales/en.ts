@@ -77,6 +77,12 @@ export const en = {
   'error.code.nothing_embedded':
     'Nothing has been read yet. Open a work and read it — its pages are recognised as you go, and this searches what they said.',
   'error.code.corpus_empty': 'Nothing has been recognised yet, so there is nothing to check against.',
+  'error.code.corpus_no_list':
+    'The published corpus has no signed list yet. Nothing was fetched; try again later.',
+  'error.code.corpus_not_ours':
+    'The published corpus does not match the list its publisher signed, so nothing more was fetched. If it is being updated, try again later.',
+  'error.code.corpus_incomplete':
+    'The published corpus is being updated. Nothing was fetched; try again later.',
   'error.code.unpublished': 'This copy was built rather than downloaded, so there is nowhere to fetch the corpus from.',
   'error.changedHint': 'Retrying will not help until tsuburu is updated.',
 

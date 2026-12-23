@@ -76,6 +76,12 @@ export const ja: Messages = {
   'error.code.nothing_embedded':
     'まだ読んだものがありません。作品を開いて読むと、そのつどページが認識され、ここではその内容を探します。',
   'error.code.corpus_empty': 'まだ何も認識していないため、比べる相手がありません。',
+  'error.code.corpus_no_list':
+    '公開されたコーパスにはまだ署名付きの一覧がありません。何も取得していません。しばらくしてからやり直してください。',
+  'error.code.corpus_not_ours':
+    '公開されたコーパスが配布者の署名した一覧と一致しないため、これ以上は取得しませんでした。更新中であれば、しばらくしてからやり直してください。',
+  'error.code.corpus_incomplete':
+    '公開されたコーパスは更新中です。何も取得していません。しばらくしてからやり直してください。',
   'error.code.unpublished': 'ダウンロードしたものではなくビルドしたものなので、コーパスを取得する先がありません。',
   'error.changedHint': 'tsuburu が更新されるまで、やり直しても直りません。',
 

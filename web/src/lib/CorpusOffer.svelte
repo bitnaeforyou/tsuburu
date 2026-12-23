@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from './api'
-  import { t, number } from './i18n.svelte'
+  import { MESSAGES, t, number, type Key } from './i18n.svelte'
   import { keep, kept } from './kept'
   import { megabytes, minutesLeft, secondsLeft } from './corpus'
 
@@ -97,6 +97,14 @@
     ].join(' · '),
   )
 
+  /// Why it failed, in the reader's language when the server named the
+  /// reason, as `ErrorNote` does; otherwise the server's own words.
+  const failure = $derived.by(() => {
+    const named = corpus?.code ? (`error.code.${corpus.code}` as Key) : null
+    if (named && named in MESSAGES) return t(named)
+    return t('corpus.failed', { error: corpus?.error ?? '' })
+  })
+
   /// In already, and nothing running: a program started again is idle
   /// either way, and this is the difference.
   const had = $derived(corpus?.state === 'idle' && (corpus.taken ?? 0) > 0)
@@ -120,7 +128,7 @@
       <strong>{t('corpus.title')}</strong>
       <p>{t('corpus.note')}</p>
       {#if corpus.state === 'failed'}
-        <p class="bad">{t('corpus.failed', { error: corpus.error ?? '' })}</p>
+        <p class="bad">{failure}</p>
       {/if}
     </div>
 
