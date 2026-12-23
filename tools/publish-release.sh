@@ -126,10 +126,10 @@ check_source() {
 }
 
 # Succeeds if $tag predates the release workflow attesting its files, judged
-# by the workflow in the tag itself.
+# by the workflow in the tag itself. git grep rather than `git show | grep -q`,
+# which can lose git to a SIGPIPE and so fail under pipefail.
 predates_attestation() {
-  ! git show "refs/tags/$tag:.github/workflows/release.yml" 2> /dev/null \
-    | grep -q attest-build-provenance
+  ! git grep -q attest-build-provenance "refs/tags/$tag" -- .github/workflows/release.yml
 }
 
 # Explains a failed `gh attestation verify` of $1, whose stderr is in $2. Only
@@ -139,7 +139,10 @@ predates_attestation() {
 explain_unverified() {
   local name="$1" err="$2" workflow="$3"
   cat "$err" >&2
-  if grep -q 'HTTP 404' "$err" && grep -q '/attestations/' "$err"; then
+  # gh reports a missing attestation either as a 404 from the attestations
+  # endpoint or, when the API answers with an empty list, in its own words.
+  if grep -q 'No attestations found' "$err" \
+    || { grep -q 'HTTP 404' "$err" && grep -q '/attestations/' "$err"; }; then
     echo "$name has no attestation that $workflow built it from $tag." >&2
     if predates_attestation; then
       echo "$tag was released before that workflow attested its files; to sign it" >&2
