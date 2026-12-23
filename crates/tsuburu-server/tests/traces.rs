@@ -132,6 +132,23 @@ async fn an_import_of_nothing_is_not_an_error() {
 }
 
 #[tokio::test]
+async fn an_import_with_a_results_list_past_its_bound_keeps_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = json!({
+        "searches": ["old"],
+        "results": [["big", "x".repeat(tsuburu_store::MAX_KEPT_RESULTS_BYTES + 1)]],
+        "scroll": [["home", 40]],
+    });
+    assert!(old.to_string().len() < tsuburu_server::traces::IMPORT_BODY_LIMIT);
+    let (status, body) =
+        call(app_with_library(&dir), "POST", "/api/traces/import", Some(old)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["searches"], json!(["old"]));
+    assert_eq!(body["results"], json!([]));
+    assert_eq!(body["scroll"], json!([["home", 40]]));
+}
+
+#[tokio::test]
 async fn what_is_out_of_bounds_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let refused = [

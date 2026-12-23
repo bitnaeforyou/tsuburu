@@ -194,6 +194,13 @@ impl ImportBody {
     }
 }
 
+/// The most an import body may hold. The page leaves out every part past
+/// the store's bounds before sending, which keeps its body near one kept
+/// results list (`MAX_KEPT_RESULTS_BYTES`) plus small change; this leaves
+/// room for that, and a part past the bounds that still arrives is left
+/// out by [`ImportBody::into_traces`].
+pub const IMPORT_BODY_LIMIT: usize = 2 * MAX_KEPT_RESULTS_BYTES;
+
 /// Takes traces kept elsewhere in beside the stored ones and answers with
 /// everything now kept. The answer comes only after the write is committed,
 /// so the page can then drop its own copy.

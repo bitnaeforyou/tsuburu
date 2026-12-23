@@ -77,7 +77,11 @@ pub fn router_with_allowed_hosts(
         )
         .route("/api/traces/results", put(traces::keep_results))
         .route("/api/traces/scroll", put(traces::mark_scroll))
-        .route("/api/traces/import", post(traces::take_in))
+        .route(
+            "/api/traces/import",
+            post(traces::take_in)
+                .layer(axum::extract::DefaultBodyLimit::max(traces::IMPORT_BODY_LIMIT)),
+        )
         .route("/api/artists/following", get(artists::following))
         .route("/api/artists/{name}", get(artists::works))
         .route("/api/series/{name}", get(artists::series))
