@@ -37,10 +37,9 @@ pub extern "C" fn JNI_OnLoad(vm: *mut std::ffi::c_void, _reserved: *mut std::ffi
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "tsuburu_server=info,tsuburu_mobile_lib=info".into()),
-        )
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(
+            |_| "tsuburu_server=info,tsuburu_store=info,tsuburu_mobile_lib=info".into(),
+        ))
         .init();
 
     tauri::Builder::default()
