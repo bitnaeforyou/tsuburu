@@ -694,8 +694,8 @@ again. The dialogue you recognised yourself can also travel as `.tsd` shards
 
 **Does the phone's own backup keep my reading history?** No. The system backup
 and the move to a new phone leave out the reading history; the rest of the
-app's data goes as it did before. Backups made by 0.6.19 or earlier still
-contain it. To take the history to a new phone, use **Send a copy** in the
+app's data goes as it did before. Backups made before the updated app was
+first opened still contain it. To take the history to a new phone, use **Send a copy** in the
 Settings tab and **Load a copy** on the new phone ([Backup](#backup)).
 
 <a id="build"></a>
