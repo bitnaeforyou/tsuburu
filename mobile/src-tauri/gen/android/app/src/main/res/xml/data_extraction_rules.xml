@@ -3,10 +3,12 @@
      carry the library only: library.redb holds favorites, followed artists,
      folders and settings, and the WebView's Local Storage holds the
      interface's settings. Left out: the reading history (history.redb, and
-     any unreadable copy moved into history-set-aside), what can be fetched
-     or rebuilt again (the dialogue and keyword indexes, the metadata
-     snapshot, the model, exported files, the downloads and their pages),
-     and the WebView's session storage, which holds the last search.
+     any unreadable copy moved into history-set-aside), the cards drawn for
+     works and the words asked about (cache.redb and cache-set-aside), what
+     can be fetched or rebuilt again (the dialogue and keyword indexes, the
+     metadata snapshot, the model, exported files, the downloads and their
+     pages), and the WebView's session storage, which holds the last
+     search.
      Cloud backup skips an app whose data passes 25 MB, so the large files
      stay out for the small ones to go. The "root" domain is the directory
      Tauri's app_data_dir() returns, which is where tsuburu keeps its files.
@@ -16,6 +18,8 @@
     <cloud-backup>
         <exclude domain="root" path="history.redb" />
         <exclude domain="root" path="history-set-aside" />
+        <exclude domain="root" path="cache.redb" />
+        <exclude domain="root" path="cache-set-aside" />
         <exclude domain="root" path="dialogue.redb" />
         <exclude domain="root" path="keywords.redb" />
         <exclude domain="root" path="meta.redb" />
@@ -28,6 +32,8 @@
     <device-transfer>
         <exclude domain="root" path="history.redb" />
         <exclude domain="root" path="history-set-aside" />
+        <exclude domain="root" path="cache.redb" />
+        <exclude domain="root" path="cache-set-aside" />
         <exclude domain="root" path="dialogue.redb" />
         <exclude domain="root" path="keywords.redb" />
         <exclude domain="root" path="meta.redb" />

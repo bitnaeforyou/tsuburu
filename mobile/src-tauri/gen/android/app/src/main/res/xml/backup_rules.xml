@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android 11 and earlier, which read this instead of
      data_extraction_rules.xml. The same rule: the library goes, and the
-     reading history, whatever can be fetched or rebuilt again and the
-     WebView's session storage stay out, all in the "root" domain. -->
+     reading history, the cards and words, whatever can be fetched or
+     rebuilt again and the WebView's session storage stay out, all in the
+     "root" domain. -->
 <full-backup-content>
     <exclude domain="root" path="history.redb" />
     <exclude domain="root" path="history-set-aside" />
+    <exclude domain="root" path="cache.redb" />
+    <exclude domain="root" path="cache-set-aside" />
     <exclude domain="root" path="dialogue.redb" />
     <exclude domain="root" path="keywords.redb" />
     <exclude domain="root" path="meta.redb" />

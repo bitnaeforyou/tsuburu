@@ -5,7 +5,9 @@
 //!
 //! The reading history has a file of its own, [`HISTORY_FILE`], beside the
 //! library: a phone's system backup and device transfer work file by file,
-//! and this way they can leave out the reading history.
+//! and this way they can leave out the reading history. The cards and words
+//! learned from hitomi have one too, [`CACHE_FILE`], for the same reason:
+//! they can be asked for again, and the cards say what was seen in lists.
 //!
 //! 즐겨찾기와 기록은 **카드 요약을 함께 저장한다.** 목록을 그리려고 갤러리
 //! 메타데이터를 다시 받으면 한 건에 최대 230 KB가 오간다. 요약을 들고 있으면
@@ -58,6 +60,8 @@ pub const MAX_SCROLL_KEY_BYTES: usize = 1024;
 const SCHEMA_VERSION: &str = "1";
 /// The schema of [`HISTORY_FILE`], checked apart from the library's.
 const HISTORY_SCHEMA_VERSION: &str = "1";
+/// The schema of [`CACHE_FILE`], checked apart from the library's.
+const CACHE_SCHEMA_VERSION: &str = "1";
 
 const LIBRARY_FILE: &str = "library.redb";
 
@@ -68,6 +72,16 @@ pub const HISTORY_FILE: &str = "history.redb";
 /// into rather than deleted. It holds reading history too, so it is left out
 /// of the system backup with the file.
 pub const HISTORY_SET_ASIDE_DIR: &str = "history-set-aside";
+
+/// The file the cards drawn for works and the words asked about are kept
+/// in, beside the library. Everything in it can be asked of hitomi again,
+/// and the cards say which works were seen in lists, so it is left out of
+/// the system backup.
+pub const CACHE_FILE: &str = "cache.redb";
+
+/// The folder beside the library an unreadable [`CACHE_FILE`] is moved into
+/// rather than deleted, left out of the system backup with the file.
+pub const CACHE_SET_ASIDE_DIR: &str = "cache-set-aside";
 
 /// Added to the library's file name for the copy a rebuild writes.
 const REBUILD_SUFFIX: &str = ".rebuild";
@@ -104,9 +118,9 @@ const WEBVIEW_SESSION_STORAGE_DIR: &str = "app_webview/Default/Session Storage";
 
 /// Paths in the data directory a phone's own system backup and device
 /// transfer leave out. What goes is the library: favorites, followed
-/// artists, folders and settings. What stays out is reading history,
-/// whatever can be fetched or rebuilt again, and the WebView's session
-/// storage.
+/// artists, folders and settings. What stays out is reading history, the
+/// cards and words learned from hitomi, whatever can be fetched or rebuilt
+/// again, and the WebView's session storage.
 ///
 /// Android's cloud backup skips an app whose data passes 25 MB, favorites
 /// included, so the large stores have to stay out for the small ones to go.
@@ -117,6 +131,8 @@ const WEBVIEW_SESSION_STORAGE_DIR: &str = "app_webview/Default/Session Storage";
 pub const KEPT_OUT_OF_SYSTEM_BACKUP: &[&str] = &[
     HISTORY_FILE,
     HISTORY_SET_ASIDE_DIR,
+    CACHE_FILE,
+    CACHE_SET_ASIDE_DIR,
     DIALOGUE_FILE,
     KEYWORDS_FILE,
     META_SNAPSHOT_FILE,
@@ -143,6 +159,10 @@ pub enum StoreError {
     /// opened at all; the rest of the library is unaffected.
     #[error("reading history ({file}): {0}", file = HISTORY_FILE)]
     History(String),
+    /// The cards and words in [`CACHE_FILE`] failed or could not be opened
+    /// at all; the rest of the library is unaffected.
+    #[error("card and word cache ({file}): {0}", file = CACHE_FILE)]
+    Cache(String),
     #[error("no suitable data directory for this platform")]
     NoDataDir,
     #[error(
@@ -218,6 +238,9 @@ pub struct Store {
     /// [`HISTORY_FILE`], holding only the `history` table and its own schema
     /// note, or why it could not be used when the store was opened.
     history: Result<Database, String>,
+    /// [`CACHE_FILE`], holding the `cards` and `words` tables and its own
+    /// schema note, or why it could not be used when the store was opened.
+    cache: Result<Database, String>,
     path: PathBuf,
 }
 
@@ -365,8 +388,9 @@ fn is_unreadable(error: &redb::DatabaseError) -> bool {
 /// 더 새로운 버전이 쓴 파일을 만나면 열지 않는다. 모르는 형식을 덮어써서
 /// 사용자의 즐겨찾기를 날리는 것보다 열지 못하는 편이 낫다.
 ///
-/// The `history` table is not made here: a library made by this version
-/// never has one, and one that does is from before [`HISTORY_FILE`].
+/// The `history`, `cards` and `words` tables are not made here: a library
+/// made by this version never has them, and one that does is from before
+/// [`HISTORY_FILE`] or [`CACHE_FILE`].
 fn init_library_schema(db: &Database) -> Result<(), StoreError> {
     let tx = begin_write(db)?;
     tx.open_table(FAVORITES).map_err(db_err)?;
@@ -383,6 +407,16 @@ fn init_history_schema(db: &Database) -> Result<(), StoreError> {
     tx.open_table(HISTORY).map_err(db_err)?;
     tx.open_table(TRACES).map_err(db_err)?;
     check_schema(&tx, HISTORY_FILE, HISTORY_SCHEMA_VERSION)?;
+    tx.commit().map_err(db_err)?;
+    Ok(())
+}
+
+/// The cache file carries a schema note of its own, like the history file.
+fn init_cache_schema(db: &Database) -> Result<(), StoreError> {
+    let tx = begin_write(db)?;
+    tx.open_table(CARDS).map_err(db_err)?;
+    tx.open_table(WORDS).map_err(db_err)?;
+    check_schema(&tx, CACHE_FILE, CACHE_SCHEMA_VERSION)?;
     tx.commit().map_err(db_err)?;
     Ok(())
 }
@@ -408,6 +442,8 @@ fn check_schema(tx: &redb::WriteTransaction, file: &str, expected: &str) -> Resu
 enum Step {
     /// Before the old rows are copied into [`HISTORY_FILE`].
     Merge,
+    /// Before the old cards and words are copied into [`CACHE_FILE`].
+    CacheMerge,
     /// After the rebuilt library is written and read back, before it
     /// replaces the old one.
     Swap,
@@ -434,84 +470,174 @@ fn checkpoint(step: Step) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens [`HISTORY_FILE`] and moves into it any history the library still
-/// holds from before the split, handing back the library (rebuilt if the
-/// move went through) and the history file, or why history cannot be used
-/// this time.
-///
-/// Only two things here keep the library from opening: another copy of the
-/// program holding [`HISTORY_FILE`], which is reported like a library held
-/// by one, and the library failing to open again after a rebuild. A history
-/// that cannot be opened, copied or read back for any other reason is logged
-/// once and left unavailable, and the library keeps its old table, so the
-/// next open tries again.
-fn settle_history(
-    library_path: &Path,
-    library: Database,
-    history_path: &Path,
-) -> Result<(Database, Result<Database, String>), StoreError> {
-    let old = match legacy_history(&library) {
-        Ok(old) => old,
-        Err(error) => {
-            tracing::warn!(%error, "could not read the old reading history; history is unavailable");
-            return Ok((library, Err(error.to_string())));
-        }
-    };
-    let history = match open_history(history_path, old.is_some())? {
-        Ok(history) => history,
-        Err(reason) => {
-            tracing::warn!(%reason, "could not open {HISTORY_FILE}; history is unavailable");
-            return Ok((library, Err(reason)));
-        }
-    };
-    let Some(old) = old else {
-        return Ok((library, Ok(history)));
-    };
-    let history = match move_rows(history, history_path, &old) {
-        Ok(history) => history,
-        Err(reason) => {
-            tracing::warn!(%reason, "could not move the reading history; history is unavailable");
-            return Ok((library, Err(reason)));
-        }
-    };
-    tracing::info!(rows = old.len(), "moved the reading history to {HISTORY_FILE}");
-    let library = rebuild_without_history(library, library_path)?;
-    Ok((library, Ok(history)))
+/// A row as stored: key bytes and value bytes.
+type Row = (Vec<u8>, Vec<u8>);
+
+/// A file split off the library, and the library tables moved into it.
+struct SplitFile {
+    name: &'static str,
+    /// Where an unreadable copy of the file is moved, beside the library.
+    set_aside_dir: &'static str,
+    tables: &'static [Moved],
+    init: fn(&Database) -> Result<(), StoreError>,
+    when_unreadable: WhenUnreadable,
+    merge_step: Step,
 }
 
-/// Opens [`HISTORY_FILE`], setting an unreadable one aside first when that
-/// cannot lose a row.
+/// A library table moved into a split-off file.
+struct Moved {
+    table: &'static dyn LibraryTable,
+    /// Whether the library's row (first) replaces the one the file already
+    /// holds under the same key (second).
+    old_wins: fn(&[u8], &[u8]) -> bool,
+}
+
+/// What to do with a split-off file redb refuses for its contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhenUnreadable {
+    /// Set it aside only when that cannot lose a row; otherwise it may be
+    /// the only copy, so it is left as it is and stays unavailable.
+    SetAsideIfNothingIsLost,
+    /// Always set it aside and start afresh: everything in it can be asked
+    /// for again.
+    SetAside,
+}
+
+const HISTORY_SPLIT: SplitFile = SplitFile {
+    name: HISTORY_FILE,
+    set_aside_dir: HISTORY_SET_ASIDE_DIR,
+    tables: &[Moved { table: &HISTORY, old_wins: seen_later }],
+    init: init_history_schema,
+    when_unreadable: WhenUnreadable::SetAsideIfNothingIsLost,
+    merge_step: Step::Merge,
+};
+
+const CACHE_SPLIT: SplitFile = SplitFile {
+    name: CACHE_FILE,
+    set_aside_dir: CACHE_SET_ASIDE_DIR,
+    tables: &[
+        Moved { table: &CARDS, old_wins: keep_held },
+        Moved { table: &WORDS, old_wins: keep_held },
+    ],
+    init: init_cache_schema,
+    when_unreadable: WhenUnreadable::SetAside,
+    merge_step: Step::CacheMerge,
+};
+
+/// Every file split off the library.
+const SPLIT_FILES: &[SplitFile] = &[HISTORY_SPLIT, CACHE_SPLIT];
+
+/// What [`settle`] came to for one split-off file.
+struct Settled {
+    /// The file, or why it cannot be used this time.
+    file: Result<Database, String>,
+    /// The library tables whose rows are now all in the file, so a rebuild
+    /// may leave them out.
+    moved: Vec<&'static str>,
+}
+
+/// Opens a split-off file and moves into it the rows the library still
+/// holds in that file's tables from before the split.
 ///
-/// That is so in two cases. A file redb never finished creating holds no
-/// committed row at all. And while the library still holds the old table,
-/// the move fills the fresh file with every row the library has; anything
-/// only the unreadable file held stays in it, in
-/// [`HISTORY_SET_ASIDE_DIR`]. Otherwise the file may be the only copy of the
-/// history, so it is left exactly as it is.
+/// Only another copy of the program holding the file keeps the library from
+/// opening; it is reported like a library held by one. A file that cannot
+/// be opened, copied or read back for any other reason is logged once and
+/// left unavailable, and the library keeps its old tables, so the next open
+/// tries again.
+fn settle(library: &Database, path: &Path, split: &SplitFile) -> Result<Settled, StoreError> {
+    let unavailable = |reason: String| Settled { file: Err(reason), moved: Vec::new() };
+    let old = match old_rows(library, split) {
+        Ok(old) => old,
+        Err(error) => {
+            tracing::warn!(%error, file = split.name, "could not read the rows the library still holds for this file; it is unavailable");
+            return Ok(unavailable(error.to_string()));
+        }
+    };
+    let file = match open_split(path, split, !old.is_empty())? {
+        Ok(file) => file,
+        Err(reason) => {
+            tracing::warn!(%reason, file = split.name, "could not open this file; it is unavailable");
+            return Ok(unavailable(reason));
+        }
+    };
+    if old.is_empty() {
+        return Ok(Settled { file: Ok(file), moved: Vec::new() });
+    }
+    match move_rows(file, path, split, &old) {
+        Ok(file) => {
+            let rows: usize = old.iter().map(|(_, rows)| rows.len()).sum();
+            tracing::info!(rows, file = split.name, "moved rows off the library");
+            let moved = old.iter().map(|(moved, _)| moved.table.table_name()).collect();
+            Ok(Settled { file: Ok(file), moved })
+        }
+        Err(reason) => {
+            tracing::warn!(%reason, file = split.name, "could not move rows off the library; this file is unavailable");
+            Ok(unavailable(reason))
+        }
+    }
+}
+
+/// The library's own rows in each of `split`'s tables it still holds, as
+/// stored. Tables it does not hold are left out, so an empty answer means
+/// nothing to move.
+///
+/// Whether to move is decided by the table being there: 0.6.19 recreates the
+/// history table when it opens a library and the others when it writes, so
+/// after going back to it and forward again, what it wrote is moved as
+/// well.
+fn old_rows(
+    library: &Database,
+    split: &SplitFile,
+) -> Result<Vec<(&'static Moved, Vec<Row>)>, StoreError> {
+    let tx = library.begin_read().map_err(db_err)?;
+    let mut old = Vec::new();
+    for moved in split.tables {
+        if let Some(rows) = moved.table.rows(&tx)? {
+            old.push((moved, rows));
+        }
+    }
+    Ok(old)
+}
+
+/// Opens a split-off file, setting an unreadable one aside first when
+/// `split` allows it.
+///
+/// For the history that is when no row can be lost, in two cases. A file
+/// redb never finished creating holds no committed row at all. And while
+/// the library still holds the old table, the move fills the fresh file
+/// with every row the library has; anything only the unreadable file held
+/// stays in it, in the set-aside folder. Otherwise the file may be the only
+/// copy of the history, so it is left exactly as it is. The cache file is
+/// always set aside, as everything in it can be asked for again.
 ///
 /// # Errors
 ///
 /// [`StoreError::AlreadyOpen`] when another copy of the program holds the
 /// file.
-/// Any other failure is the inner `Err`: history is unavailable this time.
-fn open_history(
+/// Any other failure is the inner `Err`: the file is unavailable this time.
+fn open_split(
     path: &Path,
-    old_table_present: bool,
+    split: &SplitFile,
+    old_tables_present: bool,
 ) -> Result<Result<Database, String>, StoreError> {
     let existed = path.try_exists().unwrap_or(true);
+    let may_set_aside = || match split.when_unreadable {
+        WhenUnreadable::SetAside => true,
+        WhenUnreadable::SetAsideIfNothingIsLost => old_tables_present || never_finished(path),
+    };
     let (db, created) = match create_or_open(path) {
         Ok(db) => (db, !existed),
         Err(redb::DatabaseError::DatabaseAlreadyOpen) => {
-            return Err(StoreError::AlreadyOpen(HISTORY_FILE.into()));
+            return Err(StoreError::AlreadyOpen(split.name.into()));
         }
-        Err(error) if is_unreadable(&error) && (old_table_present || never_finished(path)) => {
-            let aside = match set_aside(path) {
+        Err(error) if is_unreadable(&error) && may_set_aside() => {
+            let aside = match set_aside(path, split.set_aside_dir) {
                 Ok(aside) => aside,
                 Err(e) => {
                     return Ok(Err(format!("could not be read ({error}) or set aside ({e})")));
                 }
             };
-            tracing::warn!(%error, aside = %aside.display(), "set an unreadable {HISTORY_FILE} aside");
+            tracing::warn!(%error, aside = %aside.display(), file = split.name, "set an unreadable file aside");
             match create_or_open(path) {
                 Ok(db) => (db, true),
                 Err(error) => return Ok(Err(error.to_string())),
@@ -523,15 +649,15 @@ fn open_history(
         && let Some(dir) = path.parent()
         && let Err(error) = sync_dir(dir)
     {
-        tracing::warn!(%error, "created {HISTORY_FILE} but could not sync its directory");
+        tracing::warn!(%error, file = split.name, "created this file but could not sync its directory");
     }
-    Ok(init_history_schema(&db).map(|()| db).map_err(|e| e.to_string()))
+    Ok((split.init)(&db).map(|()| db).map_err(|e| e.to_string()))
 }
 
-/// Moves `path` into [`HISTORY_SET_ASIDE_DIR`] beside it as
+/// Moves `path` into the folder `dir_name` beside it as
 /// `<name>.broken-<unix seconds>`, never over a file that is already there.
-fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
-    let dir = path.with_file_name(HISTORY_SET_ASIDE_DIR);
+fn set_aside(path: &Path, dir_name: &str) -> std::io::Result<PathBuf> {
+    let dir = path.with_file_name(dir_name);
     make_private_dir(&dir)?;
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let base = format!("{}.broken-{seconds}", file_label(path));
@@ -544,87 +670,67 @@ fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
     std::fs::rename(path, &aside)?;
     let synced = sync_dir(&dir).and_then(|()| path.parent().map_or(Ok(()), sync_dir));
     if let Err(error) = synced {
-        tracing::warn!(%error, "set {HISTORY_FILE} aside but could not sync its directory");
+        tracing::warn!(%error, file = %file_label(path), "set a file aside but could not sync its directory");
     }
     Ok(aside)
 }
 
-/// Copies `old` into the history file, then closes it, opens it again and
+/// Copies `old` into the split-off file, then closes it, opens it again and
 /// reads it back against what was meant to be in it.
 fn move_rows(
-    history: Database,
-    history_path: &Path,
-    old: &[(i32, String)],
+    file: Database,
+    path: &Path,
+    split: &SplitFile,
+    old: &[(&'static Moved, Vec<Row>)],
 ) -> Result<Database, String> {
-    checkpoint(Step::Merge)?;
-    let kept = merge_history(&history, old).map_err(|e| e.to_string())?;
-    drop(history);
-    let history = open_database(history_path).map_err(|e| e.to_string())?;
-    if !reads_back(&history, &kept).map_err(|e| e.to_string())? {
-        return Err(format!("the rows copied into {HISTORY_FILE} did not read back"));
+    checkpoint(split.merge_step)?;
+    let kept = merge_rows(&file, old).map_err(|e| e.to_string())?;
+    drop(file);
+    let file = open_database(path).map_err(|e| e.to_string())?;
+    if !holds_all(&file, &kept).map_err(|e| e.to_string())? {
+        return Err(format!("the rows copied into {} did not read back", split.name));
     }
-    Ok(history)
+    Ok(file)
 }
 
-/// The library's own history rows, as stored, or `None` when it has no
-/// history table.
-///
-/// Whether to move is decided by the table being there: 0.6.19 recreates it
-/// when it opens a library, so after going back to it and forward again,
-/// what it wrote is moved as well.
-fn legacy_history(library: &Database) -> Result<Option<Vec<(i32, String)>>, StoreError> {
-    let tx = library.begin_read().map_err(db_err)?;
-    let table = match tx.open_table(HISTORY) {
-        Ok(table) => table,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
-        Err(error) => return Err(db_err(error)),
-    };
-    let mut rows = Vec::new();
-    for row in table.iter().map_err(db_err)? {
-        let (id, value) = row.map_err(db_err)?;
-        rows.push((id.value(), value.value().to_string()));
-    }
-    Ok(Some(rows))
-}
-
-/// Writes `old` into the history file in one transaction and returns, for
-/// each of its works, the row the file holds afterwards.
-///
-/// A work already in the file keeps whichever reading was seen last, and the
-/// file's row on a tie or when the library's row cannot be read: after an
-/// interrupted move the two are the same row, and the file is where every
-/// reading since the move went. Rows are copied as stored, not re-encoded.
-fn merge_history(
-    history: &Database,
-    old: &[(i32, String)],
-) -> Result<Vec<(i32, String)>, StoreError> {
-    let tx = begin_write(history)?;
+/// Writes `old` into the file in one transaction and returns, for each
+/// table and key, the row the file holds afterwards.
+fn merge_rows(
+    file: &Database,
+    old: &[(&'static Moved, Vec<Row>)],
+) -> Result<Vec<(&'static Moved, Vec<Row>)>, StoreError> {
+    let tx = begin_write(file)?;
     let mut kept = Vec::with_capacity(old.len());
-    {
-        let mut table = tx.open_table(HISTORY).map_err(db_err)?;
-        for (id, row) in old {
-            let held = table.get(*id).map_err(db_err)?.map(|v| v.value().to_string());
-            let chosen = match held {
-                Some(held) if !seen_later(row, &held) => held,
-                _ => {
-                    table.insert(*id, row.as_str()).map_err(db_err)?;
-                    row.clone()
-                }
-            };
-            kept.push((*id, chosen));
-        }
+    for (moved, rows) in old {
+        kept.push((*moved, moved.table.merge(&tx, rows, moved.old_wins)?));
     }
     tx.commit().map_err(db_err)?;
     Ok(kept)
 }
 
+/// Whether the file holds every row in `kept` exactly.
+fn holds_all(file: &Database, kept: &[(&'static Moved, Vec<Row>)]) -> Result<bool, StoreError> {
+    let tx = file.begin_read().map_err(db_err)?;
+    for (moved, rows) in kept {
+        if !moved.table.holds(&tx, rows)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether history row `a` was seen strictly later than row `b`.
-fn seen_later(a: &str, b: &str) -> bool {
+///
+/// A work in both files keeps whichever reading was seen last, and the
+/// file's row on a tie or when the library's row cannot be read: after an
+/// interrupted move the two are the same row, and the file is where every
+/// reading since the move went.
+fn seen_later(a: &[u8], b: &[u8]) -> bool {
     #[derive(Deserialize)]
     struct Seen {
         last_seen_at: u64,
     }
-    let seen = |row: &str| serde_json::from_str::<Seen>(row).ok().map(|s| s.last_seen_at);
+    let seen = |row: &[u8]| serde_json::from_slice::<Seen>(row).ok().map(|s| s.last_seen_at);
     match (seen(a), seen(b)) {
         (Some(a), Some(b)) => a > b,
         (Some(_), None) => true,
@@ -632,20 +738,15 @@ fn seen_later(a: &str, b: &str) -> bool {
     }
 }
 
-/// Whether the history file holds every row in `kept` exactly.
-fn reads_back(history: &Database, kept: &[(i32, String)]) -> Result<bool, StoreError> {
-    let tx = history.begin_read().map_err(db_err)?;
-    let table = tx.open_table(HISTORY).map_err(db_err)?;
-    for (id, row) in kept {
-        match table.get(*id).map_err(db_err)? {
-            Some(held) if held.value() == row.as_str() => {}
-            _ => return Ok(false),
-        }
-    }
-    Ok(true)
+/// A card or word the cache file already holds stays: after an interrupted
+/// move the two rows are the same, and otherwise both are answers hitomi
+/// gave for the same thing, the file's being the one written since.
+fn keep_held(_old: &[u8], _held: &[u8]) -> bool {
+    false
 }
 
-/// A table of the library, copied as stored when the library is rebuilt.
+/// A table of the library, copied as stored when the library is rebuilt or
+/// a table is moved into a split-off file.
 trait LibraryTable {
     fn table_name(&self) -> &str;
     fn copy(
@@ -658,6 +759,18 @@ trait LibraryTable {
         a: &redb::ReadTransaction,
         b: &redb::ReadTransaction,
     ) -> Result<bool, StoreError>;
+    /// Every row as stored, or `None` when `tx` has no such table.
+    fn rows(&self, tx: &redb::ReadTransaction) -> Result<Option<Vec<Row>>, StoreError>;
+    /// Writes `old` into the table in `tx`, keeping a row already there
+    /// unless `old_wins`, and returns for each key the row held afterwards.
+    fn merge(
+        &self,
+        tx: &redb::WriteTransaction,
+        old: &[Row],
+        old_wins: fn(&[u8], &[u8]) -> bool,
+    ) -> Result<Vec<Row>, StoreError>;
+    /// Whether the table in `tx` holds every row in `kept` exactly.
+    fn holds(&self, tx: &redb::ReadTransaction, kept: &[Row]) -> Result<bool, StoreError>;
 }
 
 impl<K: redb::Key + 'static, V: redb::Value + 'static> LibraryTable
@@ -713,30 +826,97 @@ impl<K: redb::Key + 'static, V: redb::Value + 'static> LibraryTable
         }
         Ok(true)
     }
+
+    fn rows(&self, tx: &redb::ReadTransaction) -> Result<Option<Vec<Row>>, StoreError> {
+        let table = match tx.open_table(*self) {
+            Ok(table) => table,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(error) => return Err(db_err(error)),
+        };
+        let mut rows = Vec::new();
+        for row in table.iter().map_err(db_err)? {
+            let (key, value) = row.map_err(db_err)?;
+            rows.push((
+                K::as_bytes(&key.value()).as_ref().to_vec(),
+                V::as_bytes(&value.value()).as_ref().to_vec(),
+            ));
+        }
+        Ok(Some(rows))
+    }
+
+    fn merge(
+        &self,
+        tx: &redb::WriteTransaction,
+        old: &[Row],
+        old_wins: fn(&[u8], &[u8]) -> bool,
+    ) -> Result<Vec<Row>, StoreError> {
+        let mut table = tx.open_table(*self).map_err(db_err)?;
+        let mut kept = Vec::with_capacity(old.len());
+        for (key, row) in old {
+            let held = table
+                .get(K::from_bytes(key))
+                .map_err(db_err)?
+                .map(|v| V::as_bytes(&v.value()).as_ref().to_vec());
+            let chosen = match held {
+                Some(held) if !old_wins(row, &held) => held,
+                _ => {
+                    table.insert(K::from_bytes(key), V::from_bytes(row)).map_err(db_err)?;
+                    row.clone()
+                }
+            };
+            kept.push((key.clone(), chosen));
+        }
+        Ok(kept)
+    }
+
+    fn holds(&self, tx: &redb::ReadTransaction, kept: &[Row]) -> Result<bool, StoreError> {
+        let table = tx.open_table(*self).map_err(db_err)?;
+        for (key, row) in kept {
+            match table.get(K::from_bytes(key)).map_err(db_err)? {
+                Some(held) if V::as_bytes(&held.value()).as_ref() == row.as_slice() => {}
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
 }
 
-/// Every table a library holds besides the old history. A table missing
-/// here makes a rebuild refuse rather than drop it, so a new table must be
-/// added.
-const LIBRARY_TABLES: &[&dyn LibraryTable] =
-    &[&FAVORITES, &ARTISTS, &META, &CARDS, &WORDS, &FOLDERS];
+/// Every table a library made by this version holds. A table a library
+/// holds that is neither here nor moved into a split-off file makes a
+/// rebuild refuse rather than drop it, so a new table must be added.
+const LIBRARY_TABLES: &[&dyn LibraryTable] = &[&FAVORITES, &ARTISTS, &META, &FOLDERS];
 
-/// Replaces the library with a copy holding everything but the old history
-/// table, and hands back the library to use.
+/// The tables a library may still hold from before the split-off files.
+fn moved_off() -> impl Iterator<Item = &'static dyn LibraryTable> {
+    SPLIT_FILES.iter().flat_map(|split| split.tables.iter().map(|moved| moved.table))
+}
+
+/// Replaces the library with a copy holding every table but those named in
+/// `dropped`, and hands back the library to use.
 ///
 /// Deleting a table in redb only marks its pages free: the rows stay in the
 /// file, and so in the phone's system backup. A copy written from scratch
 /// holds none of them. It is written beside the library, read back, and only
 /// then renamed over it, so the library file is a complete one at every
 /// moment. If anything before the rename fails, the old library is used and
-/// the next open tries again; the history is already in its own file either
-/// way.
-fn rebuild_without_history(library: Database, path: &Path) -> Result<Database, StoreError> {
+/// the next open tries again; the moved rows are already in their own files
+/// either way.
+fn rebuild_without(
+    library: Database,
+    path: &Path,
+    dropped: &[&str],
+) -> Result<Database, StoreError> {
     let spare = path.with_file_name(format!("{}{REBUILD_SUFFIX}", file_label(path)));
+    let carried: Vec<&dyn LibraryTable> = LIBRARY_TABLES
+        .iter()
+        .copied()
+        .chain(moved_off())
+        .filter(|table| !dropped.contains(&table.table_name()))
+        .collect();
     if let Err(error) =
-        only_known_tables(&library).and_then(|()| write_spare(&library, path, &spare))
+        only_known_tables(&library).and_then(|()| write_spare(&library, path, &spare, &carried))
     {
-        tracing::warn!(%error, "could not rebuild the library without its old history; trying again next time");
+        tracing::warn!(%error, "could not rebuild the library without the moved tables; trying again next time");
         if let Err(error) = remove_if_present(&spare) {
             tracing::warn!(%error, "could not remove the unfinished library copy");
         }
@@ -792,13 +972,14 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
 }
 
 /// Refuses, before anything is copied, a library holding a table a rebuild
-/// would not carry over.
+/// would not know what to do with.
 fn only_known_tables(library: &Database) -> Result<(), StoreError> {
     let tx = library.begin_read().map_err(db_err)?;
-    let known: Vec<&str> = LIBRARY_TABLES.iter().map(|t| t.table_name()).collect();
+    let known: Vec<&str> =
+        LIBRARY_TABLES.iter().copied().chain(moved_off()).map(|t| t.table_name()).collect();
     for table in tx.list_tables().map_err(db_err)? {
         let name = table.name();
-        if name != HISTORY.name() && !known.contains(&name) {
+        if !known.contains(&name) {
             return Err(db_err(format!("the library holds a table it does not know: {name}")));
         }
     }
@@ -808,9 +989,14 @@ fn only_known_tables(library: &Database) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Writes a copy of `library`'s [`LIBRARY_TABLES`] to `spare`, checks it
-/// holds the same rows, gives it the library's mode and syncs it.
-fn write_spare(library: &Database, path: &Path, spare: &Path) -> Result<(), StoreError> {
+/// Writes a copy of `library`'s `tables` to `spare`, checks it holds the
+/// same rows, gives it the library's mode and syncs it.
+fn write_spare(
+    library: &Database,
+    path: &Path,
+    spare: &Path,
+    tables: &[&dyn LibraryTable],
+) -> Result<(), StoreError> {
     #[cfg(test)]
     COPIES_STARTED.set(COPIES_STARTED.get() + 1);
     let spare_err = |e: std::io::Error| StoreError::Open(format!("{}: {e}", file_label(spare)));
@@ -819,7 +1005,7 @@ fn write_spare(library: &Database, path: &Path, spare: &Path) -> Result<(), Stor
     {
         let target = open_database(spare)?;
         let to = begin_write(&target)?;
-        for table in LIBRARY_TABLES {
+        for table in tables {
             table.copy(&from, &to)?;
         }
         to.commit().map_err(db_err)?;
@@ -828,7 +1014,7 @@ fn write_spare(library: &Database, path: &Path, spare: &Path) -> Result<(), Stor
     }
     let target = open_database(spare)?;
     let copy = target.begin_read().map_err(db_err)?;
-    for table in LIBRARY_TABLES {
+    for table in tables {
         if !table.same_in(&from, &copy)? {
             return Err(db_err(format!("the copy of {} did not read back", table.table_name())));
         }
@@ -866,12 +1052,14 @@ fn alter_copy_for_test(copy: &Database) -> Result<(), StoreError> {
 enum File {
     Library,
     History,
+    Cache,
 }
 
 impl File {
     fn attribute<T>(self, result: Result<T, StoreError>) -> Result<T, StoreError> {
         match (self, result) {
             (File::History, Err(StoreError::Database(reason))) => Err(StoreError::History(reason)),
+            (File::Cache, Err(StoreError::Database(reason))) => Err(StoreError::Cache(reason)),
             (_, result) => result,
         }
     }
@@ -887,32 +1075,43 @@ impl Store {
         Self::open(data_dir()?.join(LIBRARY_FILE))
     }
 
-    /// Opens the library at `path` and the reading history in
-    /// [`HISTORY_FILE`] beside it, creating either if missing. One library
-    /// per directory: the history file is named, not derived from `path`.
+    /// Opens the library at `path`, the reading history in [`HISTORY_FILE`]
+    /// and the cards and words in [`CACHE_FILE`] beside it, creating any
+    /// that is missing. One library per directory: the other files are
+    /// named, not derived from `path`.
     ///
-    /// The library opens whenever its own file is fine. If the history
-    /// cannot be opened or moved, history calls return
-    /// [`StoreError::History`] until the next open, which tries again.
+    /// Rows a library from before the split still holds are moved into
+    /// their files, and the library is then rebuilt once without them.
+    ///
+    /// The library opens whenever its own file is fine. If the history or
+    /// the cache cannot be opened or moved, their calls return
+    /// [`StoreError::History`] or [`StoreError::Cache`] until the next
+    /// open, which tries again.
     ///
     /// # Errors
     ///
     /// [`StoreError::AlreadyOpen`] if another copy of the program holds the
-    /// library or [`HISTORY_FILE`], [`StoreError::Open`] if `path` names
-    /// [`HISTORY_FILE`] or the library file cannot be opened,
-    /// [`StoreError::NewerSchema`] if a newer version wrote it.
+    /// library, [`HISTORY_FILE`] or [`CACHE_FILE`], [`StoreError::Open`] if
+    /// `path` names one of those two files or the library file cannot be
+    /// opened, [`StoreError::NewerSchema`] if a newer version wrote it.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
-        if path.file_name() == Some(std::ffi::OsStr::new(HISTORY_FILE)) {
+        if let Some(split) = SPLIT_FILES
+            .iter()
+            .find(|split| path.file_name() == Some(std::ffi::OsStr::new(split.name)))
+        {
             return Err(StoreError::Open(format!(
-                "{HISTORY_FILE} holds the reading history and cannot be opened as a library"
+                "{} is kept beside a library and cannot be opened as one",
+                split.name
             )));
         }
         let db = open_database(&path)?;
         init_library_schema(&db)?;
-        let history_path = path.with_file_name(HISTORY_FILE);
-        let (db, history) = settle_history(&path, db, &history_path)?;
-        let store = Self { db, history, path };
+        let history = settle(&db, &path.with_file_name(HISTORY_FILE), &HISTORY_SPLIT)?;
+        let cache = settle(&db, &path.with_file_name(CACHE_FILE), &CACHE_SPLIT)?;
+        let dropped: Vec<&str> = history.moved.iter().chain(&cache.moved).copied().collect();
+        let db = if dropped.is_empty() { db } else { rebuild_without(db, &path, &dropped)? };
+        let store = Self { db, history: history.file, cache: cache.file, path };
         store.move_folders_off_the_favorites()?;
         Ok(store)
     }
@@ -1237,43 +1436,48 @@ impl Store {
     /// the old table has been emptied all the same: the file may still hold
     /// rows, so the history is not reported cleared.
     pub fn clear_history(&self) -> Result<(), StoreError> {
-        self.clear_old_history()?;
-        self.remove_set_aside_history();
+        self.empty_old_table(HISTORY)?;
+        self.remove_set_aside(HISTORY_SET_ASIDE_DIR);
         let history = self.history_database()?;
         File::History.attribute(empty_history_in(history))
     }
 
-    /// Empties the library's old history table, if it still has one.
+    /// Empties a table the library still holds from before the split-off
+    /// files, if it has it.
     ///
     /// The table is emptied, not deleted: while it is there the next open
     /// rebuilds the library, which is what takes the old rows out of the
     /// file.
-    fn clear_old_history(&self) -> Result<(), StoreError> {
+    fn empty_old_table(
+        &self,
+        table: TableDefinition<'static, i32, &'static str>,
+    ) -> Result<(), StoreError> {
         let tx = begin_write(&self.db)?;
-        let present = tx.list_tables().map_err(db_err)?.any(|t| t.name() == HISTORY.name());
+        let present = tx.list_tables().map_err(db_err)?.any(|t| t.name() == table.name());
         if !present {
             tx.abort().map_err(db_err)?;
             return Ok(());
         }
-        tx.open_table(HISTORY).map_err(db_err)?.retain(|_, _| false).map_err(db_err)?;
+        tx.open_table(table).map_err(db_err)?.retain(|_, _| false).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(())
     }
 
-    /// Removes what [`set_aside`] moved beside the library, as far as it can.
-    fn remove_set_aside_history(&self) {
-        let dir = self.path.with_file_name(HISTORY_SET_ASIDE_DIR);
+    /// Removes what [`set_aside`] moved into the folder `dir_name` beside
+    /// the library, as far as it can.
+    fn remove_set_aside(&self, dir_name: &str) {
+        let dir = self.path.with_file_name(dir_name);
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
             Err(error) => {
-                tracing::warn!(%error, "could not list {HISTORY_SET_ASIDE_DIR} to clear it");
+                tracing::warn!(%error, dir = dir_name, "could not list a set-aside folder to clear it");
                 return;
             }
         };
         for entry in entries {
             if let Err(error) = entry.and_then(|entry| std::fs::remove_file(entry.path())) {
-                tracing::warn!(%error, "could not remove a file in {HISTORY_SET_ASIDE_DIR}");
+                tracing::warn!(%error, dir = dir_name, "could not remove a set-aside file");
             }
         }
     }
@@ -1283,6 +1487,11 @@ impl Store {
         self.history
             .as_ref()
             .map_err(|reason| StoreError::History(format!("unavailable: {reason}")))
+    }
+
+    /// The cache file, or why it is unavailable since the store opened.
+    fn cache_database(&self) -> Result<&Database, StoreError> {
+        self.cache.as_ref().map_err(|reason| StoreError::Cache(format!("unavailable: {reason}")))
     }
 
     // --- reading traces ---
@@ -1517,13 +1726,16 @@ impl Store {
     /// The caller decides what a row means and how old is too old; this
     /// stores and returns the text.
     pub fn remembered_card(&self, id: i32) -> Result<Option<String>, StoreError> {
-        let tx = self.db.begin_read().map_err(db_err)?;
-        let t = match tx.open_table(CARDS) {
-            Ok(t) => t,
-            // Nothing has been remembered yet, which is not a failure.
-            Err(_) => return Ok(None),
-        };
-        Ok(t.get(id).map_err(db_err)?.map(|v| v.value().to_string()))
+        let db = self.cache_database()?;
+        File::Cache.run(|| {
+            let tx = db.begin_read().map_err(db_err)?;
+            let t = match tx.open_table(CARDS) {
+                Ok(t) => t,
+                // Nothing has been remembered yet, which is not a failure.
+                Err(_) => return Ok(None),
+            };
+            Ok(t.get(id).map_err(db_err)?.map(|v| v.value().to_string()))
+        })
     }
 
     /// Writes a page of cards in one commit.
@@ -1535,15 +1747,17 @@ impl Store {
         &self,
         cards: impl IntoIterator<Item = (i32, &'a str)>,
     ) -> Result<(), StoreError> {
-        let tx = begin_write(&self.db)?;
-        {
-            let mut t = tx.open_table(CARDS).map_err(db_err)?;
-            for (id, json) in cards {
-                t.insert(id, json).map_err(db_err)?;
+        let db = self.cache_database()?;
+        File::Cache.run(|| {
+            let tx = begin_write(db)?;
+            {
+                let mut t = tx.open_table(CARDS).map_err(db_err)?;
+                for (id, json) in cards {
+                    t.insert(id, json).map_err(db_err)?;
+                }
             }
-        }
-        tx.commit().map_err(db_err)?;
-        Ok(())
+            tx.commit().map_err(db_err)
+        })
     }
 
     /// What hitomi was found to carry a word under, as it was written down.
@@ -1554,15 +1768,18 @@ impl Store {
     /// does not change often, so it is asked once and kept: after the first
     /// time a word is offered, suggesting it costs nothing.
     pub fn known_words(&self, words: &[String]) -> Result<Vec<(String, String)>, StoreError> {
-        let tx = self.db.begin_read().map_err(db_err)?;
-        let Ok(t) = tx.open_table(WORDS) else { return Ok(Vec::new()) };
-        let mut out = Vec::new();
-        for word in words {
-            if let Some(found) = t.get(word.as_str()).map_err(db_err)? {
-                out.push((word.clone(), found.value().to_string()));
+        let db = self.cache_database()?;
+        File::Cache.run(|| {
+            let tx = db.begin_read().map_err(db_err)?;
+            let Ok(t) = tx.open_table(WORDS) else { return Ok(Vec::new()) };
+            let mut out = Vec::new();
+            for word in words {
+                if let Some(found) = t.get(word.as_str()).map_err(db_err)? {
+                    out.push((word.clone(), found.value().to_string()));
+                }
             }
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     /// Writes down what a round of asking found, in one commit.
@@ -1570,15 +1787,17 @@ impl Store {
         &self,
         words: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<(), StoreError> {
-        let tx = begin_write(&self.db)?;
-        {
-            let mut t = tx.open_table(WORDS).map_err(db_err)?;
-            for (word, found) in words {
-                t.insert(word, found).map_err(db_err)?;
+        let db = self.cache_database()?;
+        File::Cache.run(|| {
+            let tx = begin_write(db)?;
+            {
+                let mut t = tx.open_table(WORDS).map_err(db_err)?;
+                for (word, found) in words {
+                    t.insert(word, found).map_err(db_err)?;
+                }
             }
-        }
-        tx.commit().map_err(db_err)?;
-        Ok(())
+            tx.commit().map_err(db_err)
+        })
     }
 
     /// Every card kept from browsing, as the JSON it was stored as.
@@ -1587,32 +1806,53 @@ impl Store {
     /// without a metadata snapshot: hitomi publishes no list of who draws for
     /// it, so what the reader has already seen is what can be suggested.
     pub fn kept_cards(&self) -> Result<Vec<String>, StoreError> {
-        let tx = self.db.begin_read().map_err(db_err)?;
-        let Ok(t) = tx.open_table(CARDS) else { return Ok(Vec::new()) };
-        let mut out = Vec::new();
-        for row in t.iter().map_err(db_err)? {
-            out.push(row.map_err(db_err)?.1.value().to_string());
-        }
-        Ok(out)
+        let db = self.cache_database()?;
+        File::Cache.run(|| {
+            let tx = db.begin_read().map_err(db_err)?;
+            let Ok(t) = tx.open_table(CARDS) else { return Ok(Vec::new()) };
+            let mut out = Vec::new();
+            for row in t.iter().map_err(db_err)? {
+                out.push(row.map_err(db_err)?.1.value().to_string());
+            }
+            Ok(out)
+        })
     }
 
     /// How many are held, and throwing them away. Offered in settings because
     /// this is the one thing here that grows without the reader asking it to.
     pub fn remembered_cards(&self) -> Result<usize, StoreError> {
-        let tx = self.db.begin_read().map_err(db_err)?;
-        let Ok(t) = tx.open_table(CARDS) else { return Ok(0) };
-        Ok(t.len().map_err(db_err)? as usize)
+        let db = self.cache_database()?;
+        File::Cache.run(|| {
+            let tx = db.begin_read().map_err(db_err)?;
+            let Ok(t) = tx.open_table(CARDS) else { return Ok(0) };
+            Ok(t.len().map_err(db_err)? as usize)
+        })
     }
 
+    /// Throws away every kept card, in the library's old table as well while
+    /// one is left, so the next open has nothing to bring back, and removes
+    /// the files set aside in [`CACHE_SET_ASIDE_DIR`]. Returns how many the
+    /// cache file held.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Cache`] when the cache file is unavailable, after the
+    /// old table has been emptied all the same.
     pub fn forget_cards(&self) -> Result<usize, StoreError> {
-        let held = self.remembered_cards()?;
-        let tx = begin_write(&self.db)?;
-        {
-            let mut t = tx.open_table(CARDS).map_err(db_err)?;
-            t.retain(|_, _| false).map_err(db_err)?;
-        }
-        tx.commit().map_err(db_err)?;
-        Ok(held)
+        self.empty_old_table(CARDS)?;
+        self.remove_set_aside(CACHE_SET_ASIDE_DIR);
+        let db = self.cache_database()?;
+        File::Cache.run(|| {
+            let tx = begin_write(db)?;
+            let held = {
+                let mut t = tx.open_table(CARDS).map_err(db_err)?;
+                let held = t.len().map_err(db_err)? as usize;
+                t.retain(|_, _| false).map_err(db_err)?;
+                held
+            };
+            tx.commit().map_err(db_err)?;
+            Ok(held)
+        })
     }
 
     // --- 공통 ---
@@ -2356,7 +2596,7 @@ mod tests {
 
     /// A library as 0.6.19 left it: favorites, artists, a shelf and both tag
     /// lists in `library.redb`, the reading history beside them, and no
-    /// history file yet.
+    /// history or cache file yet.
     fn library_from_before_the_split(dir: &Path, history: &[HistoryEntry]) -> PathBuf {
         let library = dir.join("library.redb");
         {
@@ -2368,6 +2608,7 @@ mod tests {
             store.set_home_tags(&["female:glasses".into()]).unwrap();
         }
         std::fs::remove_file(dir.join(HISTORY_FILE)).unwrap();
+        std::fs::remove_file(dir.join(CACHE_FILE)).unwrap();
         plant_in_library(&library, history);
         library
     }
@@ -3029,6 +3270,16 @@ mod tests {
         Database::open(path).unwrap()
     }
 
+    /// Whether the history table of `db` holds every row of `kept` exactly.
+    fn reads_back(db: &Database, kept: &[(i32, String)]) -> Result<bool, StoreError> {
+        let history = HISTORY_SPLIT.tables.first().unwrap();
+        let rows: Vec<Row> = kept
+            .iter()
+            .map(|(id, row)| (id.to_le_bytes().to_vec(), row.as_bytes().to_vec()))
+            .collect();
+        holds_all(db, &[(history, rows)])
+    }
+
     #[test]
     fn reads_back_needs_every_kept_row_exactly() {
         let kept = vec![(1, "one".to_string()), (2, "two".to_string())];
@@ -3099,12 +3350,12 @@ mod tests {
     }
 
     /// The size of `library.redb` after each of `launches` opens of a
-    /// library the history move has just rebuilt, each running `during`
+    /// library the move off it has just rebuilt, each running `during`
     /// before ending as `ending` says.
     fn library_sizes(launches: usize, ending: Ending, during: impl Fn(&Store)) -> Vec<u64> {
         let dir = tempfile::tempdir().unwrap();
-        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
-        let history = dir.path().join(HISTORY_FILE);
+        let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], 50, 20);
+        let files = [library.clone(), dir.path().join(HISTORY_FILE), dir.path().join(CACHE_FILE)];
         let size = |path: &Path| std::fs::metadata(path).unwrap().len();
         (0..launches)
             .map(|_| {
@@ -3113,11 +3364,12 @@ mod tests {
                 match ending {
                     Ending::Closed => drop(store),
                     Ending::Killed => {
-                        let library_bytes = std::fs::read(&library).unwrap();
-                        let history_bytes = std::fs::read(&history).unwrap();
+                        let bytes: Vec<Vec<u8>> =
+                            files.iter().map(|file| std::fs::read(file).unwrap()).collect();
                         drop(store);
-                        std::fs::write(&library, library_bytes).unwrap();
-                        std::fs::write(&history, history_bytes).unwrap();
+                        for (file, bytes) in files.iter().zip(bytes) {
+                            std::fs::write(file, bytes).unwrap();
+                        }
                     }
                 }
                 size(&library)
@@ -3305,5 +3557,451 @@ mod tests {
         let traces = store.traces().unwrap();
         assert!(traces.searches.is_empty() && traces.scroll.is_empty());
         assert_eq!(store.remember_search("q").unwrap(), vec!["q"]);
+    }
+
+    const CARD_MARKER: &str = "QZXVmarkerOfAnOldCard";
+    const WORD_MARKER: &str = "qzxvmarkerofanoldword";
+    const FIRST_CARD: i32 = 8_880_000;
+
+    /// A card row as `keep_cards` in the server writes it, about the size of
+    /// a real one (some 700 bytes), with a title and an artist easy to find
+    /// in raw bytes.
+    fn card_row(id: i32) -> String {
+        let tags: Vec<String> = (0..20).map(|t| format!(r#""female:tag number {t}""#)).collect();
+        format!(
+            r#"{{"at":1700000000,"card":{{"id":{id},"title":"{CARD_MARKER} {id}","language":"japanese","type":"doujinshi","artists":["{CARD_MARKER} artist"],"tags":[{}],"pages":24,"thumbnail_hash":"{}"}}}}"#,
+            tags.join(","),
+            "b".repeat(64)
+        )
+    }
+
+    /// A word and what hitomi was found to carry it under.
+    fn word_row(i: usize) -> (String, String) {
+        (format!("{WORD_MARKER} {i}"), format!(r#"[["female",{i}],["tag",{}]]"#, i + 1))
+    }
+
+    /// Writes `cards` cards and `words` words into the tables 0.6.19 kept
+    /// them in, creating `file` if needed. The file must not be open.
+    fn plant_cards_and_words(file: &Path, cards: i32, words: usize) {
+        let db = Database::create(file).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut table = tx.open_table(CARDS).unwrap();
+            for id in FIRST_CARD..FIRST_CARD + cards {
+                table.insert(id, card_row(id).as_str()).unwrap();
+            }
+            let mut table = tx.open_table(WORDS).unwrap();
+            for i in 0..words {
+                let (word, row) = word_row(i);
+                table.insert(word.as_str(), row.as_str()).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+
+    /// A library as 0.6.19 left it with reading history, cards and words
+    /// all inside `library.redb`.
+    fn library_from_0_6_19(
+        dir: &Path,
+        history: &[HistoryEntry],
+        cards: i32,
+        words: usize,
+    ) -> PathBuf {
+        let library = library_from_before_the_split(dir, history);
+        plant_cards_and_words(&library, cards, words);
+        library
+    }
+
+    /// Which of the tables moved off the library `file` still holds. The
+    /// file must not be open.
+    fn moved_tables_in(file: &Path) -> Vec<String> {
+        let db = Database::open(file).unwrap();
+        let tx = db.begin_read().unwrap();
+        let names: Vec<String> = tx.list_tables().unwrap().map(|t| t.name().to_string()).collect();
+        moved_off().map(|t| t.table_name().to_string()).filter(|n| names.contains(n)).collect()
+    }
+
+    /// Whether any trace of the planted cards or words is in the file's
+    /// bytes.
+    fn holds_marked_cache(file: &Path) -> bool {
+        let raw = std::fs::read(file).unwrap();
+        contains(&raw, CARD_MARKER.as_bytes()) || contains(&raw, WORD_MARKER.as_bytes())
+    }
+
+    fn assert_cache_moved(store: &Store, cards: usize, words: usize) {
+        assert_eq!(store.remembered_cards().unwrap(), cards);
+        assert_eq!(store.kept_cards().unwrap().len(), cards);
+        assert_eq!(store.remembered_card(FIRST_CARD).unwrap(), Some(card_row(FIRST_CARD)));
+        let asked: Vec<String> = (0..words).map(|i| word_row(i).0).collect();
+        let known = store.known_words(&asked).unwrap();
+        assert_eq!(known, (0..words).map(word_row).collect::<Vec<_>>());
+    }
+
+    fn assert_cache_unavailable(store: &Store) {
+        let error = store.remembered_card(FIRST_CARD).unwrap_err();
+        assert!(matches!(error, StoreError::Cache(_)), "{error:?}");
+        assert!(error.to_string().contains(CACHE_FILE), "{error}");
+        assert!(matches!(store.remember_cards([(1, "{}")]), Err(StoreError::Cache(_))));
+        assert!(matches!(store.known_words(&["w".into()]), Err(StoreError::Cache(_))));
+        assert!(matches!(store.learn_words([("w", "{}")]), Err(StoreError::Cache(_))));
+        assert!(matches!(store.kept_cards(), Err(StoreError::Cache(_))));
+        assert!(matches!(store.remembered_cards(), Err(StoreError::Cache(_))));
+    }
+
+    /// The cache files set aside beside the library, checking the folder is
+    /// one the system backup leaves out.
+    fn cache_set_aside_files(dir: &Path) -> Vec<PathBuf> {
+        assert!(KEPT_OUT_OF_SYSTEM_BACKUP.contains(&CACHE_SET_ASIDE_DIR));
+        let Ok(entries) = std::fs::read_dir(dir.join(CACHE_SET_ASIDE_DIR)) else {
+            return Vec::new();
+        };
+        entries
+            .map(|e| e.unwrap().path())
+            .filter(|p| file_label(p).starts_with("cache.redb.broken-"))
+            .collect()
+    }
+
+    #[test]
+    fn history_cards_and_words_from_0_6_19_move_in_one_open_with_one_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let library =
+            library_from_0_6_19(dir.path(), &[entry(10, 100, 1), entry(20, 200, 2)], 30, 10);
+
+        COPIES_STARTED.set(0);
+        {
+            let store = Store::open(&library).unwrap();
+            assert_eq!(COPIES_STARTED.get(), 1, "one rebuild for the three tables");
+            assert_eq!(by_id(&store), vec![(10, 100, 1), (20, 200, 2)]);
+            assert_cache_moved(&store, 30, 10);
+            assert_library_intact(&store);
+        }
+        assert_eq!(moved_tables_in(&library), Vec::<String>::new());
+        assert_eq!(rows_in(&dir.path().join(HISTORY_FILE)).unwrap().len(), 2);
+        assert!(holds_marked_cache(&dir.path().join(CACHE_FILE)));
+        assert!(!holds_marked_cache(&dir.path().join(HISTORY_FILE)));
+    }
+
+    #[test]
+    fn a_second_launch_after_the_cache_move_moves_and_rebuilds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], 30, 10);
+        drop(Store::open(&library).unwrap());
+
+        COPIES_STARTED.set(0);
+        let store = Store::open(&library).unwrap();
+        assert_eq!(COPIES_STARTED.get(), 0, "no second rebuild");
+        assert_cache_moved(&store, 30, 10);
+        assert_eq!(store.history().unwrap().len(), 1);
+        assert_library_intact(&store);
+        drop(store);
+        assert_eq!(moved_tables_in(&library), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_new_library_has_a_cache_file_and_nothing_to_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library.redb");
+        COPIES_STARTED.set(0);
+        let store = Store::open(&library).unwrap();
+        store.remember_cards([(1, "{}")]).unwrap();
+        store.learn_words([("w", "[]")]).unwrap();
+        drop(store);
+
+        assert_eq!(COPIES_STARTED.get(), 0);
+        assert!(dir.path().join(CACHE_FILE).exists());
+        assert_eq!(moved_tables_in(&library), Vec::<String>::new(), "written to the cache file");
+    }
+
+    #[test]
+    fn after_the_move_the_library_file_holds_no_trace_of_the_cards_or_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &marked_history(), 400, 200);
+        assert!(holds_marked_cache(&library), "the check can see the rows");
+
+        drop(Store::open(&library).unwrap());
+
+        assert!(!holds_marked_cache(&library), "old card or word bytes are left in the library");
+        assert!(!holds_marked_history(&library), "old history bytes are left in the library");
+        assert!(holds_marked_cache(&dir.path().join(CACHE_FILE)));
+        assert!(!spare(&library).exists());
+        let store = Store::open(&library).unwrap();
+        assert_library_intact(&store);
+        assert_cache_moved(&store, 400, 200);
+        assert_eq!(store.history().unwrap().len(), 400);
+    }
+
+    #[test]
+    fn a_failed_cache_move_leaves_the_rest_usable_and_retries_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], 30, 10);
+
+        let store = failing_at(Step::CacheMerge, || Store::open(&library)).unwrap();
+        assert_library_intact(&store);
+        store.add_favorite(summary(2)).unwrap();
+        assert_eq!(by_id(&store), vec![(10, 100, 1)], "the history moved all the same");
+        assert_cache_unavailable(&store);
+        drop(store);
+        assert_eq!(
+            moved_tables_in(&library),
+            vec!["cards".to_string(), "words".to_string()],
+            "the rebuild dropped the history and kept the cards and words"
+        );
+
+        let store = Store::open(&library).unwrap();
+        assert_cache_moved(&store, 30, 10);
+        assert_eq!(store.favorites().unwrap().len(), 2);
+        drop(store);
+        assert_eq!(moved_tables_in(&library), Vec::<String>::new());
+        assert!(!holds_marked_cache(&library));
+    }
+
+    #[test]
+    fn a_combined_rebuild_cut_off_before_the_swap_finishes_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &marked_history(), 400, 200);
+
+        let store = failing_at(Step::Swap, || Store::open(&library)).unwrap();
+        assert_library_intact(&store);
+        assert_eq!(store.history().unwrap().len(), 400);
+        assert_cache_moved(&store, 400, 200);
+        drop(store);
+        assert_eq!(moved_tables_in(&library).len(), 3, "the old library is still whole");
+        // What a crash part way through writing the copy would leave.
+        std::fs::write(spare(&library), b"half a database").unwrap();
+
+        let store = Store::open(&library).unwrap();
+        assert_library_intact(&store);
+        assert_eq!(store.history().unwrap().len(), 400);
+        assert_cache_moved(&store, 400, 200);
+        drop(store);
+        assert_eq!(moved_tables_in(&library), Vec::<String>::new());
+        assert!(!holds_marked_history(&library) && !holds_marked_cache(&library));
+        assert!(!spare(&library).exists());
+    }
+
+    /// The copy into the cache file was committed and the process ended
+    /// before the library let go of its rows: both hold the same ones.
+    #[test]
+    fn a_cache_move_cut_off_after_the_copy_finishes_on_the_next_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[], 30, 10);
+        plant_cards_and_words(&dir.path().join(CACHE_FILE), 30, 10);
+
+        let store = Store::open(&library).unwrap();
+        assert_cache_moved(&store, 30, 10);
+        drop(store);
+        assert_eq!(moved_tables_in(&library), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_card_or_word_the_cache_file_already_holds_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[], 2, 2);
+        {
+            let db = Database::create(dir.path().join(CACHE_FILE)).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(CARDS).unwrap().insert(FIRST_CARD, "held card").unwrap();
+            tx.open_table(WORDS).unwrap().insert(word_row(0).0.as_str(), "held word").unwrap();
+            tx.commit().unwrap();
+        }
+
+        let store = Store::open(&library).unwrap();
+        assert_eq!(store.remembered_card(FIRST_CARD).unwrap().as_deref(), Some("held card"));
+        assert_eq!(store.remembered_card(FIRST_CARD + 1).unwrap(), Some(card_row(FIRST_CARD + 1)));
+        let known = store.known_words(&[word_row(0).0, word_row(1).0]).unwrap();
+        assert_eq!(known, vec![(word_row(0).0, "held word".to_string()), word_row(1)]);
+    }
+
+    /// Everything in the cache can be asked for again, so an unreadable
+    /// cache file is always set aside, never deleted, and a fresh one made.
+    #[test]
+    fn an_unreadable_cache_file_is_set_aside_and_started_afresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], 30, 10);
+        drop(Store::open(&library).unwrap());
+        let cache = dir.path().join(CACHE_FILE);
+        unreadable_but_finished(&cache);
+        let before = std::fs::read(&cache).unwrap();
+
+        let store = Store::open(&library).unwrap();
+        assert_library_intact(&store);
+        store.add_favorite(summary(2)).unwrap();
+        assert_eq!(store.history().unwrap().len(), 1);
+        assert_eq!(store.remembered_cards().unwrap(), 0, "cards are drawn again");
+        store.remember_cards([(1, "{}")]).unwrap();
+        let aside = cache_set_aside_files(dir.path());
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(&aside[0]).unwrap(), before, "kept as it was");
+        assert!(set_aside_files(dir.path()).is_empty(), "not in the history's folder");
+
+        assert_eq!(store.forget_cards().unwrap(), 1);
+        assert!(cache_set_aside_files(dir.path()).is_empty(), "forgetting takes the copy too");
+    }
+
+    #[test]
+    fn a_cut_short_cache_file_is_set_aside_and_the_cards_still_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[], 30, 10);
+        cut_short(&dir.path().join(CACHE_FILE));
+
+        let store = Store::open(&library).unwrap();
+        assert_library_intact(&store);
+        assert_cache_moved(&store, 30, 10);
+        drop(store);
+        assert_eq!(cache_set_aside_files(dir.path()).len(), 1);
+        assert_eq!(moved_tables_in(&library), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_cache_file_that_cannot_be_used_leaves_favorites_and_history_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], 30, 10);
+        drop(Store::open(&library).unwrap());
+        {
+            let db = Database::open(dir.path().join(CACHE_FILE)).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(META).unwrap().insert("schema", "99").unwrap();
+            tx.commit().unwrap();
+        }
+
+        let store = Store::open(&library).unwrap();
+        assert_library_intact(&store);
+        store.add_favorite(summary(2)).unwrap();
+        store.set_hidden_tags(&["other".into()]).unwrap();
+        assert_eq!(store.favorites().unwrap().len(), 2);
+        assert_eq!(store.history().unwrap().len(), 1);
+        store.record_progress(summary(3), 1).unwrap();
+        assert_cache_unavailable(&store);
+        assert!(store.remembered_cards().unwrap_err().to_string().contains("newer version"));
+        assert!(matches!(store.forget_cards(), Err(StoreError::Cache(_))));
+        assert!(cache_set_aside_files(dir.path()).is_empty(), "a newer file is left as it is");
+    }
+
+    /// Forgetting has to reach a cards table the library still holds, or
+    /// the next open would bring the cards back.
+    #[test]
+    fn forgetting_cards_sticks_while_the_old_table_is_still_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[], 30, 10);
+        let store = failing_at(Step::CacheMerge, || Store::open(&library)).unwrap();
+
+        assert!(matches!(store.forget_cards(), Err(StoreError::Cache(_))));
+        drop(store);
+
+        let store = Store::open(&library).unwrap();
+        assert_eq!(store.remembered_cards().unwrap(), 0, "no card comes back");
+        assert_eq!(store.known_words(&[word_row(0).0]).unwrap().len(), 1, "words are not cards");
+    }
+
+    #[test]
+    fn a_cache_file_held_by_another_copy_stops_the_open_like_a_held_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], 3, 1);
+        let held = Database::create(dir.path().join(CACHE_FILE)).unwrap();
+
+        let error = Store::open(&library).err().expect("the open is refused");
+        assert!(matches!(&error, StoreError::AlreadyOpen(file) if file == CACHE_FILE), "{error:?}");
+        drop(held);
+        assert_eq!(moved_tables_in(&library).len(), 3, "nothing is dropped from the library");
+
+        let store = Store::open(&library).unwrap();
+        assert_cache_moved(&store, 3, 1);
+        assert_eq!(store.history().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_cache_file_cannot_be_opened_as_a_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        assert!(matches!(Store::open(&path), Err(StoreError::Open(_))));
+        assert!(!path.exists());
+    }
+
+    /// Rows and bytes in pages of every table in `file`. The file must not
+    /// be open.
+    fn table_sizes(file: &Path) -> Vec<(String, u64, u64)> {
+        let db = Database::open(file).unwrap();
+        let tx = db.begin_read().unwrap();
+        let names: Vec<String> = tx.list_tables().unwrap().map(|t| t.name().to_string()).collect();
+        names
+            .into_iter()
+            .map(|name| {
+                let table =
+                    tx.open_untyped_table(TableDefinition::<&str, &str>::new(&name)).unwrap();
+                let stats = table.stats().unwrap();
+                let bytes = (stats.leaf_pages() + stats.branch_pages()) * 4096;
+                (name, table.len().unwrap(), bytes)
+            })
+            .collect()
+    }
+
+    /// A library the size of one used for months (300 favorites on 40
+    /// shelves, 60 artists, 2,000 works read, 5,000 cards drawn, 1,000
+    /// words asked), measured table by table before and after the move,
+    /// and the file size over five opens.
+    #[test]
+    fn a_used_library_keeps_only_the_readers_choices_after_the_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_0_6_19(dir.path(), &[], 0, 0);
+        {
+            let db = Database::open(&library).unwrap();
+            let tx = db.begin_write().unwrap();
+            {
+                let mut favorites = tx.open_table(FAVORITES).unwrap();
+                let mut folders = tx.open_table(FOLDERS).unwrap();
+                for id in 0..300 {
+                    let favorite = Favorite { summary: summary(id), added_at: 1_000, folder: None };
+                    let json = serde_json::to_string(&favorite).unwrap();
+                    favorites.insert(id, json.as_str()).unwrap();
+                    folders.insert(id, format!("shelf {}", id % 40).as_str()).unwrap();
+                }
+                let mut artists = tx.open_table(ARTISTS).unwrap();
+                for i in 0..60u64 {
+                    artists.insert(format!("artist {i}").as_str(), i).unwrap();
+                }
+                let mut history = tx.open_table(HISTORY).unwrap();
+                for id in 0..2_000 {
+                    let json = serde_json::to_string(&entry(1_000_000 + id, 5, 3)).unwrap();
+                    history.insert(1_000_000 + id, json.as_str()).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        plant_cards_and_words(&library, 5_000, 1_000);
+        let size = |path: &Path| std::fs::metadata(path).unwrap().len();
+        let before = table_sizes(&library);
+        let file_before = size(&library);
+
+        let mut file_sizes = Vec::new();
+        for _ in 0..5 {
+            drop(Store::open(&library).unwrap());
+            file_sizes.push(size(&library));
+        }
+        let after = table_sizes(&library);
+
+        eprintln!("library.redb before: {file_before} bytes");
+        for (name, rows, bytes) in &before {
+            eprintln!("  before {name}: {rows} rows, {bytes} bytes in pages");
+        }
+        for (name, rows, bytes) in &after {
+            eprintln!("  after {name}: {rows} rows, {bytes} bytes in pages");
+        }
+        eprintln!("library.redb after each of 5 opens: {file_sizes:?}");
+        eprintln!(
+            "history.redb {} bytes, cache.redb {} bytes",
+            size(&dir.path().join(HISTORY_FILE)),
+            size(&dir.path().join(CACHE_FILE))
+        );
+
+        let names: Vec<&str> = after.iter().map(|(name, _, _)| name.as_str()).collect();
+        for moved in moved_off() {
+            assert!(!names.contains(&moved.table_name()), "{names:?}");
+        }
+        for (name, rows, _) in &after {
+            let was = before.iter().find(|(n, _, _)| n == name).map(|(_, r, _)| *r);
+            assert_eq!(was, Some(*rows), "{name} keeps every row");
+        }
+        assert!(file_sizes[0] < file_before, "{file_sizes:?} against {file_before}");
+        assert!(file_sizes[2..].iter().all(|s| *s <= file_sizes[1]), "{file_sizes:?}");
     }
 }
