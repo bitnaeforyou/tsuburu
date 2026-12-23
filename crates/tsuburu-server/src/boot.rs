@@ -206,6 +206,13 @@ mod tests {
     }
 
     #[test]
+    fn the_system_backup_leaves_out_the_downloads_and_their_pages() {
+        let kept_out = tsuburu_store::KEPT_OUT_OF_SYSTEM_BACKUP;
+        assert!(kept_out.contains(&tsuburu_downloads::DATABASE_FILE), "{kept_out:?}");
+        assert!(kept_out.contains(&tsuburu_downloads::IMAGES_DIR), "{kept_out:?}");
+    }
+
+    #[test]
     fn already_running_says_so_as_before() {
         assert_eq!(BootError::AlreadyRunning.to_string(), "tsuburu is already running");
     }

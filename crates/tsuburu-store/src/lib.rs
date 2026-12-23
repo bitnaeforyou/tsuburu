@@ -67,11 +67,42 @@ pub const MODEL_DIR: &str = "model";
 /// gives no cache directory to stage them in.
 pub const SHARDS_DIR: &str = "shards";
 
-/// Files and folders in the data directory a phone's own system backup and
-/// device transfer leave out, so they leave out reading history. The Android
-/// rules in `mobile/src-tauri/gen/android` list the same names, and the iOS
-/// shell marks these entries; a marked folder leaves out what is inside it.
-pub const KEPT_OUT_OF_SYSTEM_BACKUP: &[&str] = &[HISTORY_FILE, HISTORY_SET_ASIDE_DIR];
+/// The downloads database, named by `tsuburu-downloads`; a test in the
+/// server crate checks the two agree.
+const DOWNLOADS_FILE: &str = "downloads.redb";
+
+/// The downloaded pages, beside the downloads database.
+const DOWNLOAD_IMAGES_DIR: &str = "images";
+
+/// Where Android's WebView keeps session storage, under the app's data
+/// directory. It holds the last search, which is not a setting; Local
+/// Storage beside it holds the settings and goes to the backup.
+const WEBVIEW_SESSION_STORAGE_DIR: &str = "app_webview/Default/Session Storage";
+
+/// Paths in the data directory a phone's own system backup and device
+/// transfer leave out. What goes is the library: favorites, followed
+/// artists, folders and settings. What stays out is reading history,
+/// whatever can be fetched or rebuilt again, and the WebView's session
+/// storage.
+///
+/// Android's cloud backup skips an app whose data passes 25 MB, favorites
+/// included, so the large stores have to stay out for the small ones to go.
+///
+/// The Android rules in `mobile/src-tauri/gen/android` list the same paths,
+/// and the iOS shell marks those that exist there; a marked folder leaves
+/// out what is inside it.
+pub const KEPT_OUT_OF_SYSTEM_BACKUP: &[&str] = &[
+    HISTORY_FILE,
+    HISTORY_SET_ASIDE_DIR,
+    DIALOGUE_FILE,
+    KEYWORDS_FILE,
+    META_SNAPSHOT_FILE,
+    MODEL_DIR,
+    SHARDS_DIR,
+    DOWNLOADS_FILE,
+    DOWNLOAD_IMAGES_DIR,
+    WEBVIEW_SESSION_STORAGE_DIR,
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

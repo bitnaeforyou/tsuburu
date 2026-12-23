@@ -159,8 +159,11 @@ async fn serve(listener: tokio::net::TcpListener, key: Option<LaunchKey>) {
 }
 
 /// Marks the files and folders [`tsuburu_store::KEPT_OUT_OF_SYSTEM_BACKUP`]
-/// names as left out of iCloud and computer backups, so they leave out
-/// reading history. A marked folder leaves out everything inside it.
+/// names as left out of iCloud and computer backups: the reading history
+/// and whatever can be fetched or rebuilt again. A marked folder leaves out
+/// everything inside it. Paths that exist only on Android, such as its
+/// WebView's session storage, are not there and are passed over; WebKit
+/// keeps session storage in memory.
 ///
 /// Done at every start: marking a file again changes nothing, and a file
 /// made again after it was deleted - clearing the app's data, say - starts

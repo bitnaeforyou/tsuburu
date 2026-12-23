@@ -306,3 +306,56 @@ async fn an_unreadable_gallery_stops_the_fill_in_rather_than_marking_it_gone() {
     a_failure_stops_the_fill_in(ResponseTemplate::new(200).set_body_string("<html>sign in</html>"))
         .await;
 }
+
+/// Takes out of `dir` what a phone's system backup leaves out, as a restore
+/// from that backup would find it.
+fn restore_from_system_backup(dir: &std::path::Path) {
+    for name in tsuburu_store::KEPT_OUT_OF_SYSTEM_BACKUP {
+        let path = dir.join(name);
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path).unwrap();
+        } else if path.exists() {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn after_a_restore_from_the_system_backup_downloads_are_empty_and_favorites_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("library.redb");
+    {
+        let store = tsuburu_store::Store::open(&library).unwrap();
+        store
+            .add_favorite(tsuburu_store::Summary {
+                id: 7,
+                title: Some("starred".into()),
+                language: None,
+                kind: None,
+                pages: 1,
+                thumbnail_hash: None,
+                wide: false,
+            })
+            .unwrap();
+        let downloads = DownloadStore::open(dir.path()).unwrap();
+        downloads.put(&older(5, "downloaded")).unwrap();
+        downloads.save_image(HASH, "avif", b"page").unwrap();
+    }
+
+    restore_from_system_backup(dir.path());
+
+    let store = tsuburu_store::Store::open(&library).unwrap();
+    let downloads = Arc::new(DownloadStore::open(dir.path()).unwrap());
+    assert_eq!(downloads.read_image(HASH, "avif").unwrap(), None);
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let state = AppState::full(fetcher, unreachable(), Some(store), None).with_downloads(downloads);
+    let app = router(Arc::new(state), Reach::ThisMachine);
+
+    let (status, body) = call(&app, "GET", "/api/downloads").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["items"], serde_json::json!([]), "{body}");
+    assert_eq!(body["bytes"], 0, "{body}");
+    let (status, body) = call(&app, "GET", "/api/favorites").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["items"].as_array().map(Vec::len), Some(1), "{body}");
+}
