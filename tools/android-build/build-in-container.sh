@@ -4,21 +4,27 @@
 #
 # Expects the source at /tsuburu (a `git archive` of the commit, nothing else),
 # an empty /out, and TSUBURU_RELEASES, BUILD_COMMIT, BUILD_REF and BUILD_IMAGE
-# in the environment. Leaves in /out the APK, the interface it embeds
-# (web-dist.tar), BUILD-INFO, SHA256SUMS over the first two, and build.log.
+# in the environment, with BUILD_IMAGE_ID, BUILD_CHECKOUT and
+# BUILD_SCRIPT_SHA256 from the machine that asked for the build. Leaves in /out
+# the APK, the interface it embeds (web-dist.tar), BUILD-INFO, SHA256SUMS over
+# those three, and build.log.
 set -euo pipefail
 
 # The whole run is held to a time limit and logged, so a hung Gradle or cargo
-# stops on its own and what it said survives the container.
+# stops on its own and what it said survives the container. A child that
+# ignores the TERM is killed a minute later.
 if [ "${1:-}" != inner ]; then
   set +e
-  timeout 90m "$0" inner 2>&1 | tee /out/build.log
+  timeout -k 60 90m "$0" inner 2>&1 | tee /out/build.log
   status="${PIPESTATUS[0]}"
-  [ "$status" -ne 124 ] || echo "the build ran out of its 90 minutes" | tee -a /out/build.log
+  case "$status" in
+    124|137) echo "the build ran out of its 90 minutes" | tee -a /out/build.log ;;
+  esac
   exit "$status"
 fi
 
 : "${TSUBURU_RELEASES:?}" "${BUILD_COMMIT:?}" "${BUILD_REF:?}" "${BUILD_IMAGE:?}"
+: "${BUILD_IMAGE_ID:?}" "${BUILD_CHECKOUT:?}" "${BUILD_SCRIPT_SHA256:?}"
 src=/tsuburu
 out=/out
 apk_built="$src/mobile/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
@@ -72,10 +78,20 @@ tar -C "$src/web/dist" -cf "$out/web-dist.tar" .
 ndk="$(sed -n 's/^Pkg.Revision *= *//p' "$NDK_HOME/source.properties")"
 build_tools="$(ls "$ANDROID_HOME/build-tools")"
 tauri_cli="$(npx tauri --version)"
+version="$(node -p 'require(process.argv[1]).version' "$src/mobile/src-tauri/tauri.conf.json")"
+# What made the package besides the source: a later look at a package can
+# then tell which image, which tools and which checkout of them built it.
 {
   echo "commit=$BUILD_COMMIT"
   echo "ref=$BUILD_REF"
+  echo "version=$version"
   echo "image=$BUILD_IMAGE"
+  echo "image-id=$BUILD_IMAGE_ID"
+  echo "checkout=$BUILD_CHECKOUT"
+  echo "build-apk.sh=$BUILD_SCRIPT_SHA256"
+  (cd /tools && sha256sum Dockerfile build-in-container.sh) | while read -r sum name; do
+    echo "$name=$sum"
+  done
   echo "releases=$TSUBURU_RELEASES"
   echo "rustc=$(rustc -V)"
   echo "ndk=$ndk"
@@ -86,5 +102,5 @@ tauri_cli="$(npx tauri --version)"
 } > "$out/BUILD-INFO"
 
 cd "$out"
-sha256sum app-universal-release-unsigned.apk web-dist.tar > SHA256SUMS
+sha256sum app-universal-release-unsigned.apk web-dist.tar BUILD-INFO > SHA256SUMS
 cat SHA256SUMS
