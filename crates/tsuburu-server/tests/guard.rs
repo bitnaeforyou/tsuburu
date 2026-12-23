@@ -489,3 +489,32 @@ async fn a_request_that_names_no_host_at_all_is_not_judged_by_host() {
         assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} absolute URI");
     }
 }
+
+/// An IPv6 address in brackets ends at the bracket; anything after it but a
+/// port makes the host something other than that address.
+#[tokio::test]
+async fn text_after_a_bracketed_address_is_not_ignored() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_reached_by(reach).await;
+        for host in [
+            "[::1]evil.example",
+            "[::1]evil.example:8420",
+            "[::1]:8420x",
+            "[::1]]",
+            "[::1",
+            "[::1]:",
+        ] {
+            let said = read_as(&app, host, "/api/history").await.status();
+            assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} {host}");
+        }
+        for host in ["[::1]:8420", "[::1]"] {
+            let said = read_as(&app, host, "/api/history").await.status();
+            assert_ne!(said, StatusCode::FORBIDDEN, "{reach:?} {host}");
+        }
+    }
+    let (app, _hitomi) = app_reached_by(Reach::Network).await;
+    for host in ["[fe80::1]rebind.example", "[fe80::1]:8420.rebind.example"] {
+        let said = read_as(&app, host, "/api/history").await.status();
+        assert_eq!(said, StatusCode::FORBIDDEN, "{host}");
+    }
+}

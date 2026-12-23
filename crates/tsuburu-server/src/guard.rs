@@ -494,12 +494,25 @@ fn port_of(authority: &str) -> Option<u16> {
 
 /// The host of a `host:port`, without its port and without the brackets an
 /// IPv6 address is written in.
+///
+/// A bracketed address may be followed only by nothing or by `:` and a port
+/// of digits. Anything else is handed back whole, brackets and all, which no
+/// address parses and no [`AllowedHosts`] entry equals, so it is refused.
 fn host_of(authority: &str) -> &str {
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        return match bracketed.split_once(']') {
+            Some((host, "")) => host,
+            Some((host, rest))
+                if rest.strip_prefix(':').is_some_and(|port| {
+                    !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+                }) =>
+            {
+                host
+            }
+            _ => authority,
+        };
+    }
     match authority.rsplit_once(':') {
-        // `[::1]:8420`, and a bare `[::1]`.
-        _ if authority.starts_with('[') => {
-            authority.split(']').next().map_or(authority, |h| &h[1..])
-        }
         Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
         _ => authority,
     }
@@ -531,6 +544,21 @@ mod tests {
         assert!(!reachable_by_name("[::ffff:127.0.0.1]:8420"));
         assert!(!reachable_by_name("192.168.1.5:8420"));
         assert!(!reachable_by_name("[fe80::1]"));
+    }
+
+    #[test]
+    fn a_bracketed_address_is_followed_by_nothing_or_a_port() {
+        assert_eq!(host_of("[::1]"), "::1");
+        assert_eq!(host_of("[::1]:8420"), "::1");
+        for authority in
+            ["[::1]evil.example", "[::1]:8420x", "[::1]]", "[::1", "[::1]:", "[::1]:+80"]
+        {
+            assert_eq!(host_of(authority), authority);
+            assert!(!reachable_by_name(authority), "{authority}");
+            assert!(!is_address_or_localhost(authority), "{authority}");
+            assert!(!is_unspecified(authority), "{authority}");
+        }
+        assert!(!is_unspecified("[::]evil.example"));
     }
 
     #[test]
