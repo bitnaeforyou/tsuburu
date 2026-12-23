@@ -26,22 +26,23 @@ async function fresh() {
   return await import('./traces')
 }
 
+/// The fetch every test starts with: records the call and answers from
+/// `answers`.
+async function serve(url: string, init?: RequestInit): Promise<Response> {
+  const method = init?.method ?? 'GET'
+  calls.push({
+    method,
+    url,
+    body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+  })
+  const path = url.split('?')[0]
+  return (answers[`${method} ${path}`] ?? unavailable)()
+}
+
 beforeEach(() => {
   calls = []
   answers = { 'GET /api/traces': () => json(stored) }
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string, init?: RequestInit) => {
-      const method = init?.method ?? 'GET'
-      calls.push({
-        method,
-        url,
-        body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
-      })
-      const path = url.split('?')[0]
-      return (answers[`${method} ${path}`] ?? unavailable)()
-    }),
-  )
+  vi.stubGlobal('fetch', vi.fn(serve))
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   localStorage.clear()
 })
@@ -173,7 +174,6 @@ describe('a first read that fails', () => {
 
   function failFirstRead() {
     const answer = globalThis.fetch as ReturnType<typeof vi.fn>
-    const real = answer.getMockImplementation()!
     let failed = false
     answer.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === '/api/traces' && !failed) {
@@ -181,7 +181,7 @@ describe('a first read that fails', () => {
         calls.push({ method: 'GET', url, body: undefined })
         throw new TypeError('Failed to fetch')
       }
-      return real(url, init)
+      return serve(url, init)
     })
   }
 
@@ -224,10 +224,11 @@ describe('a first read that fails', () => {
   test('that timed out is tried again too', async () => {
     vi.useFakeTimers()
     const answer = globalThis.fetch as ReturnType<typeof vi.fn>
-    const real = answer.getMockImplementation()!
     let reads = 0
     answer.mockImplementation((url: string, init?: RequestInit) =>
-      url === '/api/traces' && reads++ === 0 ? later(5000, () => json(stored), init) : real(url, init),
+      url === '/api/traces' && reads++ === 0
+        ? later(5000, () => json(stored), init)
+        : serve(url, init),
     )
     const traces = await fresh()
     const done = traces.hydrate()
