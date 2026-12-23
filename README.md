@@ -684,9 +684,9 @@ with; a paid developer account lasts a year.
 <a id="faq-data"></a>
 
 **Where is my data, and how do I back it up or move it?** In the folder under
-[Storage](#storage). For favorites, followed artists and reading progress,
-**Save a copy** in the Settings tab and **Load a copy** on the other machine
-([Backup](#backup)). For everything else (downloads, recognised dialogue,
+[Storage](#storage). For favorites, followed artists, reading progress and
+recent searches, **Save a copy** in the Settings tab and **Load a copy** on the
+other machine ([Backup](#backup)). For everything else (downloads, recognised dialogue,
 imports), stop tsuburu and copy the whole folder: put it in the same
 place on the other machine, or start tsuburu there with `TSUBURU_DATA_DIR` set
 to it. An imported `llm-search-index` directory is not inside that folder; it
