@@ -143,7 +143,7 @@ write_app_key() {
   local source hex
   source="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/crates/tsuburu-update/src/signed.rs"
   [ -r "$source" ] || die "cannot read $source; run this from a checkout of tsuburu."
-  hex="$(awk '/^pub const PUBLISHER: \[u8; 32\] = \[/ { on = 1; next } on && /^\];/ { exit } on' "$source" \
+  hex="$(awk '/^pub(\(crate\))? const PUBLISHER: \[u8; 32\] = \[/ { on = 1; next } on && /^\];/ { exit } on' "$source" \
     | grep -o '0x[0-9a-f][0-9a-f]' | sed 's/^0x//' | tr -d '\n')"
   [ "${#hex}" -eq 64 ] || die "could not read the 32 bytes of PUBLISHER from $source."
   {

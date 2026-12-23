@@ -19,7 +19,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 /// Changing this abandons everyone running an older copy: their update will
 /// refuse a release they cannot verify, which is the right answer and also a
 /// dead end. Losing the other half means the same thing, for the corpus too.
-pub const PUBLISHER: [u8; 32] = [
+pub(crate) const PUBLISHER: [u8; 32] = [
     0x7e, 0xf5, 0x29, 0xbf, 0x94, 0x5a, 0xe8, 0x73, 0x23, 0x1c, 0x5d, 0xe6, 0x2a, 0xdc, 0x58, 0xc3,
     0xed, 0xc3, 0x8d, 0x2c, 0xd9, 0xe8, 0xf3, 0xc2, 0x46, 0xdd, 0xea, 0x86, 0x7a, 0x0d, 0x12, 0x54,
 ];
@@ -107,20 +107,28 @@ impl SignedList {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Made with the key that is kept off this machine's repository, by
-    /// `openssl pkeyutl -sign -rawin`, which is what the release script runs.
-    const SIGNED_LISTING: &[u8] = b"aaaa  tsuburu-x86_64-unknown-linux-gnu.tar.gz\n";
-    const REAL_SIGNATURE: [u8; 64] = [
+/// A list and its signature made with the publisher's key, for tests that
+/// show the key in [`SignedList::verify`] is the publisher's.
+#[cfg(any(test, feature = "test-util"))]
+pub mod vectors {
+    /// A one-line release list.
+    pub const SIGNED_LISTING: &[u8] = b"aaaa  tsuburu-x86_64-unknown-linux-gnu.tar.gz\n";
+    /// [`SIGNED_LISTING`] signed with the key that is kept off this
+    /// machine's repository, by `openssl pkeyutl -sign -rawin`, which is what
+    /// the release script runs.
+    pub const REAL_SIGNATURE: [u8; 64] = [
         0xdf, 0x82, 0x2a, 0x2a, 0x1b, 0xb5, 0x36, 0x68, 0x83, 0x26, 0xc4, 0x36, 0x2d, 0xa9, 0xfd,
         0xd3, 0x7e, 0x03, 0x07, 0x99, 0xdb, 0x55, 0xcf, 0xa2, 0x09, 0x88, 0xed, 0x02, 0x2a, 0x7f,
         0x5a, 0x6d, 0x19, 0xe8, 0x30, 0x1d, 0x53, 0x82, 0xef, 0x88, 0xbe, 0x60, 0x66, 0x69, 0xe3,
         0x65, 0x80, 0x19, 0x88, 0xe0, 0xad, 0x35, 0x48, 0x70, 0x56, 0x65, 0x8a, 0xb9, 0x7f, 0x3c,
         0x83, 0x20, 0xbb, 0x0f,
     ];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vectors::{REAL_SIGNATURE, SIGNED_LISTING};
+    use super::*;
 
     fn list(text: &str) -> SignedList {
         SignedList(text.to_owned())

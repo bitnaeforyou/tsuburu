@@ -344,7 +344,7 @@ fn belongs_to(listing: &SignedList, tag: &str, here: &str) -> Result<String, Upd
 
 /// Where a release's signed list and its signature are, checked before
 /// either is fetched: both and `asset` must be published where releases are.
-fn signed_list_of<'release>(
+fn signed_list_addresses<'release>(
     release: &'release Release,
     asset: &Asset,
 ) -> Result<(&'release str, &'release str), UpdateError> {
@@ -706,7 +706,7 @@ impl Updater {
         asset: &Asset,
         to: &Path,
     ) -> Result<(), UpdateError> {
-        let (sums, signature) = signed_list_of(release, asset)?;
+        let (sums, signature) = signed_list_addresses(release, asset)?;
         let listing = self.body(sums).await?;
         let signed = self.body(signature).await?;
         let listing = SignedList::verify(&listing, &signed)?;
@@ -990,7 +990,7 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
 
     /// An older release's signed files offered under a newer tag.
     #[test]
-    fn a_signed_list_offered_under_another_version_is_refused() {
+    fn a_signed_list_addressesfered_under_another_version_is_refused() {
         assert!(matches!(
             belongs_to(&signed_list(&listing_for("0.6.0")), "v9.9.9", "0.6.17"),
             Err(UpdateError::NotThisVersion(_))
@@ -1139,7 +1139,7 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
     /// The corpus is signed with the same key, and its list names shards
     /// only: it can never be taken as the list of a release.
     #[test]
-    fn a_signed_list_of_corpus_shards_is_no_release() {
+    fn a_signed_list_addresses_corpus_shards_is_no_release() {
         let key = test_key();
         let listing =
             format!("{}  dialogue-0-99999-0123456789abcdef.tsd\n", "0123456789abcdef".repeat(4));
@@ -1185,7 +1185,7 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         let sig = format!("{AT_GITHUB}SHA256SUMS.sig");
         let file = format!("{AT_GITHUB}{LINUX}");
         let release = release_of(&[(SUMS, &sums), (SIGNATURE, &sig), (LINUX, &file)]);
-        let (got_sums, got_sig) = signed_list_of(&release, &release.assets[2]).unwrap();
+        let (got_sums, got_sig) = signed_list_addresses(&release, &release.assets[2]).unwrap();
         assert_eq!((got_sums, got_sig), (sums.as_str(), sig.as_str()));
     }
 
@@ -1193,11 +1193,11 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
     fn each_missing_or_misplaced_part_of_a_release_is_refused_in_order() {
         let sums = format!("{AT_GITHUB}SHA256SUMS");
         let file = format!("{AT_GITHUB}{LINUX}");
-        let away = "https://evil.example/x";
+        let away = "https://elsewhere.example/x";
         let asset = Asset { name: LINUX.into(), browser_download_url: file };
         let elsewhere = Asset { name: LINUX.into(), browser_download_url: away.into() };
         let refusal = |assets: &[(&str, &str)], asset: &Asset| {
-            signed_list_of(&release_of(assets), asset).err()
+            signed_list_addresses(&release_of(assets), asset).err()
         };
 
         // No list at all, even when nothing else is right either.

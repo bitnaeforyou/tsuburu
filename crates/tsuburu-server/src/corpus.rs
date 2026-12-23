@@ -676,7 +676,7 @@ mod tests {
         let server = MockServer::start().await;
         let list = list_of(&shards);
         let listing = serde_json::json!({ "assets": [
-            { "name": SUMS, "browser_download_url": "https://evil.example/SHA256SUMS", "size": list.len() },
+            { "name": SUMS, "browser_download_url": "https://elsewhere.example/SHA256SUMS", "size": list.len() },
             { "name": SIGNATURE, "browser_download_url": format!("{}/dl/{SIGNATURE}", server.uri()), "size": 64 },
         ]});
         Mock::given(method("GET"))
@@ -684,8 +684,12 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(listing))
             .mount(&server)
             .await;
-        let got = world().run(&corpus_at(&server)).await;
+        let copy = world();
+        let got = copy.run(&corpus_at(&server)).await;
         assert!(matches!(got, Err(Refusal::NotOurs(_))), "{got:?}");
+        assert_eq!(fetched(&server, SIGNATURE).await, 0);
+        assert_eq!(shards_fetched(&server).await, 0);
+        assert_eq!(copy.works(), 0);
 
         // The list is fine; the shard it names is somewhere else.
         let server = MockServer::start().await;
@@ -726,10 +730,10 @@ mod tests {
         // them: the list's digest keeps the name's 16 digits and differs in
         // the last one, so only the full digest tells them apart.
         let digest = hex_sha256(&listed.1);
-        let mut forged = digest.clone().into_bytes();
-        forged[63] = if forged[63] == b'0' { b'1' } else { b'0' };
-        let forged = String::from_utf8(forged).unwrap();
-        let list = String::from_utf8(list).unwrap().replace(&digest, &forged).into_bytes();
+        let mut changed = digest.clone().into_bytes();
+        changed[63] = if changed[63] == b'0' { b'1' } else { b'0' };
+        let changed = String::from_utf8(changed).unwrap();
+        let list = String::from_utf8(list).unwrap().replace(&digest, &changed).into_bytes();
         publish_owned(&server, &with_list(&[first.clone(), listed.clone()], &list, signed(&list)))
             .await;
         let world = world();
@@ -791,9 +795,9 @@ mod tests {
         let shards = [shard(0, 7)];
         let world = world();
 
-        let unsigned = MockServer::start().await;
-        publish_owned(&unsigned, &shards).await;
-        assert_eq!(world.run(&corpus_at(&unsigned)).await, Err(Refusal::NoList));
+        let without_list = MockServer::start().await;
+        publish_owned(&without_list, &shards).await;
+        assert_eq!(world.run(&corpus_at(&without_list)).await, Err(Refusal::NoList));
 
         let signed = MockServer::start().await;
         publish_owned(&signed, &signed_release(&shards)).await;
@@ -810,19 +814,12 @@ mod tests {
 
         // A list the publisher signed (the one tsuburu-update's tests carry)
         // verifies; the same list under a test signature does not.
-        const SIGNED_LISTING: &[u8] = b"aaaa  tsuburu-x86_64-unknown-linux-gnu.tar.gz\n";
-        const REAL_SIGNATURE: [u8; 64] = [
-            0xdf, 0x82, 0x2a, 0x2a, 0x1b, 0xb5, 0x36, 0x68, 0x83, 0x26, 0xc4, 0x36, 0x2d, 0xa9,
-            0xfd, 0xd3, 0x7e, 0x03, 0x07, 0x99, 0xdb, 0x55, 0xcf, 0xa2, 0x09, 0x88, 0xed, 0x02,
-            0x2a, 0x7f, 0x5a, 0x6d, 0x19, 0xe8, 0x30, 0x1d, 0x53, 0x82, 0xef, 0x88, 0xbe, 0x60,
-            0x66, 0x69, 0xe3, 0x65, 0x80, 0x19, 0x88, 0xe0, 0xad, 0x35, 0x48, 0x70, 0x56, 0x65,
-            0x8a, 0xb9, 0x7f, 0x3c, 0x83, 0x20, 0xbb, 0x0f,
-        ];
+        use tsuburu_update::signed::vectors::{REAL_SIGNATURE, SIGNED_LISTING};
         assert!((source.verify)(SIGNED_LISTING, &REAL_SIGNATURE).is_ok());
         assert!((source.verify)(SIGNED_LISTING, &signed(SIGNED_LISTING)).is_err());
 
         assert!((source.published_at)("https://github.com/o/r/releases/download/corpus/x.tsd"));
-        assert!(!(source.published_at)("https://evil.example/x.tsd"));
+        assert!(!(source.published_at)("https://elsewhere.example/x.tsd"));
         assert!(!(source.published_at)("http://github.com/x.tsd"));
         assert!(!(source.published_at)("http://127.0.0.1:8080/x.tsd"));
     }
