@@ -17,8 +17,11 @@ if [ "${1:-}" != inner ]; then
   set +e
   timeout -k 60 90m "$0" inner 2>&1 | tee /out/build.log
   status="${PIPESTATUS[0]}"
+  # timeout says 124 when the TERM ended the run; 137 is a KILL, which is
+  # either its grace minute running out or the kernel's out-of-memory killer.
   case "$status" in
-    124|137) echo "the build ran out of its 90 minutes" | tee -a /out/build.log ;;
+    124) echo "the build ran out of its 90 minutes" | tee -a /out/build.log ;;
+    137) echo "the build was killed (time limit grace or out of memory)" | tee -a /out/build.log ;;
   esac
   exit "$status"
 fi
