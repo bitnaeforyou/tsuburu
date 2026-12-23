@@ -336,12 +336,13 @@ check_leaks() {
 
 # Unpacked into the stage first, so a bad archive leaves web/dist as it was.
 unpack_web() {
-  local entries
+  local entries names
   entries="$(tar -tvf "$stage/out/web-dist.tar")" || die "could not read web-dist.tar"
+  names="$(tar -tf "$stage/out/web-dist.tar")" || die "could not read web-dist.tar"
   if grep -Evq '^[-d]' <<< "$entries"; then
     die "web-dist.tar holds something other than files and folders"
   fi
-  if tar -tf "$stage/out/web-dist.tar" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  if grep -Eq '(^/|(^|/)\.\.(/|$))' <<< "$names"; then
     die "web-dist.tar holds a path outside web/dist"
   fi
   mkdir "$stage/dist"
