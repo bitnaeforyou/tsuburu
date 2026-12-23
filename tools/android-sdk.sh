@@ -1,10 +1,11 @@
 # Sourced, not run: the Android SDK and the JDK its tools are written in.
 #
-# Both the build and the publish need these, and neither failure says what is
-# wrong. macOS ships a /usr/bin/java whose only purpose is to report that no
-# Java is installed, so gradle and apksigner both die with "Unable to locate a
-# Java Runtime" while java sits on the path - and Homebrew's JDK is keg-only,
-# never linked, which leaves the stub winning.
+# The publish needs these to sign (the build itself runs on a build server
+# now, in its own image), and a missing one is not said plainly. macOS ships a
+# /usr/bin/java whose only purpose is to report that no Java is installed, so
+# apksigner dies with "Unable to locate a Java Runtime" while java sits on the
+# path - and Homebrew's JDK is keg-only, never linked, which leaves the stub
+# winning.
 #
 # JDK 21 rather than the newest installed: the Android gradle plugin refuses a
 # JDK newer than the one it was tested against.

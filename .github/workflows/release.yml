@@ -19,9 +19,9 @@ jobs:
   # for a public one's runners - a macOS minute on the private side is charged
   # as ten. So everything that only needs a compiler is built over there. The
   # Android package is not built in CI at all: its signing key never leaves
-  # the maintainer's machine. tools/build-apk.sh builds it on a build server
-  # the maintainer controls, and tools/publish-release.sh signs and uploads it
-  # from the machine that holds the key.
+  # the maintainer's machine. tools/build-apk.sh builds it unsigned on a build
+  # server the maintainer controls, and tools/publish-release.sh signs and
+  # uploads it from the machine that holds the key.
   where:
     runs-on: ubuntu-latest
     outputs:
