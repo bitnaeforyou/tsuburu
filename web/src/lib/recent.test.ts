@@ -1,20 +1,19 @@
 /// Recent searches are held for the server, never in the page's storage.
 
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi, type MockInstance } from 'vitest'
 import { forget, recent, remember } from './recent'
 
-const storage = [
-  vi.spyOn(Storage.prototype, 'getItem'),
-  vi.spyOn(Storage.prototype, 'setItem'),
-  vi.spyOn(Storage.prototype, 'removeItem'),
-]
+/// Made for each test: the config restores every spy before the next one.
+let storage: MockInstance[] = []
 
-beforeEach(() => forget())
+beforeEach(() => {
+  storage = (['getItem', 'setItem', 'removeItem'] as const).map((method) =>
+    vi.spyOn(Storage.prototype, method),
+  )
+  forget()
+})
 afterEach(() => {
-  for (const spy of storage) {
-    expect(spy).not.toHaveBeenCalled()
-    spy.mockClear()
-  }
+  for (const spy of storage) expect(spy).not.toHaveBeenCalled()
 })
 
 describe('recent searches', () => {
