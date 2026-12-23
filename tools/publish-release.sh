@@ -11,7 +11,8 @@
 #   tools/publish-release.sh v0.4.0 owner/repo
 #
 # Run it after the build that makes everything else has finished, and after
-# `tools/build-apk.sh build`, which leaves the unsigned APK where this looks.
+# `tools/build-apk.sh build`, which leaves the unsigned APK where this looks,
+# with the BUILD-INFO beside it that has to name this tag's commit and version.
 #
 # Push the tag to origin only. Pushing it to the mirror as well uploads the
 # commits as they are written here - name and address and all - into the public
@@ -122,6 +123,36 @@ check_source() {
   [ "$remote_tree" = "$local_tree" ] || {
     echo "$tag on $repo (commit $commit) holds tree $remote_tree," >&2
     echo "but $tag here holds tree $local_tree: the release was not built from this source." >&2
+    return 1
+  }
+}
+
+# Stops unless the BUILD-INFO that tools/build-apk.sh keeps beside the APK
+# ($1) says it was built from the commit $tag points at in this checkout and
+# carries $tag's version. The package is built on another machine now, so
+# that record is all that tells it apart from an older build still lying
+# here, or one of another commit.
+check_build_info() {
+  local info="$1" tag_commit built_commit built_version
+  [ -f "$info" ] || {
+    echo "no BUILD-INFO beside $unsigned, so nothing says what it was built from." >&2
+    echo "build it with tools/build-apk.sh build $tag, then run this again." >&2
+    return 1
+  }
+  tag_commit="$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" || {
+    echo "$tag is not a tag in this checkout; run this from the checkout the release was tagged in" >&2
+    return 1
+  }
+  built_commit="$(sed -n 's/^commit=//p' "$info")"
+  built_version="$(sed -n 's/^version=//p' "$info")"
+  [ "$built_commit" = "$tag_commit" ] || {
+    echo "the APK was built from ${built_commit:-an unknown commit}, but $tag is $tag_commit." >&2
+    echo "build it again with tools/build-apk.sh build $tag, then run this again." >&2
+    return 1
+  }
+  [ "$built_version" = "$version" ] || {
+    echo "the APK was built as version ${built_version:-unknown}, not $version." >&2
+    echo "build it again with tools/build-apk.sh build $tag, then run this again." >&2
     return 1
   }
 }
@@ -244,6 +275,7 @@ done
 # Before the slow checks below, so a forgotten Android build is said at once.
 unsigned="$(find mobile/src-tauri/gen/android -name '*-unsigned.apk' -print -quit)"
 [ -n "$unsigned" ] || { echo "no built APK; run the android build first" >&2; exit 1; }
+check_build_info "$(dirname "$unsigned")/BUILD-INFO"
 
 # --- that the release build made what the release holds ---
 #
