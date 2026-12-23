@@ -407,12 +407,13 @@ jobs:
           ```
 
           That shows a download arrived intact, not who made it. For a file
-          built on GitHub, which is every file here but the Android package,
-          GitHub's `gh` command can also show that it came from this
-          project's own release build:
+          built on GitHub, which is every download in the table above but the
+          Android package, GitHub's `gh` command can also show that it came
+          from this project's own release build:
 
           ```
-          gh attestation verify <file> --repo ${{ github.repository }}
+          gh attestation verify <file> --repo ${{ github.repository }} \
+            --signer-workflow ${{ github.repository }}/.github/workflows/release.yml
           ```
 
           </details>
@@ -470,12 +471,13 @@ jobs:
           ```
 
           이것으로는 파일이 온전히 왔는지만 알 수 있고, 누가 만들었는지는 알
-          수 없습니다. Android 패키지를 뺀 나머지 파일은 GitHub에서 빌드한
-          것이라, GitHub의 `gh` 명령으로 이 프로젝트의 릴리스 빌드에서
+          수 없습니다. 위 표의 파일 중 Android 패키지를 뺀 나머지는 GitHub에서
+          빌드한 것이라, GitHub의 `gh` 명령으로 이 프로젝트의 릴리스 빌드에서
           만들어졌는지도 확인할 수 있습니다:
 
           ```
-          gh attestation verify <파일> --repo ${{ github.repository }}
+          gh attestation verify <파일> --repo ${{ github.repository }} \
+            --signer-workflow ${{ github.repository }}/.github/workflows/release.yml
           ```
 
           </details>
