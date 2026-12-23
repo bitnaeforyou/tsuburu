@@ -11,7 +11,7 @@
 #   tools/publish-release.sh v0.4.0 owner/repo
 #
 # Run it after the build that makes everything else has finished, and after
-# `npx tauri android build --target aarch64 --apk` in mobile/.
+# `tools/build-apk.sh build`, which leaves the unsigned APK where this looks.
 #
 # Push the tag to origin only. Pushing it to the mirror as well uploads the
 # commits as they are written here - name and address and all - into the public
