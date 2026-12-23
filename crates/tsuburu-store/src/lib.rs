@@ -2856,4 +2856,72 @@ mod tests {
         let error = Store::open(&library).err().unwrap();
         assert!(error.to_string().contains("library.redb was written by a newer"), "{error}");
     }
+
+    /// How the program ended after a launch.
+    #[derive(Debug, Clone, Copy)]
+    enum Ending {
+        /// Closed, so redb saved its allocator state on the way out.
+        Closed,
+        /// Killed, as a phone ends an app: the files are left as the last
+        /// commit wrote them.
+        Killed,
+    }
+
+    /// The size of `library.redb` after each of `launches` opens of a
+    /// library the history move has just rebuilt, each running `during`
+    /// before ending as `ending` says.
+    fn library_sizes(launches: usize, ending: Ending, during: impl Fn(&Store)) -> Vec<u64> {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
+        let history = dir.path().join(HISTORY_FILE);
+        let size = |path: &Path| std::fs::metadata(path).unwrap().len();
+        (0..launches)
+            .map(|_| {
+                let store = Store::open(&library).unwrap();
+                during(&store);
+                match ending {
+                    Ending::Closed => drop(store),
+                    Ending::Killed => {
+                        let library_bytes = std::fs::read(&library).unwrap();
+                        let history_bytes = std::fs::read(&history).unwrap();
+                        drop(store);
+                        std::fs::write(&library, library_bytes).unwrap();
+                        std::fs::write(&history, history_bytes).unwrap();
+                    }
+                }
+                size(&library)
+            })
+            .collect()
+    }
+
+    /// What a launch writes besides opening: a page read, a page of cards
+    /// drawn again and a setting changed. The same rows each time, so the
+    /// data does not grow and neither should the file.
+    fn a_session(store: &Store) {
+        store.record_progress(summary(7), 3).unwrap();
+        let at = now_millis();
+        let cards: Vec<(i32, String)> =
+            (100..125).map(|id| (id, format!(r#"{{"at":{at},"card":{{"id":{id}}}}}"#))).collect();
+        store.remember_cards(cards.iter().map(|(id, card)| (*id, card.as_str()))).unwrap();
+        store.set_hidden_tags(&["yaoi".into(), format!("t{at}")]).unwrap();
+    }
+
+    /// redb grows a file once after it is rebuilt (on the Android emulator
+    /// 3,686,400 to 6,836,224 bytes), when saving its allocator state no
+    /// longer fits the free space. It must not keep growing launch after
+    /// launch, which would push the phone's system backup past its limit.
+    #[test]
+    fn the_library_file_stops_growing_after_the_second_launch() {
+        const LAUNCHES: usize = 6;
+        for ending in [Ending::Closed, Ending::Killed] {
+            let opened = library_sizes(LAUNCHES, ending, |_| {});
+            let used = library_sizes(LAUNCHES, ending, a_session);
+            for sizes in [&opened, &used] {
+                assert!(
+                    sizes[2..].iter().all(|size| *size <= sizes[1]),
+                    "{ending:?}: grew after the second launch: {sizes:?}"
+                );
+            }
+        }
+    }
 }
