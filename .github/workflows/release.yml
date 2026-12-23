@@ -40,9 +40,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # macos-26 rather than macos-latest: in the last three releases the
+        # macos-latest jobs sat unassigned until cancelled, while the iOS job
+        # on macos-26 got a runner every time. The Intel build stays a
+        # cross-compile on Apple silicon.
+        #
+        # The deployment targets are rustc's own defaults, which the binary
+        # has always declared. Named, because without them `cc` builds ring's
+        # C code for the runner's SDK version, so a newer runner would quietly
+        # raise what those objects need.
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: macos-26, target: aarch64-apple-darwin, macos-deployment-target: '11.0' }
+          - { os: macos-26, target: x86_64-apple-darwin, macos-deployment-target: '10.12' }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
@@ -69,6 +78,7 @@ jobs:
       - run: cargo build --release --locked -p tsuburu --target ${{ matrix.target }}
         env:
           TSUBURU_RELEASES: ${{ github.repository }}
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos-deployment-target }}
 
       # Packed so that someone who has never opened a terminal can start it:
       # zip on macOS and Windows, which both unpack on a double-click, and a
@@ -86,7 +96,7 @@ jobs:
               cp packaging/START-HERE-windows.txt "dist/$name/START-HERE.txt"
               (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
               ;;
-            macos-latest)
+            macos-26)
               cp "target/${{ matrix.target }}/release/tsuburu" "dist/$name/"
               cp "packaging/start-macos.command" "dist/$name/Start tsuburu.command"
               cp packaging/START-HERE-macos.txt "dist/$name/START-HERE.txt"
