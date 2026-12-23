@@ -575,3 +575,22 @@ async fn a_colon_with_no_port_after_it_is_refused() {
         }
     }
 }
+
+/// With no `Host`, the request line's authority is judged like one, so a
+/// request naming this machine there gets through.
+#[tokio::test]
+async fn a_request_line_naming_this_machine_is_taken_without_a_host() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_reached_by(reach).await;
+        for uri in ["http://127.0.0.1:8420/api/history", "http://[::1]:8420/api/history"] {
+            let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let said = app.clone().oneshot(request).await.unwrap().status();
+            assert_ne!(said, StatusCode::FORBIDDEN, "{reach:?} {uri}");
+        }
+    }
+    let (app, _hitomi) = app_reached_by(Reach::Network).await;
+    let request =
+        Request::builder().uri("http://192.168.1.5:8420/api/history").body(Body::empty()).unwrap();
+    let said = app.oneshot(request).await.unwrap().status();
+    assert_ne!(said, StatusCode::FORBIDDEN);
+}
