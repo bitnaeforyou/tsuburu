@@ -12,7 +12,8 @@
 #
 # Run it after the build that makes everything else has finished, and after
 # `tools/build-apk.sh build`, which leaves the unsigned APK where this looks,
-# with the BUILD-INFO beside it that has to name this tag's commit and version.
+# with the BUILD-INFO beside it that has to name this tag, its commit and
+# version, and the APK's digest.
 #
 # Push the tag to origin only. Pushing it to the mirror as well uploads the
 # commits as they are written here - name and address and all - into the public
@@ -128,31 +129,50 @@ check_source() {
 }
 
 # Stops unless the BUILD-INFO that tools/build-apk.sh keeps beside the APK
-# ($1) says it was built from the commit $tag points at in this checkout and
-# carries $tag's version. The package is built on another machine now, so
+# ($1) says it was built from $tag itself, from the commit $tag points at in
+# this checkout, carries $tag's version, and records the digest of the very
+# APK about to be signed. The package is built on another machine now, so
 # that record is all that tells it apart from an older build still lying
-# here, or one of another commit.
+# here, one of another commit, or one by commit, which skips the checks
+# build-apk.sh makes on a tag.
 check_build_info() {
-  local info="$1" tag_commit built_commit built_version
+  local info="$1" tag_commit built_ref built_commit built_version built_sum held
+  local again="build it again with tools/build-apk.sh build $tag $repo, then run this again."
   [ -f "$info" ] || {
     echo "no BUILD-INFO beside $unsigned, so nothing says what it was built from." >&2
-    echo "build it with tools/build-apk.sh build $tag, then run this again." >&2
+    echo "build it with tools/build-apk.sh build $tag $repo, then run this again." >&2
     return 1
   }
   tag_commit="$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" || {
     echo "$tag is not a tag in this checkout; run this from the checkout the release was tagged in" >&2
     return 1
   }
+  built_ref="$(sed -n 's/^ref=//p' "$info")"
   built_commit="$(sed -n 's/^commit=//p' "$info")"
   built_version="$(sed -n 's/^version=//p' "$info")"
+  built_sum="$(sed -n 's/^apk-sha256=//p' "$info")"
+  [ "$built_ref" = "$tag" ] || {
+    echo "the APK was built from ${built_ref:-an unknown ref}, not from the tag $tag;" >&2
+    echo "a build by commit skips the checks build-apk.sh makes on a tag." >&2
+    echo "$again" >&2
+    return 1
+  }
   [ "$built_commit" = "$tag_commit" ] || {
     echo "the APK was built from ${built_commit:-an unknown commit}, but $tag is $tag_commit." >&2
-    echo "build it again with tools/build-apk.sh build $tag, then run this again." >&2
+    echo "$again" >&2
     return 1
   }
   [ "$built_version" = "$version" ] || {
     echo "the APK was built as version ${built_version:-unknown}, not $version." >&2
-    echo "build it again with tools/build-apk.sh build $tag, then run this again." >&2
+    echo "$again" >&2
+    return 1
+  }
+  held="$(shasum -a 256 "$unsigned")"
+  held="${held%% *}"
+  [ "$built_sum" = "$held" ] || {
+    echo "$unsigned comes to $held, but its BUILD-INFO records ${built_sum:-no digest}:" >&2
+    echo "the two are not from the same build." >&2
+    echo "$again" >&2
     return 1
   }
 }

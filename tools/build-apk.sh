@@ -324,6 +324,16 @@ fetch_output() {
   [ "$built_commit" = "$commit" ] || die "the build on the server is of ${built_commit:-an unknown commit}, not $commit"
 }
 
+# Writes the checked APK's digest into its BUILD-INFO, so publish-release.sh
+# signs only the very bytes this record describes: the commit and version in
+# it say nothing about which file lies beside it.
+record_apk_digest() {
+  local info="$stage/out/BUILD-INFO" apk_sum
+  grep -q '^apk-sha256=' "$info" && die "BUILD-INFO of the build already records an APK digest; it was not written by build-in-container.sh"
+  apk_sum="$(shasum -a 256 "$stage/out/$apk_name")"
+  echo "apk-sha256=${apk_sum%% *}" >> "$info"
+}
+
 # The server's own names must not travel to everyone who installs the
 # package; the container cannot see them, so only this side can look.
 check_leaks() {
@@ -355,13 +365,16 @@ unpack_web() {
 # checks BUILD-INFO beside the APK against the tag it publishes.
 place_output() {
   mkdir -p "$(dirname "$apk_path")"
-  find "$apk_dir" -name '*-unsigned.apk' -delete
+  find "$apk_dir" \( -name '*-unsigned.apk' -o -name BUILD-INFO \) -delete
+  # The record goes in before the package it describes: a run stopped part
+  # way leaves a BUILD-INFO with no APK, which publish-release.sh refuses,
+  # and never an APK beside an older BUILD-INFO.
+  mv "$stage/out/BUILD-INFO" "$(dirname "$apk_path")/BUILD-INFO"
   if [ -e "$here/web/dist" ]; then
     mv "$here/web/dist" "$stage/old-dist"
   fi
   mv "$stage/dist" "$here/web/dist"
   mv "$stage/out/$apk_name" "$apk_path"
-  mv "$stage/out/BUILD-INFO" "$(dirname "$apk_path")/BUILD-INFO"
   cat "$(dirname "$apk_path")/BUILD-INFO"
   shasum -a 256 "$apk_path"
 }
@@ -447,6 +460,7 @@ fi
 
 finish_job
 fetch_output
+record_apk_digest
 check_leaks
 unpack_web
 place_output
