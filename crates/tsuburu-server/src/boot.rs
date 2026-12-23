@@ -83,14 +83,14 @@ pub async fn assemble(cfg: Config) -> Result<Arc<AppState>, BootError> {
             }
             Err(err) => tracing::warn!(%err, "downloads are disabled"),
         }
-        let keywords = dir.join("keywords.redb");
+        let keywords = dir.join(tsuburu_store::KEYWORDS_FILE);
         if keywords.is_file() {
             match tsuburu_keywords::KeywordStore::open(&keywords) {
                 Ok(keywords) => state = state.with_keywords(Arc::new(keywords)),
                 Err(err) => tracing::warn!(%err, "keywords are unavailable"),
             }
         }
-        let meta = dir.join("meta.redb");
+        let meta = dir.join(tsuburu_store::META_SNAPSHOT_FILE);
         if meta.is_file() {
             match tsuburu_meta::MetaStore::open(&meta) {
                 Ok(opened) => {
@@ -129,7 +129,7 @@ pub async fn assemble(cfg: Config) -> Result<Arc<AppState>, BootError> {
 fn shards_dir(data: &std::path::Path) -> std::path::PathBuf {
     match tsuburu_host::cache_dir() {
         Some(cache) => cache.join("shards"),
-        None => data.join("shards"),
+        None => data.join(tsuburu_store::SHARDS_DIR),
     }
 }
 
@@ -140,7 +140,8 @@ fn shards_dir(data: &std::path::Path) -> std::path::PathBuf {
 /// pictures needs recognition, and that is [`open_grinder`].
 fn open_dialogue() -> Option<Arc<tsuburu_dialogue::DialogueStore>> {
     let opened = tsuburu_store::data_dir().map_err(|e| e.to_string()).and_then(|dir| {
-        tsuburu_dialogue::DialogueStore::open(dir.join("dialogue.redb")).map_err(|e| e.to_string())
+        tsuburu_dialogue::DialogueStore::open(dir.join(tsuburu_store::DIALOGUE_FILE))
+            .map_err(|e| e.to_string())
     });
     match opened {
         Ok(dialogue) => {

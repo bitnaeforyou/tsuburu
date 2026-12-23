@@ -18,6 +18,12 @@ const GALLERIES: TableDefinition<i32, &str> = TableDefinition::new("galleries");
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 const SCHEMA_VERSION: &str = "1";
 
+/// The database's file name in the directory [`DownloadStore::open`] is given.
+pub const DATABASE_FILE: &str = "downloads.redb";
+
+/// The folder the pages are kept in, beside [`DATABASE_FILE`].
+pub const IMAGES_DIR: &str = "images";
+
 #[derive(Debug, thiserror::Error)]
 pub enum DownloadError {
     #[error("could not open the downloads database: {0}")]
@@ -151,10 +157,10 @@ impl DownloadStore {
     /// `dir` holds the database and an `images` directory beside it.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, DownloadError> {
         let dir = dir.as_ref().to_path_buf();
-        let images = dir.join("images");
+        let images = dir.join(IMAGES_DIR);
         std::fs::create_dir_all(&images)
             .map_err(|e| DownloadError::Io(images.clone(), e.to_string()))?;
-        let file = open_private(&dir.join("downloads.redb"))
+        let file = open_private(&dir.join(DATABASE_FILE))
             .map_err(|e| DownloadError::Open(e.to_string()))?;
         let db = Database::builder()
             .create_file(file)

@@ -155,7 +155,7 @@ async fn main() -> Result<()> {
         }
 
         Command::ExportCorpus { dir, background_only } => {
-            let path = tsuburu_store::data_dir()?.join("dialogue.redb");
+            let path = tsuburu_store::data_dir()?.join(tsuburu_store::DIALOGUE_FILE);
             let store = tsuburu_dialogue::DialogueStore::open(&path)
                 .map_err(|e| anyhow::anyhow!("{e} (is the server running? stop it first)"))?;
             std::fs::create_dir_all(&dir)
@@ -186,7 +186,7 @@ async fn main() -> Result<()> {
         }
 
         Command::ImportArtifact { dir } => {
-            let path = tsuburu_store::data_dir()?.join("dialogue.redb");
+            let path = tsuburu_store::data_dir()?.join(tsuburu_store::DIALOGUE_FILE);
             let store = tsuburu_dialogue::DialogueStore::open(&path)
                 .map_err(|e| anyhow::anyhow!("{e} (is the server running? stop it first)"))?;
             let reader = tsuburu_dialogue::artifact::ChunkReader::open(&dir)?;
@@ -217,7 +217,7 @@ async fn main() -> Result<()> {
         }
 
         Command::ImportMeta { db, all } => {
-            let path = tsuburu_store::data_dir()?.join("meta.redb");
+            let path = tsuburu_store::data_dir()?.join(tsuburu_store::META_SNAPSHOT_FILE);
             let store = tsuburu_meta::MetaStore::open(&path)
                 .map_err(|e| anyhow::anyhow!("{e} (is the server running? stop it first)"))?;
             let started = Instant::now();
@@ -231,7 +231,7 @@ async fn main() -> Result<()> {
         }
 
         Command::ImportKeywords { csv } => {
-            let path = tsuburu_store::data_dir()?.join("keywords.redb");
+            let path = tsuburu_store::data_dir()?.join(tsuburu_store::KEYWORDS_FILE);
             let store = tsuburu_keywords::KeywordStore::open(&path)
                 .map_err(|e| anyhow::anyhow!("{e} (is the server running? stop it first)"))?;
             let started = Instant::now();

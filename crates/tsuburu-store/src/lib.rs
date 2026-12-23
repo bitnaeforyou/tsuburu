@@ -49,6 +49,24 @@ pub const HISTORY_SET_ASIDE_DIR: &str = "history-set-aside";
 /// Added to the library's file name for the copy a rebuild writes.
 const REBUILD_SUFFIX: &str = ".rebuild";
 
+/// The dialogue index, beside the library. Rebuilt from pages or from a
+/// published corpus, and it can reach gigabytes.
+pub const DIALOGUE_FILE: &str = "dialogue.redb";
+
+/// The keyword index, beside the library. Rebuilt from the metadata.
+pub const KEYWORDS_FILE: &str = "keywords.redb";
+
+/// The metadata snapshot, beside the library. Fetched or imported again.
+pub const META_SNAPSHOT_FILE: &str = "meta.redb";
+
+/// The folder the embedding model is kept in, beside the library. Several
+/// gigabytes, fetched again when it is switched on.
+pub const MODEL_DIR: &str = "model";
+
+/// The folder exported dialogue files are written to when the platform
+/// gives no cache directory to stage them in.
+pub const SHARDS_DIR: &str = "shards";
+
 /// Files and folders in the data directory a phone's own system backup and
 /// device transfer leave out, so they leave out reading history. The Android
 /// rules in `mobile/src-tauri/gen/android` list the same names, and the iOS
