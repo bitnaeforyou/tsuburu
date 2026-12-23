@@ -1,0 +1,46 @@
+# Shard file names the published corpus may list, read by the Rust test of
+# Shard::parse_file_name and by the dry run of tools/sign-corpus.sh, so the
+# app and the signer accept exactly the same names.
+#
+# Grammar: dialogue-<first>-<last>-<hash>.tsd, where <first> and <last> are
+# ASCII decimal digits with no sign and no leading zero (a lone 0 is fine),
+# each at most 2147483647, <first> not above <last>, and <hash> is exactly 16
+# lowercase hex digits. Nothing before or after.
+#
+# Each line is "ok <name>" or "no <name>"; a name runs to the end of the line.
+ok dialogue-0-99999-0123456789abcdef.tsd
+ok dialogue-100000-199999-fedcba9876543210.tsd
+ok dialogue-4200000-4299999-00000000000000ff.tsd
+ok dialogue-7-7-aaaaaaaaaaaaaaaa.tsd
+ok dialogue-0-2147483647-0123456789abcdef.tsd
+ok dialogue-2147483647-2147483647-0123456789abcdef.tsd
+no dialogue-0-2147483648-0123456789abcdef.tsd
+no dialogue-0-9999999999-0123456789abcdef.tsd
+no dialogue-0-21474836470-0123456789abcdef.tsd
+no dialogue-200-100-0123456789abcdef.tsd
+no dialogue-+0-99999-0123456789abcdef.tsd
+no dialogue--1-99999-0123456789abcdef.tsd
+no dialogue-00-99999-0123456789abcdef.tsd
+no dialogue-0-099999-0123456789abcdef.tsd
+no dialogue--99999-0123456789abcdef.tsd
+no dialogue-0--0123456789abcdef.tsd
+no dialogue-0-99999-0123456789ABCDEF.tsd
+no dialogue-0-99999-0123456789abcde.tsd
+no dialogue-0-99999-0123456789abcdef0.tsd
+no dialogue-0-99999-0123456789abcdeg.tsd
+no dialogue-0-99999-0123456789abcdef.TSD
+no dialogue-0-99999-0123456789abcdef.tsd.zip
+no dialogue-0-99999-0123456789abcdef
+no dialogue-0-99999-1-0123456789abcdef.tsd
+no Dialogue-0-99999-0123456789abcdef.tsd
+no xdialogue-0-99999-0123456789abcdef.tsd
+no dir/dialogue-0-99999-0123456789abcdef.tsd
+no dialogue-0-99999-0123456789abcdef.tsd 
+no  dialogue-0-99999-0123456789abcdef.tsd
+no dialogue-0 -99999-0123456789abcdef.tsd
+no dialogue-٣-99999-0123456789abcdef.tsd
+no dialogue-0-９９９９９-0123456789abcdef.tsd
+no tsuburu-9.9.9.apk
+no SHA256SUMS
+no SHA256SUMS.sig
+no 

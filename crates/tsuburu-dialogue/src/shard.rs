@@ -154,6 +154,30 @@ impl Shard {
         format!("dialogue-{}-{}-{}.tsd", self.first_id, self.last_id, short_hash(encoded))
     }
 
+    /// Reads a name [`Shard::file_name`] writes, refusing every other.
+    ///
+    /// The grammar is `dialogue-<first>-<last>-<hash>.tsd`: `<first>` and
+    /// `<last>` are ASCII decimal digits with no sign and no leading zero (a
+    /// lone `0` is fine), each at most [`i32::MAX`], `<first>` not above
+    /// `<last>`, and `<hash>` is exactly 16 lowercase hex digits. Nothing
+    /// comes before or after. `tools/sign-corpus.sh` checks the same grammar
+    /// before it signs a list of shards, and both are tested against
+    /// `tools/testdata/shard-names.txt`.
+    pub fn parse_file_name(name: &str) -> Option<ShardName<'_>> {
+        let rest = name.strip_prefix("dialogue-")?.strip_suffix(".tsd")?;
+        let mut parts = rest.split('-');
+        let first_id = id_in_name(parts.next()?)?;
+        let last_id = id_in_name(parts.next()?)?;
+        let hash = parts.next()?;
+        let is_hash =
+            hash.len() == 16 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        (parts.next().is_none() && is_hash && first_id <= last_id).then_some(ShardName {
+            first_id,
+            last_id,
+            hash,
+        })
+    }
+
     /// Refuses a file whose contents do not match the hash in its name.
     pub fn decode_named(name: &str, bytes: &[u8]) -> Result<Self, ShardError> {
         let expected = name
@@ -165,6 +189,24 @@ impl Shard {
         }
         Self::decode(bytes)
     }
+}
+
+/// What a shard's file name says: its range, and the first 16 hex digits of
+/// the SHA-256 of its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShardName<'name> {
+    pub first_id: i32,
+    pub last_id: i32,
+    pub hash: &'name str,
+}
+
+/// One id as a file name writes it: digits only, no sign, no leading zero.
+/// `str::parse` alone would also take a `+`.
+fn id_in_name(digits: &str) -> Option<i32> {
+    let canonical = !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'));
+    canonical.then(|| digits.parse().ok()).flatten()
 }
 
 /// Refuses unpacked shard JSON past [`UNPACKED_LIMIT`], [`MAX_STRINGS`] or
@@ -395,6 +437,39 @@ mod tests {
         let last = tampered.len() - 1;
         tampered[last] ^= 0xff;
         assert!(matches!(Shard::decode_named(&name, &tampered), Err(ShardError::HashMismatch)));
+    }
+
+    /// Shared with the signing script, so the two read names the same way.
+    const NAMES: &str = include_str!("../../../tools/testdata/shard-names.txt");
+
+    #[test]
+    fn a_shard_name_is_read_exactly_as_the_signer_reads_it() {
+        let mut checked = 0;
+        for line in NAMES.lines().filter(|line| !line.starts_with('#') && !line.is_empty()) {
+            let (kind, name) = (&line[..2], &line[3..]);
+            let parsed = Shard::parse_file_name(name);
+            match kind {
+                "ok" => assert!(parsed.is_some(), "should be read: {name:?}"),
+                "no" => assert!(parsed.is_none(), "should be refused: {name:?}"),
+                other => panic!("unknown kind {other:?} in {line:?}"),
+            }
+            checked += 1;
+        }
+        assert!(checked > 30, "only {checked} names were read");
+    }
+
+    #[test]
+    fn a_shard_name_says_its_range_and_hash() {
+        let shard = sample();
+        let bytes = shard.encode().unwrap();
+        let name = shard.file_name(&bytes);
+        let parsed = Shard::parse_file_name(&name).unwrap();
+        assert_eq!((parsed.first_id, parsed.last_id), (1000, 1999));
+        assert_eq!(parsed.hash, &name["dialogue-1000-1999-".len()..name.len() - 4]);
+        // Names that cannot sit on one line of the shared file.
+        assert!(Shard::parse_file_name("dialogue-0-1-0123456789abcdef.tsd\n").is_none());
+        assert!(Shard::parse_file_name("dialogue-0-1-0123456789abcdef.tsd\r").is_none());
+        assert!(Shard::parse_file_name("dialogue-0\t-1-0123456789abcdef.tsd").is_none());
     }
 
     #[test]

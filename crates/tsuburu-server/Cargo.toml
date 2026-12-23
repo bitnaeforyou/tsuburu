@@ -28,6 +28,8 @@ tracing = { workspace = true }
 quick_cache = "0.6"
 getrandom = "0.3"
 subtle = "2"
+sha2 = "0.11"
+thiserror = { workspace = true }
 # `debug-embed` so a debug build carries the frontend too. Without it
 # rust-embed reads the files off disk at runtime, which is invisible on a
 # desktop and on an iOS simulator - both can see the path it was built
@@ -46,3 +48,6 @@ tsuburu-downloads = { path = "../tsuburu-downloads" }
 tsuburu-dialogue = { path = "../tsuburu-dialogue" }
 tsuburu-ocr = { path = "../tsuburu-ocr" }
 tsuburu-embed = { path = "../tsuburu-embed", features = ["fake"] }
+# Signs test lists with a throwaway key; the program itself never signs.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+tsuburu-update = { path = "../tsuburu-update", features = ["test-util"] }
