@@ -275,7 +275,9 @@ keys="${TSUBURU_SIGNING_DIR:-$HOME/.tsuburu-signing}"
 # carries a list of its shards signed with the release key, so nothing is
 # published while that list is missing or does not verify. First, because
 # nothing here depends on it and a missing list is fixed without a rebuild.
-"$(cd "$(dirname "$0")" && pwd)/sign-corpus.sh" verify "$repo" || {
+# TSUBURU_CORPUS_GATE makes it refuse the test key, so this checks with the
+# app's key whatever the shell holds.
+TSUBURU_CORPUS_GATE=1 "$(cd "$(dirname "$0")" && pwd)/sign-corpus.sh" verify "$repo" || {
   echo "the corpus release on $repo has no valid signed list." >&2
   echo "run tools/sign-corpus.sh sign $repo, then run this again." >&2
   exit 1

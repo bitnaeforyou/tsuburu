@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Signs the list of shards on a repository's `corpus` release, and checks it.
 #
-#   tools/sign-corpus.sh sign <owner/repo> [--replace <shard name>]...
+#   tools/sign-corpus.sh sign <owner/repo> [--first-signing] [--replace <shard name>]...
 #   tools/sign-corpus.sh verify <owner/repo>
 #
 # The corpus is checked against a signed list, like release files: a copy of
@@ -16,12 +16,16 @@
 # is the input: it is exactly what every copy downloads.
 #
 # The first signing trusts what the release holds at that moment (trust on
-# first use). Every later signing must match the signed list already on the
-# release: a shard name it lists must keep its digest, and must still be
-# there. A shard changed or withdrawn on purpose is named with --replace,
-# once for each; new shards need nothing. Upload new shards, delete the ones
-# no longer wanted, then sign at once: between the delete and the signing,
-# copies refuse the corpus as incomplete rather than fetch anything.
+# first use), and only happens on purpose: it needs --first-signing, which
+# is refused once the release carries a signed list that verifies. Every
+# later signing must match that list: a shard name it lists must keep its
+# digest, and must still be there. A shard changed or withdrawn on purpose
+# is named with --replace, once for each; new shards need nothing. Without
+# --first-signing, sign stops when the release has no signed list, only one
+# of SHA256SUMS and SHA256SUMS.sig, or a pair that does not verify. Upload
+# new shards, delete the ones no longer wanted, then sign at once: between
+# the delete and the signing, copies refuse the corpus as incomplete rather
+# than fetch anything.
 #
 # verify downloads the list and its signature, checks the signature with the
 # key the app checks with (PUBLISHER in crates/tsuburu-update/src/signed.rs,
@@ -30,11 +34,17 @@
 # publish-release.sh runs it before anything is signed, and a release is not
 # tagged until it passes.
 #
+# Both list the release's assets page by page and stop if that count differs
+# from the assets the release itself names.
+#
 # The key folder is TSUBURU_SIGNING_DIR, else ~/.tsuburu-signing; sign reads
-# releases.key and releases.pub from it, verify reads nothing from it. Tests
-# point TSUBURU_SIGNING_DIR at a throwaway key and set
-# TSUBURU_TEST_PUBLISHER_PEM to its public half, which verify then checks with
-# in place of the app's key; nothing else should set either.
+# releases.key and releases.pub from it, and stops before anything is
+# downloaded unless releases.pub is the app's key; verify reads nothing from
+# it. Tests point TSUBURU_SIGNING_DIR at a throwaway key and set
+# TSUBURU_TEST_PUBLISHER_PEM to its public half, which both then check with
+# in place of the app's key, saying so on stderr; nothing else should set
+# either. publish-release.sh sets TSUBURU_CORPUS_GATE when it runs verify,
+# and the test key is refused while that is set.
 set -euo pipefail
 # Locale-independent ranges, comparisons and sorting.
 export LC_ALL=C
@@ -51,7 +61,7 @@ die() {
 }
 
 usage() {
-  die "usage: sign-corpus.sh sign <owner/repo> [--replace <shard name>]...
+  die "usage: sign-corpus.sh sign <owner/repo> [--first-signing] [--replace <shard name>]...
        sign-corpus.sh verify <owner/repo>"
 }
 
@@ -124,16 +134,27 @@ check_list() {
 # Writes `name<TAB>digest<TAB>state` for every asset of the release to $1.
 # @tsv escapes a tab or newline inside a name, so each asset is one line, and
 # a missing field is written as `none`: `read` would merge two tabs in a row.
+# The assets come page by page, and their count must be the one the release
+# itself gives, so a listing cut short stops here.
 release_assets() {
-  gh api "repos/$repo/releases/tags/$TAG" \
-    --jq '.assets[] | [.name, (.digest // "none"), (.state // "none")] | @tsv' > "$1"
+  local id named listed
+  gh api "repos/$repo/releases/tags/$TAG" --jq '.id, (.assets | length)' > "$work/release"
+  { read -r id && read -r named; } < "$work/release" || die "could not read the $TAG release on $repo."
+  [[ "$id" =~ ^[0-9]+$ ]] && [[ "$named" =~ ^[0-9]+$ ]] || die "could not read the $TAG release on $repo."
+  gh api --paginate "repos/$repo/releases/$id/assets?per_page=100" \
+    --jq '.[] | [.name, (.digest // "none"), (.state // "none")] | @tsv' > "$1"
+  listed="$(wc -l < "$1" | tr -d ' ')"
+  [ "$listed" -eq "$named" ] || die "the $TAG release names $named assets, but listing them page by page gives $listed; try again."
 }
 
 # Succeeds if the list and signature in folder $1 verify with public key
-# file $2.
+# file $2. When they do not, says what openssl said.
 signature_holds() {
-  openssl pkeyutl -verify -pubin -inkey "$2" -rawin \
-    -in "$1/$SUMS" -sigfile "$1/$SIGNATURE" > /dev/null 2>&1
+  local said
+  said="$(openssl pkeyutl -verify -pubin -inkey "$2" -rawin \
+    -in "$1/$SUMS" -sigfile "$1/$SIGNATURE" 2>&1)" && return 0
+  printf '%s\n' "$said" | sed 's/^/  openssl: /' >&2
+  return 1
 }
 
 # Writes the key the app checks lists with, as a PEM file, to $1: the 32
@@ -154,6 +175,29 @@ write_app_key() {
   } > "$1"
 }
 
+# Writes the key lists are checked with, as a PEM file, to $1: the app's,
+# or the test key in its place, which is refused inside publish-release.sh.
+write_publisher_key() {
+  if [ -z "${TSUBURU_TEST_PUBLISHER_PEM:-}" ]; then
+    write_app_key "$1"
+    return
+  fi
+  [ -z "${TSUBURU_CORPUS_GATE:-}" ] \
+    || die "TSUBURU_TEST_PUBLISHER_PEM is set; it is for tests only and refused while publish-release.sh checks the corpus. Unset it and run again."
+  {
+    echo "!! TSUBURU_TEST_PUBLISHER_PEM is set: checking with $TSUBURU_TEST_PUBLISHER_PEM,"
+    echo "!! not with the key copies of tsuburu check with. For tests only."
+  } >&2
+  cp "$TSUBURU_TEST_PUBLISHER_PEM" "$1"
+}
+
+# Succeeds if public key files $1 and $2 hold the same key.
+same_key() {
+  openssl pkey -pubin -in "$1" -outform DER -out "$work/key-a.der" || die "cannot read the public key $1."
+  openssl pkey -pubin -in "$2" -outform DER -out "$work/key-b.der" || die "cannot read the public key $2."
+  cmp -s "$work/key-a.der" "$work/key-b.der"
+}
+
 # Downloads the release's list and signature into folder $1.
 download_signed_list() {
   mkdir -p "$1"
@@ -170,19 +214,14 @@ needs_key() {
 }
 
 verify() {
-  local assets="$work/assets.tsv" key="$work/app.pub" name digest state held listed=0 missing=0
-  if [ -n "${TSUBURU_TEST_PUBLISHER_PEM:-}" ]; then
-    key="$TSUBURU_TEST_PUBLISHER_PEM"
-  else
-    write_app_key "$key"
-  fi
+  local assets="$work/assets.tsv" line name digest state held listed=0 missing=0
   release_assets "$assets"
   grep -q "^$SUMS	" "$assets" && grep -q "^$SIGNATURE	" "$assets" || {
     echo "the $TAG release on $repo has no signed list." >&2
     die "run tools/sign-corpus.sh sign $repo first."
   }
   download_signed_list "$work/held"
-  signature_holds "$work/held" "$key" || die "$SUMS on the $TAG release of $repo does not carry the publisher's signature."
+  signature_holds "$work/held" "$publisher" || die "$SUMS on the $TAG release of $repo does not carry the publisher's signature."
   check_list "$work/held/$SUMS" || die "$SUMS on the $TAG release of $repo is not a valid list of shards."
   while IFS= read -r line; do
     digest="${line:0:64}"
@@ -205,7 +244,9 @@ verify() {
 sign() {
   needs_key releases.key
   needs_key releases.pub
-  local assets="$work/assets.tsv" name digest state held shards=0 has_sums=0 has_sig=0 previous=
+  same_key "$keys/releases.pub" "$publisher" \
+    || die "$keys/releases.pub is not the key copies of tsuburu check with; nothing was downloaded or signed."
+  local assets="$work/assets.tsv" line name digest state held shards=0 has_sums=0 has_sig=0 previous=
   release_assets "$assets"
 
   # --- what the release holds ---
@@ -222,19 +263,30 @@ sign() {
   [ "$shards" -gt 0 ] || die "the $TAG release on $repo holds no shards."
   [ "$(cut -f 1 "$assets" | sort | uniq -d)" = "" ] || die "the release lists a name twice: $(cut -f 1 "$assets" | sort | uniq -d | tr '\n' ' ')"
 
-  # --- the list signed before, if there is one ---
+  # --- the list signed before ---
+  local found
   if [ "$has_sums" -eq 1 ] && [ "$has_sig" -eq 1 ]; then
     download_signed_list "$work/previous"
-    if signature_holds "$work/previous" "$keys/releases.pub" && check_list "$work/previous/$SUMS"; then
+    if signature_holds "$work/previous" "$publisher" && check_list "$work/previous/$SUMS"; then
       previous="$work/previous/$SUMS"
-      echo "the release holds a signed list of $(grep -c '' "$previous") shards; the new one must match it"
-    else
-      echo "!! $SUMS on the release does not verify; signing as if for the first time" >&2
     fi
-  elif [ "$has_sums" -eq 1 ] || [ "$has_sig" -eq 1 ]; then
-    echo "!! the release holds only one of $SUMS and $SIGNATURE; signing as if for the first time" >&2
+    found="a $SUMS and $SIGNATURE that do not verify"
+  elif [ "$has_sums" -eq 1 ]; then
+    found="$SUMS without $SIGNATURE"
+  elif [ "$has_sig" -eq 1 ]; then
+    found="$SIGNATURE without $SUMS"
   else
-    echo "no signed list on the release yet: this signing trusts what it holds now"
+    found="no signed list"
+  fi
+  if [ -n "$previous" ]; then
+    [ "$first_signing" -eq 0 ] \
+      || die "the release already carries a signed list that verifies; --first-signing is only for a release without one. Sign without it."
+    echo "the release holds a signed list of $(grep -c '' "$previous") shards; the new one must match it"
+  elif [ "$first_signing" -eq 1 ]; then
+    echo "!! first signing: the release holds $found; this signing trusts every shard it holds now" >&2
+  else
+    echo "the release holds $found, so there is nothing to match the new list against." >&2
+    die "If this is the first signing, or the list was lost and the shards are known to be right, run again with --first-signing; it trusts every shard the release holds now."
   fi
 
   # --- the shards themselves ---
@@ -295,7 +347,7 @@ sign() {
     echo "the release already holds this list, signed; nothing to upload"
   else
     openssl pkeyutl -sign -inkey "$keys/releases.key" -rawin -in "$work/$SUMS" -out "$work/$SIGNATURE"
-    signature_holds "$work" "$keys/releases.pub" || die "the signature just made does not verify with releases.pub; nothing was uploaded."
+    signature_holds "$work" "$publisher" || die "the signature just made does not verify with the key copies of tsuburu check with; nothing was uploaded."
     (cd "$work" && gh release upload "$TAG" "$SUMS" "$SIGNATURE" --repo "$repo" --clobber)
     echo "signed and uploaded a list of $shards shards"
   fi
@@ -306,7 +358,7 @@ sign() {
 
 # Succeeds if $1 was named with --replace.
 replaced() {
-  [ -n "$replace" ] && printf '%s\n' "$replace" | grep -qxF -- "$1"
+  [ -n "$replace" ] && grep -qxF -- "$1" <<< "$replace"
 }
 
 main() {
@@ -315,8 +367,14 @@ main() {
   repo="$2"
   shift 2
   replace=
+  first_signing=0
   while [ $# -gt 0 ]; do
     case "$1" in
+      --first-signing)
+        [ "$action" = sign ] || usage
+        first_signing=1
+        shift
+        ;;
       --replace)
         [ $# -ge 2 ] || usage
         [ "$action" = sign ] || usage
@@ -331,6 +389,8 @@ main() {
   umask 077
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' EXIT
+  publisher="$work/publisher.pub"
+  case "$action" in sign | verify) write_publisher_key "$publisher" ;; esac
   case "$action" in
     sign) sign ;;
     verify) verify ;;

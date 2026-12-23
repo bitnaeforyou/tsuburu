@@ -48,6 +48,8 @@ cat > "$root/bin/gh" << 'STUB_GH'
 #   $STUB/states/<name>   the state the listing reports instead of uploaded
 #   $STUB/corrupt/<name>  what a download of <name> gives instead
 #   $STUB/duplicate       a name the listing reports twice
+#   $STUB/cap             how many assets the release itself names, at most
+#   $STUB/skip/<name>     left out of a download
 set -euo pipefail
 echo "gh $*" >> "$STUB/calls.log"
 mkdir -p "$STUB/assets"
@@ -67,7 +69,8 @@ asset_json() {
       browser_download_url: ("https://github.com/stub/stub/releases/download/corpus/" + $name)}'
 }
 
-listing() {
+# Every asset, as one page of the assets endpoint.
+assets_page() {
   {
     for file in "$STUB/assets"/*; do
       [ -e "$file" ] || continue
@@ -75,14 +78,27 @@ listing() {
     done
     [ -f "$STUB/duplicate" ] && asset_json "$(cat "$STUB/duplicate")"
     true
-  } | jq -s '{tag_name: "corpus", assets: .}'
+  } | jq -s .
+}
+
+# The release, naming its assets up to $STUB/cap.
+release_json() {
+  local cap=1000000
+  [ -f "$STUB/cap" ] && cap="$(cat "$STUB/cap")"
+  assets_page | jq --argjson cap "$cap" '{id: 42, tag_name: "corpus", assets: .[:$cap]}'
 }
 
 case "${1:-} ${2:-}" in
   "api repos/stub/corpus/releases/tags/corpus")
     shift 2
     [ "${1:-}" = --jq ] || { echo "stub gh: api without --jq" >&2; exit 97; }
-    listing | jq -r "$2"
+    release_json | jq -r "$2"
+    ;;
+  "api --paginate")
+    shift 2
+    [ "${1:-}" = "repos/stub/corpus/releases/42/assets?per_page=100" ] || { echo "stub gh: api --paginate $*" >&2; exit 97; }
+    [ "${2:-}" = --jq ] || { echo "stub gh: api without --jq" >&2; exit 97; }
+    assets_page | jq -r "$3"
     ;;
   "release download")
     shift 2
@@ -104,6 +120,7 @@ case "${1:-} ${2:-}" in
     for file in "$STUB/assets"/*; do
       [ -e "$file" ] || continue
       name="$(basename "$file")"
+      [ -e "$STUB/skip/$name" ] && continue
       for pattern in "${patterns[@]}"; do
         # shellcheck disable=SC2053 # a glob, as gh takes it
         [[ "$name" == $pattern ]] || continue
@@ -161,7 +178,7 @@ C="$(make_shard 2 'shard c')"
 # A fresh release holding the named shards, and nothing else.
 release() {
   rm -rf "$STUB"
-  mkdir -p "$STUB/assets" "$STUB/digests" "$STUB/states" "$STUB/corrupt"
+  mkdir -p "$STUB/assets" "$STUB/digests" "$STUB/states" "$STUB/corrupt" "$STUB/skip"
   : > "$STUB/calls.log"
   local name
   for name in "$@"; do cp "$root/fixtures/$name" "$STUB/assets/$name"; done
@@ -257,10 +274,18 @@ case_run "verify with the app's key refuses a list signed with another key" 1 \
 
 # --- sign-corpus.sh sign ---
 release "$A" "$B"
-case_run "first signing (trust on first use)" 0 \
-  '[ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B")" ] && release_list_verifies && ! grep -q / "$STUB/assets/SHA256SUMS" && [ "$(uploads)" -eq 1 ]' \
+case_run "no signed list, without --first-signing: stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "holds no signed list" "$root/out" && grep -q "run again with --first-signing" "$root/out"' \
   sign
+case_run "no signed list, with --first-signing (trust on first use): signs" 0 \
+  '[ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B")" ] && release_list_verifies && ! grep -q / "$STUB/assets/SHA256SUMS" && [ "$(uploads)" -eq 1 ] && grep -q "first signing" "$root/out" && grep -q "TSUBURU_TEST_PUBLISHER_PEM is set" "$root/out"' \
+  sign --first-signing
 case_run "verify after signing" 0 "" verify
+
+: > "$STUB/calls.log"
+case_run "--first-signing with a signed list that verifies: stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "already carries a signed list that verifies" "$root/out"' \
+  sign --first-signing
 
 : > "$STUB/calls.log"
 case_run "previous list present and unchanged: no upload" 0 '[ "$(uploads)" -eq 0 ] && grep -q "nothing to upload" "$root/out"' sign
@@ -275,10 +300,10 @@ case_run "new shard added: signs" 0 \
 # (same 16 leading digits), as a shard replaced on the release would show.
 changed_previous() {
   release "$A" "$B"
-  local digest forged
+  local digest changed
   digest="$(sha256_of "$root/fixtures/$B")"
-  forged="${digest:0:63}$([ "${digest:63:1}" = 0 ] && echo 1 || echo 0)"
-  put_signed_list "$(expected_list "$A" "$B" | sed "s/^$digest/$forged/")
+  changed="${digest:0:63}$([ "${digest:63:1}" = 0 ] && echo 1 || echo 0)"
+  put_signed_list "$(expected_list "$A" "$B" | sed "s/^$digest/$changed/")
 "
 }
 changed_previous
@@ -306,39 +331,88 @@ put_signed_list "$(expected_list "$A" "$B")
 "
 case_run "--replace naming an unchanged shard: stops" 1 '[ "$(uploads)" -eq 0 ]' sign --replace "$A"
 
+release "$A" "$B" "$C"
+put_signed_list "$(expected_list "$A" "$B")
+"
+case_run "--replace naming a shard the previous list never held: stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "^--replace $C: the signed list does not hold" "$root/out"' \
+  sign --replace "$C"
+
 release "$A" "$B"
 printf 'not a shard\n' > "$STUB/assets/tsuburu-9.9.9.apk"
-case_run "non-.tsd asset: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "which is not a shard" "$root/out"' sign
+case_run "non-.tsd asset: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "which is not a shard" "$root/out"' sign --first-signing
 
 release "$A" "$B"
 printf '%s\n' "$A" > "$STUB/duplicate"
-case_run "duplicate name: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "twice" "$root/out"' sign
+case_run "duplicate name: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "twice" "$root/out"' sign --first-signing
 
 release "$A" "$B"
 printf 'sha256:%s\n' "$(printf 'x' | { sha256sum 2> /dev/null || shasum -a 256; } | cut -d' ' -f1)" > "$STUB/digests/$A"
-case_run "digest differs from what GitHub reports: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "GitHub reports" "$root/out"' sign
+case_run "digest differs from what GitHub reports: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "GitHub reports" "$root/out"' sign --first-signing
 
 release "$A" "$B"
 printf 'broken in transit\n' > "$STUB/corrupt/$B"
-case_run "broken download: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "GitHub reports" "$root/out"' sign
+case_run "broken download: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "GitHub reports" "$root/out"' sign --first-signing
+
+release "$A" "$B"
+: > "$STUB/skip/$B"
+case_run "fewer shards downloaded than listed: stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "downloaded a different number of shards" "$root/out"' \
+  sign --first-signing
+
+release "$A" "$B"
+echo 1 > "$STUB/cap"
+case_run "the release names fewer assets than its pages list: sign stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && ! grep -q "^gh release download" "$STUB/calls.log" && grep -q "names 1 assets, but listing them page by page gives 2" "$root/out"' \
+  sign --first-signing
 
 release "$A" "$B"
 echo none > "$STUB/digests/$A"
-case_run "asset with no digest: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "no digest" "$root/out"' sign
+case_run "asset with no digest: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "no digest" "$root/out"' sign --first-signing
 
 release "$A" "$B"
 echo starter > "$STUB/states/$B"
-case_run "asset not fully uploaded: stops" 1 '[ "$(uploads)" -eq 0 ]' sign
+case_run "asset not fully uploaded: stops" 1 '[ "$(uploads)" -eq 0 ]' sign --first-signing
 
 release "$A" "$B"
 printf 'nonsense\n' > "$STUB/assets/SHA256SUMS"
+case_run "only SHA256SUMS, no signature: stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "holds SHA256SUMS without SHA256SUMS.sig" "$root/out"' \
+  sign
+release "$A" "$B"
 printf 'nonsense' > "$STUB/assets/SHA256SUMS.sig"
-case_run "a list on the release that does not verify: signs as for the first time" 0 \
-  '[ "$(uploads)" -eq 1 ] && release_list_verifies && grep -q "does not verify" "$root/out"' \
+case_run "only SHA256SUMS.sig, no list: stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "holds SHA256SUMS.sig without SHA256SUMS" "$root/out"' \
   sign
 
+# A pair that does not verify: the list signed, then changed.
+unverified_pair() {
+  release "$A" "$B"
+  put_signed_list "$(expected_list "$A" "$B")
+"
+  printf 'changed\n' >> "$STUB/assets/SHA256SUMS"
+}
+unverified_pair
+case_run "a pair that does not verify, without --first-signing: stops and shows openssl" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "that do not verify" "$root/out" && grep -q "openssl: " "$root/out"' \
+  sign
+unverified_pair
+case_run "a pair that does not verify, with --first-signing: signs" 0 \
+  '[ "$(uploads)" -eq 1 ] && release_list_verifies && grep -q "first signing: the release holds a SHA256SUMS and SHA256SUMS.sig that do not verify" "$root/out"' \
+  sign --first-signing
+
 release "$A" "$B"
-case_run "--replace without a previous list: stops" 1 '[ "$(uploads)" -eq 0 ]' sign --replace "$A"
+case_run "--replace without a previous list: stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "replace needs a signed list" "$root/out"' \
+  sign --first-signing --replace "$A"
+
+# releases.pub is not the key the app (here: the test key) checks with.
+openssl genpkey -algorithm ed25519 -out "$root/other.key" 2> /dev/null
+openssl pkey -in "$root/other.key" -pubout -out "$root/other.pub"
+release "$A" "$B"
+case_run "releases.pub is not the app's key: stops before anything is fetched" 1 \
+  '[ ! -s "$STUB/calls.log" ] && grep -q "releases.pub is not the key copies of tsuburu check with" "$root/out"' \
+  env TSUBURU_TEST_PUBLISHER_PEM="$root/other.pub" "$tools/sign-corpus.sh" sign stub/corpus --first-signing
 
 # --- sign-corpus.sh verify ---
 release "$A" "$B"
@@ -349,8 +423,13 @@ put_signed_list "$(expected_list "$A" "$B")
 "
 case_run "verify a valid signed list: passes" 0 'grep -q "valid signed list of 2 shards" "$root/out"' verify
 
+echo 3 > "$STUB/cap"
+case_run "verify when the release names fewer assets than its pages list: fails" 1 \
+  'grep -q "names 3 assets, but listing them page by page gives 4" "$root/out"' verify
+rm "$STUB/cap"
+
 printf 'changed\n' >> "$STUB/assets/SHA256SUMS"
-case_run "verify a list changed after signing: fails" 1 'grep -q "signature" "$root/out"' verify
+case_run "verify a list changed after signing: fails" 1 'grep -q "signature" "$root/out" && grep -q "openssl: " "$root/out"' verify
 
 release "$A"
 put_signed_list "$(expected_list "$A" "$B")
@@ -363,20 +442,47 @@ $(sha256_of "$root/fixtures/$A")  tsuburu-9.9.9.apk
 "
 case_run "verify a signed list with a line that is not a shard: fails" 1 'grep -q "not a valid list" "$root/out"' verify
 
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+case_run "the test key inside the publish gate: refused" 1 \
+  '[ ! -s "$STUB/calls.log" ] && grep -q "refused while publish-release.sh checks the corpus" "$root/out"' \
+  env TSUBURU_CORPUS_GATE=1 "$tools/sign-corpus.sh" verify stub/corpus
+
 # --- tools/publish-release.sh stops unless the corpus is signed ---
+# It refuses the test key, so it runs from a copy of the checkout whose
+# signed.rs carries the throwaway key as PUBLISHER, with the test key unset.
+checkout="$root/checkout"
+mkdir -p "$checkout/crates/tsuburu-update/src"
+cp -R "$tools" "$checkout/tools"
+{
+  echo 'pub(crate) const PUBLISHER: [u8; 32] = ['
+  openssl pkey -pubin -in "$TSUBURU_SIGNING_DIR/releases.pub" -outform DER | tail -c 32 | od -An -tx1 \
+    | tr -s ' \n' '\n\n' | sed -n 's/^\([0-9a-f][0-9a-f]\)$/    0x\1,/p'
+  echo '];'
+} > "$checkout/crates/tsuburu-update/src/signed.rs"
 # It sources the Android SDK next, which this machine does not have: getting
 # that far is what "continues" means here.
 publish() {
-  (cd "$root" && ANDROID_HOME="$root/no-sdk" "$tools/publish-release.sh" v9.9.9 stub/corpus)
+  (cd "$root" && env -u TSUBURU_TEST_PUBLISHER_PEM ANDROID_HOME="$root/no-sdk" "$checkout/tools/publish-release.sh" v9.9.9 stub/corpus)
 }
 release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
 "
 case_run "publish-release.sh with the corpus signed: continues" 1 \
-  'grep -q "valid signed list" "$root/out" && grep -q "no Android SDK" "$root/out"' publish
+  'grep -q "valid signed list" "$root/out" && grep -q "no Android SDK" "$root/out" && ! grep -q TSUBURU_TEST_PUBLISHER_PEM "$root/out"' publish
 release "$A" "$B"
 case_run "publish-release.sh with the corpus not signed: stops" 1 \
   'grep -q "run tools/sign-corpus.sh sign stub/corpus" "$root/out" && ! grep -q "no Android SDK" "$root/out"' publish
+publish_with_test_key() {
+  (cd "$root" && ANDROID_HOME="$root/no-sdk" "$checkout/tools/publish-release.sh" v9.9.9 stub/corpus)
+}
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+case_run "publish-release.sh with the test key set: stops" 1 \
+  'grep -q "refused while publish-release.sh checks the corpus" "$root/out" && ! grep -q "no Android SDK" "$root/out"' \
+  publish_with_test_key
 
 echo
 if [ "$failures" -eq 0 ]; then
