@@ -12,6 +12,7 @@ pub mod grinder;
 pub mod guard;
 pub mod handoff;
 pub mod keywords;
+pub mod launch_key;
 pub mod library;
 pub mod listed;
 pub mod meta;

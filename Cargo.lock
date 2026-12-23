@@ -2562,11 +2562,13 @@ name = "tsuburu-server"
 version = "0.6.19"
 dependencies = [
  "axum",
+ "getrandom 0.3.4",
  "http-body-util",
  "quick_cache",
  "rust-embed",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "tokio",
  "tower",
