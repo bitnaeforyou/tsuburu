@@ -145,6 +145,10 @@ async fn serve(listener: tokio::net::TcpListener, key: Option<LaunchKey>) {
             );
             opened.set(Ok(router)).ok();
             tracing::info!("opened");
+            // After the stores are open, because opening them is what
+            // creates the files.
+            #[cfg(target_os = "ios")]
+            keep_out_of_system_backup();
             // The top of the index is worth having before the first screen is drawn.
             state.warm(2).await;
         }
@@ -153,6 +157,48 @@ async fn serve(listener: tokio::net::TcpListener, key: Option<LaunchKey>) {
             opened.set(Err(err)).ok();
         }
     }
+}
+
+/// Marks the files [`tsuburu_store::KEPT_OUT_OF_SYSTEM_BACKUP`] names as
+/// left out of iCloud and computer backups, so a restored or new iPhone gets
+/// favorites and settings without the reading history.
+///
+/// Done at every start: marking a file again changes nothing, and a file
+/// made again after it was deleted - clearing the app's data, say - starts
+/// without the mark. Android says the same in its backup rules instead.
+#[cfg(target_os = "ios")]
+fn keep_out_of_system_backup() {
+    let dir = match tsuburu_store::data_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            tracing::warn!(%error, "could not find the files to keep out of the backup");
+            return;
+        }
+    };
+    for name in tsuburu_store::KEPT_OUT_OF_SYSTEM_BACKUP {
+        let path = dir.join(name);
+        if !path.exists() {
+            continue;
+        }
+        if let Err(error) = exclude_from_backup(&path) {
+            tracing::warn!(%error, file = name, "could not keep a file out of the backup");
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn exclude_from_backup(path: &std::path::Path) -> Result<(), String> {
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSNumber, NSString, NSURLIsExcludedFromBackupKey, NSURL};
+
+    let path = path.to_str().ok_or("the path is not UTF-8")?;
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+    let yes = NSNumber::numberWithBool(true);
+    let value: &AnyObject = &yes;
+    // SAFETY: the key is a static Foundation exports, and the value it takes
+    // is an NSNumber holding a boolean, which `value` is.
+    unsafe { url.setResourceValue_forKey_error(Some(value), NSURLIsExcludedFromBackupKey) }
+        .map_err(|error| error.localizedDescription().to_string())
 }
 
 /// Loopback only, on the same port as last time if it can be had.

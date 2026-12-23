@@ -27,6 +27,13 @@ tsuburu-server = { path = "../../crates/tsuburu-server" }
 tsuburu-host = { path = "../../crates/tsuburu-host" }
 tsuburu-update = { path = "../../crates/tsuburu-update" }
 tsuburu-hitomi = { path = "../../crates/tsuburu-hitomi" }
+tsuburu-store = { path = "../../crates/tsuburu-store" }
+
+# Marking the reading history as left out of iCloud and computer backups.
+# Already built for the webview; this asks for the few classes it needs.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString", "NSURL", "NSValue"] }
 
 # Its own lockfile and profile: the root workspace builds a desktop program
 # and this builds a phone one, and cargo will not have one directory in two
