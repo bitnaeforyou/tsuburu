@@ -12,12 +12,14 @@
 
 #[cfg(target_os = "android")]
 mod android;
+pub mod signed;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use signed::{SignedList, is_published_at};
 use tokio::io::AsyncWriteExt;
 
 /// Where the binary that is running was published. Baked in by the workflow
@@ -142,6 +144,12 @@ pub enum UpdateError {
     TooLarge(String),
 }
 
+impl From<signed::NotSigned> for UpdateError {
+    fn from(_: signed::NotSigned) -> Self {
+        Self::NotSigned
+    }
+}
+
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
@@ -235,66 +243,6 @@ impl Meter {
     }
 }
 
-/// The key that says a release is ours.
-///
-/// Public, so it belongs in the source: this is the half that checks, and
-/// the half that signs has never been on GitHub and never will be. It lives
-/// on one machine beside the key that signs the Android package, which is
-/// what makes this worth more than the digests alone - whoever takes the
-/// account that publishes cannot sign with it.
-///
-/// Changing this abandons everyone running an older copy: their update will
-/// refuse a release they cannot verify, which is the right answer and also a
-/// dead end. Losing the other half means the same thing.
-const PUBLISHER: [u8; 32] = [
-    0x7e, 0xf5, 0x29, 0xbf, 0x94, 0x5a, 0xe8, 0x73, 0x23, 0x1c, 0x5d, 0xe6, 0x2a, 0xdc, 0x58, 0xc3,
-    0xed, 0xc3, 0x8d, 0x2c, 0xd9, 0xe8, 0xf3, 0xc2, 0x46, 0xdd, 0xea, 0x86, 0x7a, 0x0d, 0x12, 0x54,
-];
-
-/// Hosts a release may be fetched from.
-///
-/// Each file's address comes out of the release listing rather than being
-/// built here, so it is a value from the network saying where the next
-/// version of this program should be downloaded from.
-const PUBLISHERS: &[&str] =
-    &["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
-
-fn is_published_at(url: &str) -> bool {
-    let host = url
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split('/').next())
-        .map(|host| host.split(':').next().unwrap_or(host))
-        .unwrap_or_default();
-    PUBLISHERS.contains(&host)
-}
-
-/// The digest for one file. `sha256sum` writes two spaces between the digest
-/// and the name, and the name may contain one.
-fn published_digest(sums: &str, name: &str) -> Option<String> {
-    sums.lines().find_map(|line| {
-        let (digest, said) = line.split_once("  ")?;
-        (said.trim() == name).then(|| digest.trim().to_ascii_lowercase())
-    })
-}
-
-/// Whether the publisher signed this listing.
-///
-/// `verify_strict` rather than `verify`: it refuses the small-order keys and
-/// signatures that make a plain check accept one thing as two.
-#[cfg(test)]
-fn signed_by_publisher(listing: &[u8], signature: &[u8]) -> Result<(), UpdateError> {
-    signed_by(&PUBLISHER, listing, signature)
-}
-
-fn signed_by(key: &[u8; 32], listing: &[u8], signature: &[u8]) -> Result<(), UpdateError> {
-    use ed25519_dalek::{Signature, VerifyingKey};
-
-    let key = VerifyingKey::from_bytes(key).map_err(|_| UpdateError::NotSigned)?;
-    let signature: [u8; 64] = signature.try_into().map_err(|_| UpdateError::NotSigned)?;
-    key.verify_strict(listing, &Signature::from_bytes(&signature))
-        .map_err(|_| UpdateError::NotSigned)
-}
-
 /// Hashed as it is read, so a package near [`PACKAGE_LIMIT`] is never held
 /// in memory whole.
 fn digest_of(path: &Path) -> Result<String, UpdateError> {
@@ -380,12 +328,9 @@ fn version_in_name(name: &str) -> Option<[u32; 3]> {
 /// it names carry the version in their names and every release script lists
 /// them. Exactly one version must appear, it must be the tag's, and it must
 /// be newer than `here`.
-fn belongs_to(listing: &str, tag: &str, here: &str) -> Result<String, UpdateError> {
+fn belongs_to(listing: &SignedList, tag: &str, here: &str) -> Result<String, UpdateError> {
     let refused = || UpdateError::NotThisVersion(tag.trim_start_matches('v').to_string());
-    let mut named = listing
-        .lines()
-        .filter_map(|line| line.split_once("  "))
-        .filter_map(|(_, name)| version_in_name(name.trim()));
+    let mut named = listing.entries().filter_map(|(_, name)| version_in_name(name.trim()));
     let signed = named.next().ok_or_else(refused)?;
     if named.any(|other| other != signed) || numbers(tag) != Some(signed) {
         return Err(refused());
@@ -422,20 +367,16 @@ fn signed_list_of<'release>(
     Ok((&sums.browser_download_url, &signature.browser_download_url))
 }
 
-/// The digest `asset` must come to, once the list it is read from has been
-/// shown to be signed by `key` and to belong to `tag`.
+/// The digest `asset` must come to, once the signed list it is read from
+/// has been shown to belong to `tag`.
 fn digest_to_fetch(
-    key: &[u8; 32],
-    listing: &[u8],
-    signature: &[u8],
+    listing: &SignedList,
     tag: &str,
     here: &str,
     asset: &str,
 ) -> Result<String, UpdateError> {
-    signed_by(key, listing, signature)?;
-    let listing = std::str::from_utf8(listing).map_err(|_| UpdateError::NotSigned)?;
     belongs_to(listing, tag, here)?;
-    published_digest(listing, asset).ok_or_else(|| UpdateError::NotAsPublished(asset.to_string()))
+    listing.listed_digest(asset).ok_or_else(|| UpdateError::NotAsPublished(asset.to_string()))
 }
 
 /// The published file for this computer, by the name the workflow gives it.
@@ -768,8 +709,8 @@ impl Updater {
         let (sums, signature) = signed_list_of(release, asset)?;
         let listing = self.body(sums).await?;
         let signed = self.body(signature).await?;
-        let want =
-            digest_to_fetch(&PUBLISHER, &listing, &signed, &release.tag_name, HERE, &asset.name)?;
+        let listing = SignedList::verify(&listing, &signed)?;
+        let want = digest_to_fetch(&listing, &release.tag_name, HERE, &asset.name)?;
 
         self.fetch_at_most(&asset.browser_download_url, to, PACKAGE_LIMIT).await?;
         if digest_of(to)? != want {
@@ -1009,38 +950,6 @@ fn inline(line: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Made with the key that is kept off this machine's repository, by
-    /// `openssl pkeyutl -sign -rawin`, which is what the release script runs.
-    const SIGNED_LISTING: &[u8] = b"aaaa  tsuburu-x86_64-unknown-linux-gnu.tar.gz\n";
-    const REAL_SIGNATURE: [u8; 64] = [
-        0xdf, 0x82, 0x2a, 0x2a, 0x1b, 0xb5, 0x36, 0x68, 0x83, 0x26, 0xc4, 0x36, 0x2d, 0xa9, 0xfd,
-        0xd3, 0x7e, 0x03, 0x07, 0x99, 0xdb, 0x55, 0xcf, 0xa2, 0x09, 0x88, 0xed, 0x02, 0x2a, 0x7f,
-        0x5a, 0x6d, 0x19, 0xe8, 0x30, 0x1d, 0x53, 0x82, 0xef, 0x88, 0xbe, 0x60, 0x66, 0x69, 0xe3,
-        0x65, 0x80, 0x19, 0x88, 0xe0, 0xad, 0x35, 0x48, 0x70, 0x56, 0x65, 0x8a, 0xb9, 0x7f, 0x3c,
-        0x83, 0x20, 0xbb, 0x0f,
-    ];
-
-    #[test]
-    fn a_listing_the_publisher_signed_is_accepted() {
-        assert!(signed_by_publisher(SIGNED_LISTING, &REAL_SIGNATURE).is_ok());
-    }
-
-    #[test]
-    fn a_listing_that_was_changed_after_signing_is_refused() {
-        let tampered = b"bbbb  tsuburu-x86_64-unknown-linux-gnu.tar.gz\n";
-        assert!(signed_by_publisher(tampered, &REAL_SIGNATURE).is_err());
-    }
-
-    #[test]
-    fn a_signature_by_somebody_else_is_refused() {
-        let mut theirs = REAL_SIGNATURE;
-        theirs[0] ^= 0x01;
-        assert!(signed_by_publisher(SIGNED_LISTING, &theirs).is_err());
-        // And nothing at all where a signature should be.
-        assert!(signed_by_publisher(SIGNED_LISTING, &[]).is_err());
-        assert!(signed_by_publisher(SIGNED_LISTING, &[0u8; 63]).is_err());
-    }
-
     /// The screen branches on `state`, so this is the one place the two
     /// halves agree on what a stopped phone update is called. They have gone
     /// out of step before, and a package whose core and interface disagree
@@ -1055,28 +964,6 @@ mod tests {
         assert_eq!(said["state"], "blocked");
         assert_eq!(said["version"], "0.6.4");
         assert_eq!(said["notes"], "what is in it");
-    }
-
-    #[test]
-    fn only_github_is_fetched_from() {
-        assert!(is_published_at("https://github.com/owner/repo/releases/download/v1/x.zip"));
-        assert!(is_published_at("https://objects.githubusercontent.com/whatever"));
-        assert!(!is_published_at("https://evil.example/x.zip"));
-        assert!(!is_published_at("http://github.com/x.zip"));
-        assert!(!is_published_at("https://github.com.evil.example/x.zip"));
-    }
-
-    #[test]
-    fn a_digest_is_read_by_the_name_beside_it() {
-        let sums = "\
-aaaa  tsuburu-x86_64-pc-windows-msvc.zip
-bbbb  tsuburu-aarch64-apple-darwin.zip
-";
-        assert_eq!(
-            published_digest(sums, "tsuburu-aarch64-apple-darwin.zip").as_deref(),
-            Some("bbbb")
-        );
-        assert_eq!(published_digest(sums, "tsuburu-0.4.0.apk"), None);
     }
 
     /// What a release's signed list looks like: the desktop archives carry
@@ -1095,14 +982,17 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
 
     #[test]
     fn a_signed_list_is_taken_for_the_version_it_names() {
-        assert_eq!(belongs_to(&listing_for("0.6.18"), "v0.6.18", "0.6.17").unwrap(), "0.6.18");
+        assert_eq!(
+            belongs_to(&signed_list(&listing_for("0.6.18")), "v0.6.18", "0.6.17").unwrap(),
+            "0.6.18"
+        );
     }
 
     /// An older release's signed files offered under a newer tag.
     #[test]
     fn a_signed_list_offered_under_another_version_is_refused() {
         assert!(matches!(
-            belongs_to(&listing_for("0.6.0"), "v9.9.9", "0.6.17"),
+            belongs_to(&signed_list(&listing_for("0.6.0")), "v9.9.9", "0.6.17"),
             Err(UpdateError::NotThisVersion(_))
         ));
     }
@@ -1110,49 +1000,27 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
     #[test]
     fn a_signed_list_that_is_not_newer_than_this_copy_is_refused() {
         assert!(matches!(
-            belongs_to(&listing_for("0.6.17"), "v0.6.17", "0.6.17"),
+            belongs_to(&signed_list(&listing_for("0.6.17")), "v0.6.17", "0.6.17"),
             Err(UpdateError::NotNewer(_))
         ));
         assert!(matches!(
-            belongs_to(&listing_for("0.6.10"), "v0.6.10", "0.6.17"),
+            belongs_to(&signed_list(&listing_for("0.6.10")), "v0.6.10", "0.6.17"),
             Err(UpdateError::NotNewer(_))
         ));
     }
 
     #[test]
     fn a_signed_list_that_names_no_version_or_two_is_refused() {
-        let unnamed = std::str::from_utf8(SIGNED_LISTING).unwrap();
+        let unnamed = signed_list("aaaa  tsuburu-x86_64-unknown-linux-gnu.tar.gz\n");
         assert!(matches!(
-            belongs_to(unnamed, "v9.9.9", "0.6.17"),
+            belongs_to(&unnamed, "v9.9.9", "0.6.17"),
             Err(UpdateError::NotThisVersion(_))
         ));
         let two = format!("{}ffff  tsuburu-9.9.9.apk\n", listing_for("0.6.0"));
         assert!(matches!(
-            belongs_to(&two, "v9.9.9", "0.6.17"),
+            belongs_to(&signed_list(&two), "v9.9.9", "0.6.17"),
             Err(UpdateError::NotThisVersion(_))
         ));
-    }
-
-    #[test]
-    fn a_digest_is_read_from_the_first_line_naming_the_file_as_written() {
-        let sums = "\
-AAAA  tsuburu-aarch64-apple-darwin.zip  
-bbbb  tsuburu-aarch64-apple-darwin.zip
- cccc   tsuburu-x86_64-pc-windows-msvc.zip
-dddd tsuburu-0.4.0.apk
-";
-        // The digest is lowercased and the name trimmed; the first line wins.
-        assert_eq!(
-            published_digest(sums, "tsuburu-aarch64-apple-darwin.zip").as_deref(),
-            Some("aaaa")
-        );
-        // Split on the first two spaces, so the name's own leading space is trimmed.
-        assert_eq!(
-            published_digest(sums, "tsuburu-x86_64-pc-windows-msvc.zip").as_deref(),
-            Some("cccc")
-        );
-        // One space is not the separator.
-        assert_eq!(published_digest(sums, "tsuburu-0.4.0.apk"), None);
     }
 
     /// A key that only these tests know, so nothing signed here is a list
@@ -1175,7 +1043,16 @@ dddd tsuburu-0.4.0.apk
         tag: &str,
         asset: &str,
     ) -> Result<String, UpdateError> {
-        digest_to_fetch(&key.verifying_key().to_bytes(), listing, signature, tag, "0.6.17", asset)
+        let listing = SignedList::verify_with(&key.verifying_key().to_bytes(), listing, signature)?;
+        digest_to_fetch(&listing, tag, "0.6.17", asset)
+    }
+
+    /// `text` as a list signed with the test key.
+    fn signed_list(text: &str) -> SignedList {
+        let key = test_key();
+        let signature = signed(&key, text.as_bytes());
+        SignedList::verify_with(&key.verifying_key().to_bytes(), text.as_bytes(), &signature)
+            .expect("signed with the key it is checked against")
     }
 
     const LINUX: &str = "tsuburu-x86_64-unknown-linux-gnu.tar.gz";
