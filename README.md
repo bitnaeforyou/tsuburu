@@ -162,6 +162,9 @@ Everything it keeps lives in the `data` volume and survives `docker compose
 down`; `down -v` throws that away too. To build from a checkout instead of
 pulling, the `compose.yaml` in this repository does that.
 
+Recent searches are kept there too, with the reading history, so every browser
+that opens the server shares one list of them.
+
 The rest of the container is read-only. tsuburu writes to the `data` volume,
 mounted at `/data`, and keeps scratch files for page recognition in a 256 MB
 `/tmp`; a write anywhere else fails. If you edit `compose.yaml`, keep the
@@ -355,9 +358,9 @@ checkout has nowhere to ask and offers nothing.
 
 ## Backup
 
-Favorites, the artists you follow and how far you have read are the only things
-tsuburu keeps about you. **Save a copy** in the Settings tab puts all three in
-one JSON file (on a phone it is **Send a copy**, handed to the system to keep); **Load a copy** puts them back through the same calls
+Favorites, the artists you follow, how far you have read and your recent
+searches are the only things tsuburu keeps about you. **Save a copy** in the
+Settings tab puts them in one JSON file (on a phone it is **Send a copy**, handed to the system to keep); **Load a copy** puts them back through the same calls
 the interface uses, adding to what is there rather than replacing it. A record
 the program will not accept is skipped and counted; the rest still go in. A
 file larger than 64 MiB, or holding more than 200,000 records, is far beyond
@@ -694,11 +697,12 @@ again. The dialogue you recognised yourself can also travel as `.tsd` shards
 
 **What does the phone's own backup keep?** Favorites, followed artists,
 folders and settings. The system backup and the move to a new phone leave out
-the reading history, downloads, recognised dialogue and model files; downloads
-can be fetched again. Backups made before the updated app was first opened
-still contain the reading history. To take the history to a new phone, use
-**Send a copy** in the Settings tab and **Load a copy** on the new phone
-([Backup](#backup)); that copy holds the same as before.
+the reading history and recent searches, downloads, recognised dialogue and
+model files; downloads can be fetched again. Backups made before the updated
+app was first opened still contain the reading history and recent searches.
+To take the history to a new phone, use **Send a copy** in the Settings tab and
+**Load a copy** on the new phone ([Backup](#backup)); that copy now holds the
+recent searches too.
 
 <a id="build"></a>
 
