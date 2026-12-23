@@ -31,6 +31,29 @@ const WORDS: TableDefinition<&str, &str> = TableDefinition::new("words");
 /// to show on the downloads screen, and a work can be filed without being
 /// starred at all.
 const FOLDERS: TableDefinition<i32, &str> = TableDefinition::new("folders");
+/// What the page keeps between visits about what was looked for: recent
+/// searches, the result lists it can put back and where each screen was
+/// left. Three fixed rows of JSON text, in [`HISTORY_FILE`], because they
+/// are reading history too.
+const TRACES: TableDefinition<&str, &str> = TableDefinition::new("traces");
+const SEARCHES_ROW: &str = "searches";
+const RESULTS_ROW: &str = "results";
+const SCROLL_ROW: &str = "scroll";
+
+/// How many recent searches are kept, newest first.
+pub const RECENT_SEARCHES_KEPT: usize = 12;
+/// Longest search kept, in bytes. A typed query with many tags is a few
+/// hundred; anything longer is not something a person typed.
+pub const MAX_SEARCH_BYTES: usize = 1024;
+/// How many result lists the page keeps; it holds the same bound itself.
+pub const KEPT_RESULTS: usize = 6;
+/// Largest kept result list, in bytes. Six lists of a few thousand ids are
+/// tens of kilobytes.
+pub const MAX_KEPT_RESULTS_BYTES: usize = 1024 * 1024;
+/// How many screens' scroll places are kept; the oldest written goes first.
+pub const SCROLL_PLACES_KEPT: usize = 200;
+/// Longest screen key a scroll place is kept under, in bytes.
+pub const MAX_SCROLL_KEY_BYTES: usize = 1024;
 
 const SCHEMA_VERSION: &str = "1";
 /// The schema of [`HISTORY_FILE`], checked apart from the library's.
@@ -175,6 +198,19 @@ pub struct HistoryEntry {
     pub last_seen_at: u64,
     /// 0부터 센다.
     pub last_page: usize,
+}
+
+/// What the page keeps about what was looked for, as [`Store::traces`]
+/// returns it and [`Store::take_in_traces`] takes it in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Traces {
+    /// Newest first.
+    pub searches: Vec<String>,
+    /// The page's kept result lists as the JSON text it sent, not read
+    /// here: what a row means is the page's to decide. `None` when none.
+    pub results: Option<String>,
+    /// Screen key and scroll offset, oldest written first.
+    pub scroll: Vec<(String, u32)>,
 }
 
 pub struct Store {
@@ -345,6 +381,7 @@ fn init_library_schema(db: &Database) -> Result<(), StoreError> {
 fn init_history_schema(db: &Database) -> Result<(), StoreError> {
     let tx = begin_write(db)?;
     tx.open_table(HISTORY).map_err(db_err)?;
+    tx.open_table(TRACES).map_err(db_err)?;
     check_schema(&tx, HISTORY_FILE, HISTORY_SCHEMA_VERSION)?;
     tx.commit().map_err(db_err)?;
     Ok(())
@@ -1248,6 +1285,168 @@ impl Store {
             .map_err(|reason| StoreError::History(format!("unavailable: {reason}")))
     }
 
+    // --- reading traces ---
+
+    /// Recent searches, kept result lists and scroll places.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::History`] when [`HISTORY_FILE`] is unavailable or fails.
+    pub fn traces(&self) -> Result<Traces, StoreError> {
+        let db = self.history_database()?;
+        File::History.run(|| {
+            let tx = db.begin_read().map_err(db_err)?;
+            let table = tx.open_table(TRACES).map_err(db_err)?;
+            Ok(Traces {
+                searches: list_row(&table, SEARCHES_ROW)?,
+                results: text_row(&table, RESULTS_ROW)?,
+                scroll: list_row(&table, SCROLL_ROW)?,
+            })
+        })
+    }
+
+    /// Puts `query`, trimmed, first in the recent searches, once, and hands
+    /// back the list. An empty query changes nothing.
+    ///
+    /// Read and written in one transaction, so two windows searching at
+    /// once both end up in the list.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::History`] when [`HISTORY_FILE`] is unavailable or fails.
+    pub fn remember_search(&self, query: &str) -> Result<Vec<String>, StoreError> {
+        let asked = query.trim();
+        self.write_traces(|table| {
+            let mut searches: Vec<String> = list_row(table, SEARCHES_ROW)?;
+            if asked.is_empty() {
+                return Ok(searches);
+            }
+            searches.retain(|row| row != asked);
+            searches.insert(0, asked.to_string());
+            searches.truncate(RECENT_SEARCHES_KEPT);
+            put_row(table, SEARCHES_ROW, &searches)?;
+            Ok(searches)
+        })
+    }
+
+    /// Takes `query` out of the recent searches, or all of them when
+    /// `None`, and hands back what is left.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::History`] when [`HISTORY_FILE`] is unavailable or fails.
+    pub fn forget_searches(&self, query: Option<&str>) -> Result<Vec<String>, StoreError> {
+        self.write_traces(|table| {
+            let mut searches: Vec<String> = list_row(table, SEARCHES_ROW)?;
+            match query {
+                Some(query) => searches.retain(|row| row != query),
+                None => searches.clear(),
+            }
+            put_row(table, SEARCHES_ROW, &searches)?;
+            Ok(searches)
+        })
+    }
+
+    /// Replaces the kept result lists with `rows`, the page's JSON text.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::History`] when [`HISTORY_FILE`] is unavailable or fails.
+    pub fn keep_results(&self, rows: &str) -> Result<(), StoreError> {
+        self.write_traces(|table| {
+            table.insert(RESULTS_ROW, rows).map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    /// Records where the screen `key` was left. The place written longest
+    /// ago goes once more than [`SCROLL_PLACES_KEPT`] are kept.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::History`] when [`HISTORY_FILE`] is unavailable or fails.
+    pub fn mark_scroll(&self, key: &str, y: u32) -> Result<(), StoreError> {
+        self.write_traces(|table| {
+            let mut places: Vec<(String, u32)> = list_row(table, SCROLL_ROW)?;
+            places.retain(|(stored, _)| stored != key);
+            places.push((key.to_string(), y));
+            let over = places.len().saturating_sub(SCROLL_PLACES_KEPT);
+            places.drain(..over);
+            put_row(table, SCROLL_ROW, &places)
+        })
+    }
+
+    /// Adds traces kept somewhere else, such as the page's own storage
+    /// from before this table or a backup, to the stored ones, in one
+    /// transaction, and hands back the result.
+    ///
+    /// What is stored wins: incoming searches go after the stored ones and
+    /// only if not already there, incoming scroll places only for screens
+    /// with none, incoming results only when none are kept. Taking the same
+    /// traces in twice is the same as once, so an interrupted move can
+    /// simply be run again.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::History`] when [`HISTORY_FILE`] is unavailable or fails.
+    pub fn take_in_traces(&self, incoming: &Traces) -> Result<Traces, StoreError> {
+        self.write_traces(|table| {
+            let mut searches: Vec<String> = list_row(table, SEARCHES_ROW)?;
+            for query in &incoming.searches {
+                let asked = query.trim();
+                if !asked.is_empty() && !searches.iter().any(|row| row == asked) {
+                    searches.push(asked.to_string());
+                }
+            }
+            searches.truncate(RECENT_SEARCHES_KEPT);
+            put_row(table, SEARCHES_ROW, &searches)?;
+
+            let mut scroll: Vec<(String, u32)> = list_row(table, SCROLL_ROW)?;
+            let fresh: Vec<(String, u32)> = incoming
+                .scroll
+                .iter()
+                .filter(|(key, _)| !scroll.iter().any(|(stored, _)| stored == key))
+                .cloned()
+                .collect();
+            // Taken-in places are older than any stored one, so they go
+            // first and are the first to be dropped.
+            scroll.splice(0..0, fresh);
+            let over = scroll.len().saturating_sub(SCROLL_PLACES_KEPT);
+            scroll.drain(..over);
+            put_row(table, SCROLL_ROW, &scroll)?;
+
+            let results = match text_row(table, RESULTS_ROW)? {
+                Some(stored) => Some(stored),
+                None => match &incoming.results {
+                    Some(rows) => {
+                        table.insert(RESULTS_ROW, rows.as_str()).map_err(db_err)?;
+                        Some(rows.clone())
+                    }
+                    None => None,
+                },
+            };
+            Ok(Traces { searches, results, scroll })
+        })
+    }
+
+    /// Runs `body` on the traces table in one write transaction of the
+    /// history file.
+    fn write_traces<T>(
+        &self,
+        body: impl FnOnce(&mut redb::Table<'_, &'static str, &'static str>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let db = self.history_database()?;
+        File::History.run(|| {
+            let tx = begin_write(db)?;
+            let out = {
+                let mut table = tx.open_table(TRACES).map_err(db_err)?;
+                body(&mut table)?
+            };
+            tx.commit().map_err(db_err)?;
+            Ok(out)
+        })
+    }
+
     // --- hidden tags ---
 
     /// Tags the reader never wants to see, whatever they asked for.
@@ -1498,6 +1697,38 @@ impl Store {
             Ok(out)
         })
     }
+}
+
+/// The text of one traces row, if it has been written.
+fn text_row(
+    table: &impl ReadableTable<&'static str, &'static str>,
+    row: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(table.get(row).map_err(db_err)?.map(|value| value.value().to_string()))
+}
+
+/// One traces row read as a list. A row that does not read is taken as
+/// empty rather than failing every search after it; the next write
+/// replaces it.
+fn list_row<T: for<'de> Deserialize<'de>>(
+    table: &impl ReadableTable<&'static str, &'static str>,
+    row: &str,
+) -> Result<Vec<T>, StoreError> {
+    let Some(text) = text_row(table, row)? else { return Ok(Vec::new()) };
+    Ok(serde_json::from_str(&text).unwrap_or_else(|error| {
+        tracing::warn!(%error, row, "skipping an unreadable traces row");
+        Vec::new()
+    }))
+}
+
+fn put_row<T: Serialize>(
+    table: &mut redb::Table<'_, &'static str, &'static str>,
+    row: &str,
+    value: &T,
+) -> Result<(), StoreError> {
+    let json = serde_json::to_string(value)?;
+    table.insert(row, json.as_str()).map_err(db_err)?;
+    Ok(())
 }
 
 /// Empties the history table of `db`.
@@ -2923,5 +3154,156 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn recent_searches_are_newest_first_once_each_and_cut_to_the_bound() {
+        let (store, _dir) = store();
+        store.remember_search("one").unwrap();
+        store.remember_search("  two ").unwrap();
+        assert_eq!(store.remember_search("one").unwrap(), vec!["one", "two"]);
+        assert_eq!(store.remember_search("   ").unwrap(), vec!["one", "two"], "empty is ignored");
+        for i in 0..20 {
+            store.remember_search(&format!("q{i}")).unwrap();
+        }
+        let searches = store.traces().unwrap().searches;
+        assert_eq!(searches.len(), RECENT_SEARCHES_KEPT);
+        assert_eq!(searches[0], "q19");
+        assert_eq!(searches[RECENT_SEARCHES_KEPT - 1], "q8");
+    }
+
+    #[test]
+    fn recent_searches_can_be_forgotten_one_or_all() {
+        let (store, _dir) = store();
+        for query in ["a", "b", "c"] {
+            store.remember_search(query).unwrap();
+        }
+        assert_eq!(store.forget_searches(Some("b")).unwrap(), vec!["c", "a"]);
+        assert_eq!(store.forget_searches(Some("nothing")).unwrap(), vec!["c", "a"]);
+        assert!(store.forget_searches(None).unwrap().is_empty());
+        assert!(store.traces().unwrap().searches.is_empty());
+    }
+
+    #[test]
+    fn kept_results_come_back_exactly_as_sent() {
+        let (store, dir) = store();
+        assert_eq!(store.traces().unwrap().results, None);
+        let rows = r#"[["sections korean",{"ids":[1,2,3],"scrollY":120,"foundAt":17}]]"#;
+        store.keep_results(rows).unwrap();
+        drop(store);
+        let store = Store::open(dir.path().join("test.redb")).unwrap();
+        assert_eq!(store.traces().unwrap().results.as_deref(), Some(rows));
+    }
+
+    #[test]
+    fn scroll_places_keep_the_latest_written_up_to_the_bound() {
+        let (store, _dir) = store();
+        store.mark_scroll("first", 10).unwrap();
+        for i in 0..SCROLL_PLACES_KEPT {
+            store.mark_scroll(&format!("k{i}"), i as u32).unwrap();
+        }
+        store.mark_scroll("k0", 999).unwrap();
+        let scroll = store.traces().unwrap().scroll;
+        assert_eq!(scroll.len(), SCROLL_PLACES_KEPT);
+        assert!(!scroll.iter().any(|(key, _)| key == "first"), "the oldest went");
+        assert_eq!(scroll.last(), Some(&("k0".to_string(), 999)), "rewritten is newest");
+        assert_eq!(scroll.iter().filter(|(key, _)| key == "k0").count(), 1);
+    }
+
+    fn old_traces() -> Traces {
+        Traces {
+            searches: vec!["old".into(), "shared".into()],
+            results: Some(r#"[["old",{"ids":[9]}]]"#.into()),
+            scroll: vec![("old screen".into(), 50), ("shared screen".into(), 60)],
+        }
+    }
+
+    #[test]
+    fn taking_in_traces_twice_is_the_same_as_once() {
+        let (store, _dir) = store();
+        let once = store.take_in_traces(&old_traces()).unwrap();
+        let twice = store.take_in_traces(&old_traces()).unwrap();
+        assert_eq!(once, twice);
+        assert_eq!(store.traces().unwrap(), once);
+        assert_eq!(once, old_traces());
+    }
+
+    #[test]
+    fn traces_taken_in_go_behind_what_is_stored() {
+        let (store, _dir) = store();
+        store.remember_search("shared").unwrap();
+        store.remember_search("new").unwrap();
+        store.keep_results("[]").unwrap();
+        store.mark_scroll("shared screen", 1).unwrap();
+
+        let merged = store.take_in_traces(&old_traces()).unwrap();
+        assert_eq!(merged.searches, vec!["new", "shared", "old"]);
+        assert_eq!(merged.results.as_deref(), Some("[]"), "stored results win");
+        assert_eq!(
+            merged.scroll,
+            vec![("old screen".to_string(), 50), ("shared screen".to_string(), 1)]
+        );
+    }
+
+    #[test]
+    fn traces_are_kept_in_the_history_file_and_not_in_the_library() {
+        const TRACE: &str = "QZXVmarkerOfARecentSearch";
+        let (store, dir) = store();
+        store.remember_search(TRACE).unwrap();
+        store.mark_scroll(&format!("sections {TRACE}"), 300).unwrap();
+        store.keep_results(&format!(r#"[["{TRACE}",{{}}]]"#)).unwrap();
+        drop(store);
+        let library = std::fs::read(dir.path().join("test.redb")).unwrap();
+        let history = std::fs::read(dir.path().join(HISTORY_FILE)).unwrap();
+        assert!(!contains(&library, TRACE.as_bytes()));
+        assert!(contains(&history, TRACE.as_bytes()));
+    }
+
+    #[test]
+    fn clearing_reading_history_leaves_recent_searches() {
+        let (store, _dir) = store();
+        store.remember_search("kept").unwrap();
+        store.record_progress(summary(1), 2).unwrap();
+        store.clear_history().unwrap();
+        assert!(store.history().unwrap().is_empty());
+        assert_eq!(store.traces().unwrap().searches, vec!["kept"]);
+    }
+
+    #[test]
+    fn traces_are_unavailable_with_the_history_file_and_the_library_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = library_from_before_the_split(dir.path(), &[entry(10, 100, 1)]);
+        drop(Store::open(&library).unwrap());
+        unreadable_but_finished(&dir.path().join(HISTORY_FILE));
+
+        let store = Store::open(&library).unwrap();
+        assert_library_intact(&store);
+        let failures = [
+            store.traces().map(drop).unwrap_err(),
+            store.remember_search("q").map(drop).unwrap_err(),
+            store.forget_searches(None).map(drop).unwrap_err(),
+            store.keep_results("[]").unwrap_err(),
+            store.mark_scroll("k", 1).unwrap_err(),
+            store.take_in_traces(&old_traces()).map(drop).unwrap_err(),
+        ];
+        for error in failures {
+            assert!(matches!(error, StoreError::History(_)), "{error:?}");
+        }
+        store.add_favorite(summary(2)).unwrap();
+        assert_eq!(store.favorites().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_unreadable_traces_row_reads_as_empty_and_is_replaced() {
+        let (store, _dir) = store();
+        store
+            .write_traces(|table| {
+                table.insert(SEARCHES_ROW, "not json").map_err(db_err)?;
+                table.insert(SCROLL_ROW, "{}").map_err(db_err)?;
+                Ok(())
+            })
+            .unwrap();
+        let traces = store.traces().unwrap();
+        assert!(traces.searches.is_empty() && traces.scroll.is_empty());
+        assert_eq!(store.remember_search("q").unwrap(), vec!["q"]);
     }
 }
