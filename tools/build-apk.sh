@@ -153,7 +153,11 @@ ensure_image() {
   b="$(q "$dir/image-build/${image#*:}")"
   present="$(remote "if docker image inspect $(q "$image") > /dev/null 2>&1; then echo yes; else echo no; fi")" \
     || die "could not ask the build server for $image"
-  [ "$present" = no ] || return 0
+  if [ "$present" = yes ]; then
+    # What an earlier, failed build of this image left there is moot now.
+    remote "rm -rf $b" || echo "could not remove $dir/image-build/${image#*:} on the build server" >&2
+    return 0
+  fi
   started="$(remote "mkdir -p $b && if [ -f $b/pid ] && [ ! -f $b/status ] && kill -0 \"\$(cat $b/pid)\" 2> /dev/null; then echo waiting; else rm -f $b/status $b/pid && cp $(q "$dir/$commit")/tools/Dockerfile $b/Dockerfile && { nohup sh -c 'docker build -t $(q "$image") - < $b/Dockerfile > $b/image.log 2>&1; echo \$? > $b/status' > /dev/null 2>&1 & echo \$! > $b/pid; } && echo started; fi")" \
     || die "could not start building $image on the build server"
   if [ "$started" = waiting ]; then
@@ -394,12 +398,45 @@ clean_server() {
 }
 
 # A run that stops after the source went over and before the job started
-# takes the source away again; a started job is left for `fetch`.
+# takes the source away again, and the job too in case it was stopped inside
+# `docker run`; a started job is left for `fetch`. Removing the job is safe
+# here: none of this name existed when this run began.
 on_exit() {
   rm -rf "$stage"
   if [ "$phase" = shipped ]; then
-    remote "rm -rf $(q "$dir/$commit")" || echo "could not remove $dir/$commit on the build server" >&2
+    remote "docker rm -f $(q "$job") > /dev/null 2>&1; rm -rf $(q "$dir/$commit")" || echo "could not remove $job and $dir/$commit on the build server" >&2
   fi
+}
+
+# When a tag moved, the builds of the commit it named before are of no use:
+# publish-release.sh refuses them. Removes each finished one, its container
+# and its folder, found by the tag its request.env recorded; a running one
+# is left alone. Run on the server with the folder, the tag and the commit
+# being built as arguments.
+read -r -d '' drop_moved_tag_script << 'EOF' || true
+set -u
+dir="$1" ref="$2" keep="$3"
+for request in "$dir"/*/request.env; do
+  [ -f "$request" ] || continue
+  folder="${request%/request.env}"
+  commit="${folder##*/}"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] && [ "$commit" != "$keep" ] || continue
+  grep -qxF "BUILD_REF=$ref" "$request" || continue
+  job="job-tsuburu-apk-${commit:0:12}"
+  state="$(docker container inspect -f '{{.State.Status}}' "$job" 2> /dev/null || echo missing)"
+  case "$state" in
+    exited | dead) docker rm "$job" > /dev/null || continue ;;
+    missing) ;;
+    *) echo "left $job, which is $state" >&2; continue ;;
+  esac
+  rm -rf "$folder"
+  echo "removed the build of $commit, which $ref named before"
+done
+EOF
+
+drop_moved_tag_builds() {
+  remote "bash -s -- $(q "$dir") $(q "$ref") $(q "$commit")" <<< "$drop_moved_tag_script" \
+    || echo "could not look for older builds of $ref on the build server" >&2
 }
 
 command="${1:-}"
@@ -449,6 +486,7 @@ if [ "$command" = build ]; then
   esac
   existing="$(remote "docker ps -aq --filter name=^$(q "$job")\$")" || die "could not ask the build server whether $job exists"
   [ -z "$existing" ] || die "$job already exists on the build server; use build-apk.sh fetch $ref"
+  case "$ref" in v*) drop_moved_tag_builds ;; esac
   check_headroom "$free_gib" || exit 1
   phase=shipped
   ship_source
