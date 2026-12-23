@@ -37,6 +37,12 @@ const SCHEMA_VERSION: &str = "1";
 /// The file the reading history is kept in, beside the library file.
 pub const HISTORY_FILE: &str = "history.redb";
 
+/// Files in the data directory a phone's own system backup and device
+/// transfer leave out, so they carry favorites and settings but not what was
+/// read. The Android rules in `mobile/src-tauri/gen/android` list the same
+/// names, and the iOS shell marks these files.
+pub const KEPT_OUT_OF_SYSTEM_BACKUP: &[&str] = &[HISTORY_FILE];
+
 /// Left in the library once its history has been moved to [`HISTORY_FILE`].
 const HISTORY_MOVED: &str = "history_moved";
 
@@ -1021,6 +1027,9 @@ fn db_err(err: impl std::fmt::Display) -> StoreError {
 fn now_millis() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
+
+#[cfg(test)]
+mod system_backup;
 
 #[cfg(all(test, unix))]
 mod private_files {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and earlier, which read this instead of
+     data_extraction_rules.xml. The same rule: everything but the reading
+     history, which is kept in history.redb in the "root" domain. -->
+<full-backup-content>
+    <exclude domain="root" path="history.redb" />
+</full-backup-content>
