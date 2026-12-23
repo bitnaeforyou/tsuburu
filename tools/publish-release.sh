@@ -141,8 +141,10 @@ explain_unverified() {
   local name="$1" err="$2" workflow="$3"
   cat "$err" >&2
   # gh reports a missing attestation either as a 404 from the attestations
-  # endpoint or, when the API answers with an empty list, in its own words.
-  if grep -q 'No attestations found' "$err" \
+  # endpoint or, when the API answers with an empty list, in its own words:
+  # "No attestations found for subject" on a terminal, and the returned
+  # "no attestations found" error either way.
+  if grep -qi 'no attestations found' "$err" \
     || { grep -q 'HTTP 404' "$err" && grep -q '/attestations/' "$err"; }; then
     echo "$name has no attestation that $workflow built it from $tag." >&2
     if predates_attestation; then
