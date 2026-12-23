@@ -288,8 +288,9 @@ export type Traces = {
   scroll: [string, number][]
 }
 
-/// fetch keeps at most 64 KiB of `keepalive` bodies in flight; this leaves
-/// room for a second one.
+/// fetch keeps at most 64 KiB of `keepalive` bodies in flight. `traces.ts`
+/// sends its writes one after another, so one body is in flight at a time
+/// and this stays under that limit.
 const KEEPALIVE_MAX_BYTES = 60_000
 
 /// A write that should still land if the window is taken away right after,
