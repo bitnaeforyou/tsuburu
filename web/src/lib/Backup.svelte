@@ -3,6 +3,7 @@
   import { t } from './i18n.svelte'
   import { library } from './library.svelte'
   import { checkSize, gather, nameFor, NotABackup, restore, TooBig, unpack } from './backup'
+  import { takeIn } from './traces'
 
   /// Taking what this machine remembers to another one, and back.
   let busy = $state(false)
@@ -34,6 +35,7 @@
         favorites: api.favorites,
         artists: api.followedArtists,
         history: api.history,
+        traces: api.traces,
       })
       const { backup } = gathered
       const name = nameFor()
@@ -95,6 +97,7 @@
           favorite: api.addFavorite,
           follow: api.followArtist,
           progress: api.recordProgress,
+          searches: (searches) => takeIn({ searches }),
         },
         (done, total) => (progress = { done, total }),
       )

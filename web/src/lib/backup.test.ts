@@ -36,6 +36,10 @@ vi.mock('./api', async (original) => ({
     if (historyAnswer.fails) throw new Error('reading history (history.redb): unavailable')
     return { items: [] }
   },
+  traces: async () => {
+    if (historyAnswer.fails) throw new Error('reading history (history.redb): unavailable')
+    return { searches: [], results: [], scroll: [] }
+  },
 }))
 
 const work = (id: number): Favorite => ({
@@ -61,6 +65,7 @@ function fake(): Restorer & { calls: string[] } {
     favorite: async (id) => void calls.push(`favorite:${id}`),
     follow: async (name) => void calls.push(`follow:${name}`),
     progress: async (id, page) => void calls.push(`progress:${id}:${page}`),
+    searches: async (searches) => void calls.push(`searches:${searches.join(',')}`),
   }
 }
 
@@ -70,7 +75,7 @@ describe('the file', () => {
   })
 
   test('reads back exactly as it was written', () => {
-    const made = pack([work(1), work(2)], ['himura', 'mitsumi'], [read(3, 7)])
+    const made = pack([work(1), work(2)], ['himura', 'mitsumi'], [read(3, 7)], ['korean', 'yuri'])
     expect(unpack(JSON.stringify(made))).toEqual(made)
     expect(made.tsuburu).toBe(VERSION)
   })
@@ -81,6 +86,7 @@ describe('gathering a backup', () => {
     favorites: async () => ({ items: [work(1)] }),
     artists: async () => [{ name: 'himura' }],
     history: async () => ({ items: [read(3, 7)] }),
+    traces: async () => ({ searches: ['korean'] }),
   }
 
   test('holds everything that could be read', async () => {
@@ -88,7 +94,18 @@ describe('gathering a backup', () => {
     expect(backup.favorites).toEqual([work(1)])
     expect(backup.artists).toEqual(['himura'])
     expect(backup.history).toEqual([read(3, 7)])
+    expect(backup.searches).toEqual(['korean'])
     expect(historyLeftOut).toBe(false)
+  })
+
+  test('leaves the recent searches out with the history, and says so', async () => {
+    const { backup, historyLeftOut } = await gather({
+      ...sources,
+      traces: () => Promise.reject(new Error('reading history (history.redb): unavailable')),
+    })
+    expect(backup.history).toEqual([read(3, 7)])
+    expect(backup.searches).toEqual([])
+    expect(historyLeftOut).toBe(true)
   })
 
   test('keeps the rest and says so when the history cannot be read', async () => {
@@ -146,6 +163,7 @@ describe('a file that is not one', () => {
       favorites: [],
       artists: [],
       history: [],
+      searches: [],
     })
   })
 
@@ -156,8 +174,10 @@ describe('a file that is not one', () => {
         favorites: [work(1), { title: 'no id' }, null, 7],
         artists: ['himura', '', 3, null],
         history: [read(2, -5), { id: 3 }],
+        searches: ['korean', '', 4, null],
       }),
     )
+    expect(damaged.searches).toEqual(['korean'])
     expect(damaged.favorites.map((f) => f.id)).toEqual([1])
     expect(damaged.artists).toEqual(['himura'])
     expect(damaged.history.map((h) => [h.id, h.last_page])).toEqual([
@@ -202,6 +222,20 @@ describe('putting it back', () => {
       seen.push(done)
     })
     expect(seen).toEqual([1, 2, 3])
+  })
+
+  test('puts the recent searches back as one request', async () => {
+    const into = fake()
+    const result = await restore(pack([work(1)], [], [], ['korean', 'yuri']), into)
+    expect(result).toEqual({ done: 2, failed: 0 })
+    expect(into.calls).toContain('searches:korean,yuri')
+  })
+
+  test('a file made before recent searches were kept asks for none', async () => {
+    const into = fake()
+    const old = unpack(JSON.stringify({ tsuburu: VERSION, favorites: [work(1)] }))
+    await restore(old, into)
+    expect(into.calls).toEqual(['favorite:1'])
   })
 
   test('an empty backup is not an error', async () => {

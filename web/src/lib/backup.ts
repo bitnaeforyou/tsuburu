@@ -1,7 +1,7 @@
 /// Moving what this machine remembers to another one.
 ///
-/// Favorites, followed artists and how far each work was read are the only
-/// things tsuburu keeps about you, and they are small. This puts them in one
+/// Favorites, followed artists, how far each work was read and the recent
+/// searches are what tsuburu keeps about you, and they are small. This puts them in one
 /// file and puts them back through the same calls the interface uses, so a
 /// restore cannot leave the databases in a shape the program cannot read.
 
@@ -16,6 +16,8 @@ export type Backup = {
   favorites: Favorite[]
   artists: string[]
   history: HistoryEntry[]
+  /// Newest first. Absent from files made before 0.6.20.
+  searches: string[]
 }
 
 /// How many restores are in flight at once. The server answers these from
@@ -26,6 +28,7 @@ export function pack(
   favorites: Favorite[],
   artists: string[],
   history: HistoryEntry[],
+  searches: string[] = [],
   now = new Date(),
 ): Backup {
   return {
@@ -34,6 +37,7 @@ export function pack(
     favorites,
     artists,
     history,
+    searches,
   }
 }
 
@@ -42,6 +46,8 @@ export type Sources = {
   favorites: () => Promise<{ items: Favorite[] }>
   artists: () => Promise<{ name: string }[]>
   history: () => Promise<{ items: HistoryEntry[] }>
+  /// Kept with the reading history, and left out with it.
+  traces: () => Promise<{ searches: string[] }>
 }
 
 export type Gathered = { backup: Backup; historyLeftOut: boolean }
@@ -50,20 +56,24 @@ export type Gathered = { backup: Backup; historyLeftOut: boolean }
 /// each live apart from the favorites, and either one failing to read leaves
 /// it out of the file rather than stopping the whole backup; the caller is
 /// told when the history was left out, since a reader may count on it.
+/// Recent searches live in the history file too, and go with it.
 export async function gather(from: Sources, now = new Date()): Promise<Gathered> {
   let historyLeftOut = false
-  const [favorites, artists, history] = await Promise.all([
+  const leaveOut = <T>(empty: T) => {
+    historyLeftOut = true
+    return empty
+  }
+  const [favorites, artists, history, traces] = await Promise.all([
     from.favorites(),
     from.artists().catch(() => []),
-    from.history().catch(() => {
-      historyLeftOut = true
-      return { items: [] }
-    }),
+    from.history().catch(() => leaveOut({ items: [] })),
+    from.traces().catch(() => leaveOut({ searches: [] })),
   ])
   const backup = pack(
     favorites.items,
     artists.map((a) => a.name),
     history.items,
+    traces.searches,
     now,
   )
   return { backup, historyLeftOut }
@@ -105,7 +115,11 @@ export function unpack(text: string): Backup {
   const value = raw as Partial<Backup>
   if (typeof value.tsuburu !== 'number') throw new NotABackup('not a tsuburu backup')
   if (value.tsuburu > VERSION) throw new NotABackup('made by a newer tsuburu')
-  const records = length(value.favorites) + length(value.artists) + length(value.history)
+  const records =
+    length(value.favorites) +
+    length(value.artists) +
+    length(value.history) +
+    length(value.searches)
   if (records > MAX_RECORDS) throw new TooBig('more records than any tsuburu backup')
 
   return {
@@ -123,6 +137,9 @@ export function unpack(text: string): Backup {
       last_seen_at: Number.isFinite(item.last_seen_at) ? item.last_seen_at : 0,
       last_page: Number.isFinite(item.last_page) ? Math.max(0, Math.trunc(item.last_page)) : 0,
     })),
+    searches: Array.isArray(value.searches)
+      ? value.searches.filter((query): query is string => typeof query === 'string' && query !== '')
+      : [],
   }
 }
 
@@ -138,6 +155,8 @@ export type Restorer = {
   favorite: (id: number, summary: Omit<Summary, 'id'>) => Promise<unknown>
   follow: (name: string) => Promise<unknown>
   progress: (id: number, page: number, summary: Omit<Summary, 'id'>) => Promise<unknown>
+  /// All of them at once, joined to the ones already kept.
+  searches: (searches: string[]) => Promise<unknown>
 }
 
 export type Restored = { done: number; failed: number }
@@ -153,6 +172,7 @@ export async function restore(
     ...backup.favorites.map((item) => () => into.favorite(item.id, summaryOf(item))),
     ...backup.artists.map((name) => () => into.follow(name)),
     ...backup.history.map((item) => () => into.progress(item.id, item.last_page, summaryOf(item))),
+    ...(backup.searches.length > 0 ? [() => into.searches(backup.searches)] : []),
   ]
 
   const total = jobs.length
