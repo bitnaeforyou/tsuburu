@@ -1,8 +1,12 @@
 /// A backup is only worth having if it reads back, so these check the file
 /// both ways and what happens to a file that has been damaged.
 
+import { tick } from 'svelte'
 import { describe, expect, test, vi } from 'vitest'
+import { fireEvent, render } from '@testing-library/svelte'
 import type { Favorite, HistoryEntry } from './api'
+import Backup from './Backup.svelte'
+import { t } from './i18n.svelte'
 import {
   checkSize,
   gather,
@@ -17,6 +21,22 @@ import {
   VERSION,
   type Restorer,
 } from './backup'
+
+const historyAnswer = vi.hoisted(() => ({ fails: false }))
+
+/// What the settings screen's backup section reads, for the tests that
+/// render it; the rest of this file passes its sources in directly.
+vi.mock('./api', async (original) => ({
+  ...(await original<typeof import('./api')>()),
+  handoffState: async () => ({ handoff: 'share' }),
+  handOverFile: async () => ({ handoff: 'share' }),
+  favorites: async () => ({ items: [] }),
+  followedArtists: async () => [],
+  history: async () => {
+    if (historyAnswer.fails) throw new Error('reading history (history.redb): unavailable')
+    return { items: [] }
+  },
+}))
 
 const work = (id: number): Favorite => ({
   id,
@@ -186,5 +206,34 @@ describe('putting it back', () => {
 
   test('an empty backup is not an error', async () => {
     expect(await restore(pack([], [], []), fake())).toEqual({ done: 0, failed: 0 })
+  })
+})
+
+describe('sending a backup from the settings screen', () => {
+  const sent = () => t('backup.sent', { works: 0, artists: 0, read: 0 })
+
+  async function send(historyFails: boolean) {
+    historyAnswer.fails = historyFails
+    const screen = render(Backup)
+    await tick()
+    await fireEvent.click(await screen.findByRole('button', { name: t('backup.send') }))
+    await screen.findByText(sent())
+    return screen
+  }
+
+  test('says the history was left out on a warning line of its own', async () => {
+    const screen = await send(true)
+
+    const note = screen.getByText(sent())
+    expect(note.textContent).toBe(sent())
+    const warning = screen.getByText(t('backup.withoutHistory'))
+    expect(warning).toHaveClass('bad')
+    expect(warning).not.toBe(note)
+  })
+
+  test('has no warning when the history was read', async () => {
+    const screen = await send(false)
+
+    expect(screen.queryByText(t('backup.withoutHistory'))).toBeNull()
   })
 })

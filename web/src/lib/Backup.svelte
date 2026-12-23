@@ -8,6 +8,8 @@
   let busy = $state(false)
   let note = $state<string | null>(null)
   let failure = $state<string | null>(null)
+  /// Whether the last copy saved went without the reading history.
+  let historyLeftOut = $state(false)
   let progress = $state<{ done: number; total: number } | null>(null)
   let file = $state<HTMLInputElement | null>(null)
   /// Whether a saved file can be reached here at all. A phone cannot: the
@@ -26,13 +28,14 @@
     busy = true
     failure = null
     note = null
+    historyLeftOut = false
     try {
-      const { backup, historyLeftOut } = await gather({
+      const gathered = await gather({
         favorites: api.favorites,
         artists: api.followedArtists,
         history: api.history,
       })
-      const leftOut = historyLeftOut ? ` ${t('backup.withoutHistory')}` : ''
+      const { backup } = gathered
       const name = nameFor()
       const text = JSON.stringify(backup, null, 2)
       const counted = {
@@ -44,11 +47,12 @@
         // The server writes it and hands it to the operating system, which
         // asks where it should go. Nothing a page can do reaches that.
         await api.handOverFile(name, text)
-        note = t('backup.sent', counted) + leftOut
+        note = t('backup.sent', counted)
       } else {
         offer(text, name)
-        note = t('backup.saved', counted) + leftOut
+        note = t('backup.saved', counted)
       }
+      historyLeftOut = gathered.historyLeftOut
     } catch (cause) {
       failure = cause instanceof Error ? cause.message : String(cause)
     } finally {
@@ -80,6 +84,7 @@
     busy = true
     failure = null
     note = null
+    historyLeftOut = false
     progress = null
     try {
       checkSize(chosen.size)
@@ -136,6 +141,7 @@
       <span class="muted">{note}</span>
     {/if}
   </div>
+  {#if historyLeftOut}<p class="bad">{t('backup.withoutHistory')}</p>{/if}
   {#if failure}<p class="bad">{failure}</p>{/if}
 </section>
 
