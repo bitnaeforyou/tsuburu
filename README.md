@@ -692,6 +692,11 @@ is read from where it was imported, so keep it at the same path or import it
 again. The dialogue you recognised yourself can also travel as `.tsd` shards
 ([Corpus sharing](#dialogue-corpus)).
 
+**Does the phone's own backup keep my reading history?** No. The system backup
+and the move to a new phone carry favorites and settings but not what you have
+read; to take the history along, use **Send a copy** in the Settings tab and
+**Load a copy** on the new phone ([Backup](#backup)).
+
 <a id="build"></a>
 
 ## Build
