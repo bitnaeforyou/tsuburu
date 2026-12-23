@@ -563,3 +563,15 @@ async fn brackets_around_anything_but_an_ipv6_address_are_refused() {
         }
     }
 }
+
+/// A colon is followed by a port, with or without brackets.
+#[tokio::test]
+async fn a_colon_with_no_port_after_it_is_refused() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_reached_by(reach).await;
+        for host in ["127.0.0.1:", "localhost:", "[::1]:"] {
+            let said = read_as(&app, host, "/api/history").await.status();
+            assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} {host}");
+        }
+    }
+}

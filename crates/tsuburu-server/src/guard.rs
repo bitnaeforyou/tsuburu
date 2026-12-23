@@ -506,17 +506,16 @@ fn port_of(authority: &str) -> Option<u16> {
 /// IPv6 address is written in.
 ///
 /// Brackets may hold only an IPv6 address, and a bracketed address may be
-/// followed only by nothing or by `:` and a port of digits. Anything else is handed back whole, brackets and all, which no
-/// address parses and no [`AllowedHosts`] entry equals, so it is refused.
+/// followed only by nothing or by a port. A port is `:` and one or more
+/// digits, with or without brackets. Anything else is handed back whole,
+/// which no address parses and no [`AllowedHosts`] entry equals, so it is
+/// refused.
 fn host_of(authority: &str) -> &str {
     if let Some(bracketed) = authority.strip_prefix('[') {
         return match bracketed.split_once(']') {
             Some((host, rest))
                 if host.parse::<std::net::Ipv6Addr>().is_ok()
-                    && (rest.is_empty()
-                        || rest.strip_prefix(':').is_some_and(|port| {
-                            !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
-                        })) =>
+                    && (rest.is_empty() || rest.strip_prefix(':').is_some_and(is_port)) =>
             {
                 host
             }
@@ -524,9 +523,14 @@ fn host_of(authority: &str) -> &str {
         };
     }
     match authority.rsplit_once(':') {
-        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        Some((host, port)) if is_port(port) => host,
         _ => authority,
     }
+}
+
+/// Whether `text` is a port as written after a host's `:`.
+fn is_port(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -581,6 +585,16 @@ mod tests {
         }
         assert_eq!(host_of("[fe80::1]:8420"), "fe80::1");
         assert_eq!(host_of("[::ffff:127.0.0.1]"), "::ffff:127.0.0.1");
+    }
+
+    #[test]
+    fn a_colon_is_followed_by_a_port_with_or_without_brackets() {
+        for authority in ["127.0.0.1:", "localhost:", "tsuburu.lan:", "[::1]:"] {
+            assert_eq!(host_of(authority), authority);
+        }
+        assert_eq!(host_of("127.0.0.1:8420"), "127.0.0.1");
+        assert_eq!(host_of("localhost"), "localhost");
+        assert!(AllowedHosts::parse(["tsuburu.lan:"]).is_err());
     }
 
     #[test]
