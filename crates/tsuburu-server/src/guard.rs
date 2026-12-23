@@ -195,10 +195,10 @@ pub(crate) async fn only_this_machine(
     next: Next,
 ) -> Response {
     let headers = request.headers();
-    // Something that did not say where it was going cannot have been sent by
-    // a browser, which is the only thing either of these guards is about.
-    let host = authority(headers, header::HOST)
-        .or_else(|| request.uri().authority().map(|a| a.as_str().to_ascii_lowercase()));
+    let host = match requested_host(&request) {
+        Ok(host) => host,
+        Err(why) => return refuse(why).into_response(),
+    };
     if let Some(host) = &host
         && let Some(why) = host_refusal(&admission, host)
     {
@@ -220,6 +220,31 @@ pub(crate) async fn only_this_machine(
 
     next.run(request).await
 }
+
+/// The lower-cased `host:port` a request was sent to, or why it is refused.
+///
+/// A `Host` header that is there but empty or not readable text is refused
+/// like a host that is not allowed: a browser always writes the host it is
+/// opening. `null` means nobody only in an `Origin`; as a `Host` it is a name
+/// like any other and judged as one.
+///
+/// With no `Host` the request line's authority (HTTP/2 `:authority`, or an
+/// absolute URI) is used, and with neither nothing is judged: every browser
+/// names the host it opens, so a request naming none was not sent by one,
+/// and a browser is the only thing these guards are about.
+fn requested_host(request: &Request) -> Result<Option<String>, &'static str> {
+    let Some(value) = request.headers().get(header::HOST) else {
+        return Ok(request.uri().authority().map(|a| a.as_str().to_ascii_lowercase()));
+    };
+    let value = value.to_str().map(str::trim).unwrap_or_default();
+    if value.is_empty() {
+        return Err(UNREADABLE_HOST);
+    }
+    Ok(Some(without_scheme(value).to_ascii_lowercase()))
+}
+
+const UNREADABLE_HOST: &str = "refused a request whose Host header is empty or not readable; \
+     this server answers only to the host a browser names";
 
 /// Why a request for the lower-cased `host` is refused, if it is.
 fn host_refusal(admission: &Admission, host: &str) -> Option<String> {
@@ -365,7 +390,7 @@ fn came_from_here(headers: &HeaderMap, host: Option<&str>, accepted: &[&str]) ->
     if !headers.contains_key(header::ORIGIN) {
         return true;
     }
-    match authority(headers, header::ORIGIN) {
+    match origin_authority(headers) {
         Some(origin) => Some(origin.as_str()) == host,
         None => needs_preflight(headers),
     }
@@ -396,17 +421,22 @@ fn refuse(why: &str) -> (StatusCode, String) {
     (StatusCode::FORBIDDEN, why.to_string())
 }
 
-/// The `host:port` of a header, lower-cased. `Origin` carries a scheme too,
-/// which is dropped: it is the name that decides this, not http or https.
-fn authority(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
-    let value = headers.get(&name)?.to_str().ok()?.trim();
+/// The `host:port` of the `Origin` header, lower-cased, or `None` when it is
+/// absent, unreadable, empty or `null`.
+fn origin_authority(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::ORIGIN)?.to_str().ok()?.trim();
     // `null` is what a sandboxed page sends, and it is nobody's address; the
     // caller decides what that means.
     if value.is_empty() || value == "null" {
         return None;
     }
-    let value = value.split_once("://").map_or(value, |(_, rest)| rest);
-    Some(value.to_ascii_lowercase())
+    Some(without_scheme(value).to_ascii_lowercase())
+}
+
+/// Drops the scheme an `Origin` carries: it is the name that decides this,
+/// not http or https.
+fn without_scheme(value: &str) -> &str {
+    value.split_once("://").map_or(value, |(_, rest)| rest)
 }
 
 /// Whether `authority` is one only this machine can be reached by.
@@ -727,7 +757,7 @@ mod tests {
     fn an_origin_is_compared_without_its_scheme() {
         let mut headers = HeaderMap::new();
         headers.insert(header::ORIGIN, "http://127.0.0.1:8420".parse().unwrap());
-        assert_eq!(authority(&headers, header::ORIGIN).as_deref(), Some("127.0.0.1:8420"));
+        assert_eq!(origin_authority(&headers).as_deref(), Some("127.0.0.1:8420"));
     }
 
     /// A sandboxed frame, a `data:` page, or a form told to send no

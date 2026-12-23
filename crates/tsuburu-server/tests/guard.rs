@@ -5,7 +5,7 @@
 //! and only whether it was turned away at the door (403) is asserted.
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderValue, Request, StatusCode, header};
 use std::sync::Arc;
 use tower::ServiceExt;
 use tsuburu_fetch::{FetchConfig, HttpFetcher};
@@ -451,4 +451,41 @@ async fn an_allowed_name_does_not_open_a_server_on_this_machine() {
     }
     let said = read_as(&app, HOST, "/api/history").await.status();
     assert_ne!(said, StatusCode::FORBIDDEN);
+}
+
+/// `null` names nobody only as an `Origin`. As a `Host` it is a name nobody
+/// gave, and a `Host` that is there but says nothing readable names no host
+/// this server answers to; a browser always writes the one it is opening.
+#[tokio::test]
+async fn a_host_that_is_null_empty_or_unreadable_is_refused() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_reached_by(reach).await;
+        for host in ["null", "NULL", "", "   "] {
+            let said = read_as(&app, host, "/api/history").await.status();
+            assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} {host:?}");
+        }
+        let request = Request::builder()
+            .uri("/api/history")
+            .header(header::HOST, HeaderValue::from_bytes(b"127.0.0.1\xff").unwrap())
+            .body(Body::empty())
+            .unwrap();
+        let said = app.clone().oneshot(request).await.unwrap().status();
+        assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} unreadable");
+    }
+}
+
+/// A client that sends no `Host` and no authority in the request line is not
+/// a browser, so no page could have sent it; the host is not checked then.
+#[tokio::test]
+async fn a_request_that_names_no_host_at_all_is_not_judged_by_host() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_reached_by(reach).await;
+        let request = Request::builder().uri("/api/history").body(Body::empty()).unwrap();
+        let said = app.clone().oneshot(request).await.unwrap().status();
+        assert_ne!(said, StatusCode::FORBIDDEN, "{reach:?}");
+        let request =
+            Request::builder().uri("http://evil.example/api/history").body(Body::empty()).unwrap();
+        let said = app.clone().oneshot(request).await.unwrap().status();
+        assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} absolute URI");
+    }
 }
