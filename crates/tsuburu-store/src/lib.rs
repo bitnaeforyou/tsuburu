@@ -3977,6 +3977,43 @@ mod tests {
         assert_eq!(moved_tables_in(&library), Vec::<String>::new());
     }
 
+    /// Each work's two readings meet in whichever batch holds its key, so a
+    /// history longer than a batch keeps the same reading per work as one
+    /// moved in a single pass.
+    #[test]
+    fn a_history_larger_than_a_batch_keeps_the_reading_seen_last_in_every_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = (MOVE_BATCH_ROWS + 5) as i32;
+        let in_library: Vec<HistoryEntry> =
+            (1..=count).map(|id| entry(id, 1_000 + id as u64, 1)).collect();
+        let library = library_from_before_the_split(dir.path(), &in_library);
+        let first_batch = 7;
+        let second_batch = MOVE_BATCH_ROWS as i32 + 3;
+        let tie = 100;
+        let only_in_file = count + 50;
+        plant_in_history_file(
+            dir.path(),
+            &[
+                entry(first_batch, 999_999, 9),
+                entry(second_batch, 1, 0),
+                entry(tie, 1_000 + tie as u64, 6),
+                entry(only_in_file, 5, 5),
+            ],
+        );
+
+        let store = Store::open(&library).unwrap();
+        let mut expected: Vec<(i32, u64, usize)> =
+            (1..=count).map(|id| (id, 1_000 + id as u64, 1)).collect();
+        expected[(first_batch - 1) as usize] = (first_batch, 999_999, 9);
+        expected[(tie - 1) as usize] = (tie, 1_000 + tie as u64, 6);
+        expected.push((only_in_file, 5, 5));
+        let moved = by_id(&store);
+        assert_eq!(moved.len(), count as usize + 1, "every row arrives once");
+        assert_eq!(moved, expected);
+        drop(store);
+        assert_eq!(rows_in(&library), None);
+    }
+
     #[test]
     fn a_move_cut_off_between_batches_keeps_the_library_whole_and_finishes_next_time() {
         let dir = tempfile::tempdir().unwrap();
