@@ -697,12 +697,15 @@ again. The dialogue you recognised yourself can also travel as `.tsd` shards
 
 **What does the phone's own backup keep?** Favorites, followed artists,
 folders and settings. The system backup and the move to a new phone leave out
-the reading history and recent searches, downloads, recognised dialogue and
-model files; downloads can be fetched again. Backups made before the updated
-app was first opened still contain the reading history and recent searches.
-To take the history to a new phone, use **Send a copy** in the Settings tab and
-**Load a copy** on the new phone ([Backup](#backup)); that copy now holds the
-recent searches too.
+the reading history and recent searches, the covers and titles already
+fetched, the words already looked up, downloads, recognised dialogue and model
+files. Downloads can be fetched again; after a restore the covers, titles and
+words are fetched from hitomi again as you browse, so the first screens take
+longer, and artist suggestions start from what you see after it. Backups made
+before the updated app was first opened still contain the reading history,
+recent searches, covers, titles and words. To take the history to a new phone,
+use **Send a copy** in the Settings tab and **Load a copy** on the new phone
+([Backup](#backup)); that copy now holds the recent searches too.
 
 <a id="build"></a>
 
