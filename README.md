@@ -702,9 +702,12 @@ files. Downloads can be fetched again; after a restore the covers, titles and
 words are fetched from hitomi again as you browse, so the first screens take
 longer, and artist suggestions start from what you see after it. Backups made
 before the updated app was first opened still contain the reading history,
-recent searches, covers, titles and words. To take the history to a new phone,
-use **Send a copy** in the Settings tab and **Load a copy** on the new phone
-([Backup](#backup)); that copy now holds the recent searches too.
+recent searches, covers, titles and words. On Android, recent searches saved
+before 0.6.20 can remain once as leftover bytes in the in-app browser's storage
+file, which the system backup keeps; they are cleared when the in-app browser
+compacts its storage. The app no longer reads them. To take the history to a
+new phone, use **Send a copy** in the Settings tab and **Load a copy** on the
+new phone ([Backup](#backup)); that copy now holds the recent searches too.
 
 <a id="build"></a>
 
