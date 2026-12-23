@@ -5,7 +5,9 @@ name: Corpus
 # The corpus is four hundred megabytes of recognised text and is not in git;
 # it is uploaded to this repository's `corpus` release by hand, once, and this
 # carries it across to the account the program is actually published from.
-# Run it from the Actions tab after that upload.
+# Run it from the Actions tab after that upload, then run
+# `tools/sign-corpus.sh sign <mirror>` on the machine that holds the release
+# key: copies fetch only the shards the signed list on the mirror names.
 
 on:
   workflow_dispatch:
@@ -52,3 +54,4 @@ jobs:
           Fetched by the program itself - Settings, or the offer on the way in.
           Not something to download by hand."
           gh release upload corpus corpus/*.tsd --repo "$MIRROR_REPO" --clobber
+          echo "::notice::Shards uploaded. Run tools/sign-corpus.sh sign on the machine with the release key so copies fetch them."
