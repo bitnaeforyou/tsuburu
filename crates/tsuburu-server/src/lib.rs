@@ -19,6 +19,7 @@ pub mod meta;
 pub mod proxy;
 pub mod similar;
 pub mod state;
+pub mod traces;
 pub mod update;
 
 use axum::Router;
@@ -69,6 +70,14 @@ pub fn router_with_allowed_hosts(
         .route("/api/hidden", get(library::hidden_tags).put(library::set_hidden_tags))
         .route("/api/home", get(library::home_tags).put(library::set_home_tags))
         .route("/api/history/{id}", put(library::record_progress))
+        .route("/api/traces", get(traces::all))
+        .route(
+            "/api/traces/searches",
+            post(traces::remember_search).delete(traces::forget_searches),
+        )
+        .route("/api/traces/results", put(traces::keep_results))
+        .route("/api/traces/scroll", put(traces::mark_scroll))
+        .route("/api/traces/import", post(traces::take_in))
         .route("/api/artists/following", get(artists::following))
         .route("/api/artists/{name}", get(artists::works))
         .route("/api/series/{name}", get(artists::series))

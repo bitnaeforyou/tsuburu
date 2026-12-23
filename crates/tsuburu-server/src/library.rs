@@ -12,7 +12,7 @@ use tsuburu_store::{Favorite, HistoryEntry, Store, Summary};
 use crate::error::{ApiError, ErrorKind};
 use crate::state::AppState;
 
-fn store(state: &AppState) -> Result<&Store, ApiError> {
+pub(crate) fn store(state: &AppState) -> Result<&Store, ApiError> {
     state.store.as_ref().ok_or_else(|| ApiError {
         error: ErrorKind::Storage,
         message: "the local library is unavailable, so favorites and history are disabled".into(),

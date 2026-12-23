@@ -176,7 +176,15 @@ async fn the_interface_and_the_reader_still_get_them() {
 /// so every request there from anywhere else is refused, whatever it asks for.
 #[tokio::test]
 async fn the_api_answers_only_its_own_pages() {
-    for uri in ["/api/history", "/api/favorites", "/api/update", "/api/model", "/api/meta/search"] {
+    for uri in [
+        "/api/history",
+        "/api/favorites",
+        "/api/update",
+        "/api/model",
+        "/api/meta/search",
+        "/api/traces",
+        "/api/traces/import",
+    ] {
         for site in ["cross-site", "same-site", "none"] {
             for method in ["GET", "HEAD", "OPTIONS", "POST"] {
                 let said = status(method, uri, &[("sec-fetch-site", site)]).await;
