@@ -74,10 +74,10 @@ and a `START-HERE.txt` that says the same thing in two languages.
 
 Every release carries `SHA256SUMS`, saying what each of its files should come
 to, and `SHA256SUMS.sig`, signing that list with a key that is not on the
-account that publishes them. Before the list is signed, each file on it that
-was built on GitHub is checked to have come from this project's own release
-build there. The Android package is not built on GitHub: the maintainer builds
-and signs it. tsuburu checks the list and its signature before it replaces
+account that publishes them. From v0.6.20 on, before the list is signed, each
+file on it that was built on GitHub is checked to have come from this project's
+own release build there. The Android package is not built on GitHub: the
+maintainer builds and signs it. tsuburu checks the list and its signature before it replaces
 itself. To check a download by hand:
 `shasum -a 256 -c SHA256SUMS --ignore-missing`. That shows the files arrived
 intact, not who made them.
