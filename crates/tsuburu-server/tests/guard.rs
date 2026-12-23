@@ -518,3 +518,23 @@ async fn text_after_a_bracketed_address_is_not_ignored() {
         assert_eq!(said, StatusCode::FORBIDDEN, "{host}");
     }
 }
+
+/// A request names one host. With more than one `Host` there is no telling
+/// which one a proxy in front routed by, so it is refused like an unreadable
+/// one, even when they agree.
+#[tokio::test]
+async fn a_request_with_more_than_one_host_is_refused() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_reached_by(reach).await;
+        for second in ["rebind.example", HOST] {
+            let request = Request::builder()
+                .uri("/api/history")
+                .header(header::HOST, HOST)
+                .header(header::HOST, second)
+                .body(Body::empty())
+                .unwrap();
+            let said = app.clone().oneshot(request).await.unwrap().status();
+            assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} {second}");
+        }
+    }
+}

@@ -225,17 +225,23 @@ pub(crate) async fn only_this_machine(
 ///
 /// A `Host` header that is there but empty or not readable text is refused
 /// like a host that is not allowed: a browser always writes the host it is
-/// opening. `null` means nobody only in an `Origin`; as a `Host` it is a name
-/// like any other and judged as one.
+/// opening. So is more than one `Host`, since a browser writes exactly one
+/// and a proxy in front may route by a different one than is judged here.
+/// `null` means nobody only in an `Origin`; as a `Host` it is a name like any
+/// other and judged as one.
 ///
 /// With no `Host` the request line's authority (HTTP/2 `:authority`, or an
 /// absolute URI) is used, and with neither nothing is judged: every browser
 /// names the host it opens, so a request naming none was not sent by one,
 /// and a browser is the only thing these guards are about.
 fn requested_host(request: &Request) -> Result<Option<String>, &'static str> {
-    let Some(value) = request.headers().get(header::HOST) else {
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let Some(value) = hosts.next() else {
         return Ok(request.uri().authority().map(|a| a.as_str().to_ascii_lowercase()));
     };
+    if hosts.next().is_some() {
+        return Err(REPEATED_HOST);
+    }
     let value = value.to_str().map(str::trim).unwrap_or_default();
     if value.is_empty() {
         return Err(UNREADABLE_HOST);
@@ -245,6 +251,9 @@ fn requested_host(request: &Request) -> Result<Option<String>, &'static str> {
 
 const UNREADABLE_HOST: &str = "refused a request whose Host header is empty or not readable; \
      this server answers only to the host a browser names";
+
+const REPEATED_HOST: &str = "refused a request with more than one Host header; \
+     a browser names exactly one host";
 
 /// Why a request for the lower-cased `host` is refused, if it is.
 fn host_refusal(admission: &Admission, host: &str) -> Option<String> {
