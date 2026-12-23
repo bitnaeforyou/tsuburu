@@ -453,6 +453,9 @@ enum Step {
     /// written, as a bad disk might, before it is read back.
     #[cfg(test)]
     CopyDiffers,
+    /// After a batch of a move has read back, before the next one.
+    #[cfg(test)]
+    NextBatch,
 }
 
 #[cfg(test)]
@@ -548,28 +551,27 @@ struct Settled {
 /// tries again.
 fn settle(library: &Database, path: &Path, split: &SplitFile) -> Result<Settled, StoreError> {
     let unavailable = |reason: String| Settled { file: Err(reason), moved: Vec::new() };
-    let old = match old_rows(library, split) {
-        Ok(old) => old,
+    let present = match old_tables(library, split) {
+        Ok(present) => present,
         Err(error) => {
-            tracing::warn!(%error, file = split.name, "could not read the rows the library still holds for this file; it is unavailable");
+            tracing::warn!(%error, file = split.name, "could not read which tables the library still holds for this file; it is unavailable");
             return Ok(unavailable(error.to_string()));
         }
     };
-    let file = match open_split(path, split, !old.is_empty())? {
+    let file = match open_split(path, split, !present.is_empty())? {
         Ok(file) => file,
         Err(reason) => {
             tracing::warn!(%reason, file = split.name, "could not open this file; it is unavailable");
             return Ok(unavailable(reason));
         }
     };
-    if old.is_empty() {
+    if present.is_empty() {
         return Ok(Settled { file: Ok(file), moved: Vec::new() });
     }
-    match move_rows(file, path, split, &old) {
-        Ok(file) => {
-            let rows: usize = old.iter().map(|(_, rows)| rows.len()).sum();
+    match move_rows(file, library, path, split, &present) {
+        Ok((file, rows)) => {
             tracing::info!(rows, file = split.name, "moved rows off the library");
-            let moved = old.iter().map(|(moved, _)| moved.table.table_name()).collect();
+            let moved = present.iter().map(|moved| moved.table.table_name()).collect();
             Ok(Settled { file: Ok(file), moved })
         }
         Err(reason) => {
@@ -579,26 +581,22 @@ fn settle(library: &Database, path: &Path, split: &SplitFile) -> Result<Settled,
     }
 }
 
-/// The library's own rows in each of `split`'s tables it still holds, as
-/// stored. Tables it does not hold are left out, so an empty answer means
-/// nothing to move.
+/// Which of `split`'s tables the library still holds; an empty answer
+/// means nothing to move.
 ///
 /// Whether to move is decided by the table being there: 0.6.19 recreates the
 /// history table when it opens a library and the others when it writes, so
 /// after going back to it and forward again, what it wrote is moved as
 /// well.
-fn old_rows(
-    library: &Database,
-    split: &SplitFile,
-) -> Result<Vec<(&'static Moved, Vec<Row>)>, StoreError> {
+fn old_tables(library: &Database, split: &SplitFile) -> Result<Vec<&'static Moved>, StoreError> {
     let tx = library.begin_read().map_err(db_err)?;
-    let mut old = Vec::new();
-    for moved in split.tables {
-        if let Some(rows) = moved.table.rows(&tx)? {
-            old.push((moved, rows));
-        }
-    }
-    Ok(old)
+    let names: Vec<String> =
+        tx.list_tables().map_err(db_err)?.map(|t| t.name().to_string()).collect();
+    Ok(split
+        .tables
+        .iter()
+        .filter(|moved| names.iter().any(|name| name == moved.table.table_name()))
+        .collect())
 }
 
 /// Opens a split-off file, setting an unreadable one aside first when
@@ -702,22 +700,65 @@ fn set_aside(path: &Path, dir_name: &str) -> std::io::Result<PathBuf> {
     Ok(aside)
 }
 
-/// Copies `old` into the split-off file, then closes it, opens it again and
-/// reads it back against what was meant to be in it.
+/// How many rows of a moved table go into its file per transaction. A
+/// batch is held twice in memory, as read and as kept, so this bounds the
+/// move at a few MB however large the table has grown: 0.6.19 never pruned
+/// its cards.
+const MOVE_BATCH_ROWS: usize = 2_000;
+
+/// Copies the library's rows in `present` into the split-off file in
+/// batches. After each batch is committed the file is closed, opened again
+/// and the batch read back against what was meant to be in it. Answers the
+/// file and how many rows were copied.
+///
+/// The library is not changed here: its tables are dropped only by the
+/// rebuild, after every batch has read back. A move cut off part way leaves
+/// the library whole, and copying the same rows again changes nothing.
 fn move_rows(
-    file: Database,
+    mut file: Database,
+    library: &Database,
     path: &Path,
     split: &SplitFile,
-    old: &[(&'static Moved, Vec<Row>)],
-) -> Result<Database, String> {
+    present: &[&'static Moved],
+) -> Result<(Database, usize), String> {
+    let fail = |error: StoreError| error.to_string();
     checkpoint(split.merge_step)?;
-    let kept = merge_rows(&file, old).map_err(|e| e.to_string())?;
-    drop(file);
-    let file = open_database(path).map_err(|e| e.to_string())?;
-    if !holds_all(&file, &kept).map_err(|e| e.to_string())? {
-        return Err(format!("the rows copied into {} did not read back", split.name));
+    let mut copied = 0;
+    for &moved in present {
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let rows = rows_after(library, moved, after.as_deref()).map_err(fail)?;
+            let Some((last, _)) = rows.last() else { break };
+            #[cfg(test)]
+            if copied > 0 {
+                checkpoint(Step::NextBatch)?;
+            }
+            after = Some(last.clone());
+            let more = rows.len() == MOVE_BATCH_ROWS;
+            copied += rows.len();
+            let kept = merge_rows(&file, &[(moved, rows)]).map_err(fail)?;
+            drop(file);
+            file = open_database(path).map_err(fail)?;
+            if !holds_all(&file, &kept).map_err(fail)? {
+                return Err(format!("the rows copied into {} did not read back", split.name));
+            }
+            if !more {
+                break;
+            }
+        }
     }
-    Ok(file)
+    Ok((file, copied))
+}
+
+/// The next [`MOVE_BATCH_ROWS`] rows of the library's `moved` table after
+/// the key `after`, as stored.
+fn rows_after(
+    library: &Database,
+    moved: &Moved,
+    after: Option<&[u8]>,
+) -> Result<Vec<Row>, StoreError> {
+    let tx = library.begin_read().map_err(db_err)?;
+    Ok(moved.table.rows_after(&tx, after, MOVE_BATCH_ROWS)?.unwrap_or_default())
 }
 
 /// Writes `old` into the file in one transaction and returns, for each
@@ -789,8 +830,15 @@ trait LibraryTable {
         a: &redb::ReadTransaction,
         b: &redb::ReadTransaction,
     ) -> Result<bool, StoreError>;
-    /// Every row as stored, or `None` when `tx` has no such table.
-    fn rows(&self, tx: &redb::ReadTransaction) -> Result<Option<Vec<Row>>, StoreError>;
+    /// Up to `limit` rows as stored, in key order, of those whose key comes
+    /// after `after` (from the first when `None`), or `None` when `tx` has
+    /// no such table.
+    fn rows_after(
+        &self,
+        tx: &redb::ReadTransaction,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Option<Vec<Row>>, StoreError>;
     /// Writes `old` into the table in `tx`, keeping a row already there
     /// unless `old_wins`, and returns for each key the row held afterwards.
     fn merge(
@@ -857,14 +905,26 @@ impl<K: redb::Key + 'static, V: redb::Value + 'static> LibraryTable
         Ok(true)
     }
 
-    fn rows(&self, tx: &redb::ReadTransaction) -> Result<Option<Vec<Row>>, StoreError> {
+    fn rows_after(
+        &self,
+        tx: &redb::ReadTransaction,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Option<Vec<Row>>, StoreError> {
+        use std::ops::Bound;
+
         let table = match tx.open_table(*self) {
             Ok(table) => table,
             Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
             Err(error) => return Err(db_err(error)),
         };
-        let mut rows = Vec::new();
-        for row in table.iter().map_err(db_err)? {
+        let range = match after {
+            Some(key) => table.range((Bound::Excluded(K::from_bytes(key)), Bound::Unbounded)),
+            None => table.iter(),
+        }
+        .map_err(db_err)?;
+        let mut rows = Vec::with_capacity(limit);
+        for row in range.take(limit) {
             let (key, value) = row.map_err(db_err)?;
             rows.push((
                 K::as_bytes(&key.value()).as_ref().to_vec(),
@@ -3901,6 +3961,44 @@ mod tests {
 
         assert_eq!(store.forget_cards().unwrap(), 1);
         assert!(cache_set_aside_files(dir.path()).is_empty(), "forgetting takes the copy too");
+    }
+
+    #[test]
+    fn a_card_table_larger_than_a_batch_moves_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = 2 * MOVE_BATCH_ROWS + 7;
+        let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], cards as i32, 10);
+
+        let store = Store::open(&library).unwrap();
+        assert_cache_moved(&store, cards, 10);
+        let last = FIRST_CARD + cards as i32 - 1;
+        assert_eq!(store.remembered_card(last).unwrap(), Some(card_row(last)));
+        drop(store);
+        assert_eq!(moved_tables_in(&library), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_move_cut_off_between_batches_keeps_the_library_whole_and_finishes_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let cards = MOVE_BATCH_ROWS + 5;
+        let library = library_from_0_6_19(dir.path(), &[entry(10, 100, 1)], cards as i32, 10);
+
+        let store = failing_at(Step::NextBatch, || Store::open(&library)).unwrap();
+        assert_library_intact(&store);
+        assert_eq!(by_id(&store), vec![(10, 100, 1)], "the history fits one batch and moved");
+        assert_cache_unavailable(&store);
+        drop(store);
+        assert_eq!(
+            moved_tables_in(&library),
+            vec!["cards".to_string(), "words".to_string()],
+            "the cards and words stay whole in the library"
+        );
+
+        let store = Store::open(&library).unwrap();
+        assert_cache_moved(&store, cards, 10);
+        assert_eq!(by_id(&store), vec![(10, 100, 1)]);
+        drop(store);
+        assert_eq!(moved_tables_in(&library), Vec::<String>::new());
     }
 
     #[test]
