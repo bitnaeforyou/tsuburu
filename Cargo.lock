@@ -2565,6 +2565,7 @@ dependencies = [
  "getrandom 0.3.4",
  "http-body-util",
  "quick_cache",
+ "redb",
  "rust-embed",
  "serde",
  "serde_json",

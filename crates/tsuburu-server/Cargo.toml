@@ -38,6 +38,7 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+redb = "2"
 wiremock = "0.6"
 tempfile = "3"
 tsuburu-hitomi = { path = "../tsuburu-hitomi", features = ["mock"] }

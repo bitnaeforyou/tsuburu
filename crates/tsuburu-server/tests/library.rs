@@ -226,3 +226,73 @@ async fn an_artist_name_past_its_limit_is_not_followed() {
     let (status, _) = call(app_with_library(&dir), "PUT", &at_limit, None).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// A library from before the reading history had a file of its own: the
+/// rows sit in a `history` table inside it, as 0.6.19 wrote them.
+fn library_with_history_inside(dir: &tempfile::TempDir, ids: &[i32]) {
+    const HISTORY: redb::TableDefinition<i32, &str> = redb::TableDefinition::new("history");
+    let db = redb::Database::create(dir.path().join("test.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    {
+        let mut table = tx.open_table(HISTORY).unwrap();
+        for (seen, id) in ids.iter().enumerate() {
+            let row = serde_json::json!({
+                "id": id,
+                "title": format!("Read {id}"),
+                "pages": 20,
+                "last_seen_at": 1_000 + seen as u64,
+                "last_page": 3,
+            });
+            table.insert(*id, row.to_string().as_str()).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+}
+
+fn history_rows(file: &std::path::Path) -> Option<Vec<i32>> {
+    use redb::ReadableTable;
+    const HISTORY: redb::TableDefinition<i32, &str> = redb::TableDefinition::new("history");
+    let db = redb::Database::open(file).unwrap();
+    let tx = db.begin_read().unwrap();
+    let table = match tx.open_table(HISTORY) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return None,
+        Err(error) => panic!("{error}"),
+    };
+    Some(table.iter().unwrap().map(|row| row.unwrap().0.value()).collect())
+}
+
+/// The app's own backup reads history through `GET /api/history` and puts
+/// it back through `PUT /api/history/{id}`; both have to reach the history
+/// file once the library has moved its rows there.
+#[tokio::test]
+async fn a_backup_after_the_history_moved_carries_it_and_a_restore_puts_it_back() {
+    let old = tempfile::tempdir().unwrap();
+    library_with_history_inside(&old, &[11, 12]);
+
+    let (status, backup) = call(app_with_library(&old), "GET", "/api/history", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let items = backup["items"].as_array().unwrap();
+    let mut ids: Vec<i64> = items.iter().map(|item| item["id"].as_i64().unwrap()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![11, 12], "the backup holds the moved history");
+    assert_eq!(history_rows(&old.path().join("test.redb")), None);
+
+    let new = tempfile::tempdir().unwrap();
+    for item in items {
+        let id = item["id"].as_i64().unwrap();
+        let mut body = summary();
+        body["title"] = item["title"].clone();
+        body["page"] = item["last_page"].clone();
+        let (status, _) =
+            call(app_with_library(&new), "PUT", &format!("/api/history/{id}"), Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let mut restored = history_rows(&new.path().join(tsuburu_store::HISTORY_FILE)).unwrap();
+    restored.sort_unstable();
+    assert_eq!(restored, vec![11, 12]);
+    assert_eq!(history_rows(&new.path().join("test.redb")), None, "nothing lands in the library");
+    let (_, listed) = call(app_with_library(&new), "GET", "/api/history", None).await;
+    assert_eq!(listed["items"][0]["last_page"], 3);
+}
