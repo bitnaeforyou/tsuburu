@@ -192,7 +192,7 @@ export const en = {
     'Tap the sides or swipe to turn · the middle clears everything else away · double-click to zoom · F for full screen · Esc goes back',
 
   'backup.what':
-    'Favorites, artists you follow and how far you have read, in one file. Loading one adds to what is here rather than replacing it.',
+    'Favorites, artists you follow, how far you have read and your recent searches, in one file. Loading one adds to what is here rather than replacing it.',
   'backup.save': 'Save a copy',
   'backup.send': 'Send a copy',
   'backup.load': 'Load a copy',
