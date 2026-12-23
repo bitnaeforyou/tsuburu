@@ -2602,7 +2602,7 @@ mod tests {
         let other_copy = hold_for(&library, REOPEN_PATIENCE * 3);
 
         let started = Instant::now();
-        let error = reopen_library(&library).err().expect("still held");
+        let error = reopen_library(&library).expect_err("still held");
         assert!(matches!(error, StoreError::AlreadyOpen(_)), "{error:?}");
         assert!(started.elapsed() >= REOPEN_PATIENCE, "{:?}", started.elapsed());
         other_copy.join().unwrap();
