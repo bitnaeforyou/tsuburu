@@ -221,6 +221,29 @@ describe('a first read that fails', () => {
     ])
   })
 
+  test('moves what the page kept itself only after the changes made meanwhile are sent', async () => {
+    localStorage.setItem('tsuburu.scroll', JSON.stringify({ home: 70 }))
+    // The server answers the move with what it holds: the place below once
+    // its write has arrived, the stored one before.
+    answers['POST /api/traces/import'] = () => {
+      const arrived = calls.some((c) => c.url === '/api/traces/scroll')
+      return json({ searches: ['kept'], results: [], scroll: [['home', arrived ? 500 : 300]] })
+    }
+    failFirstRead()
+    const traces = await fresh()
+    await traces.hydrate()
+    traces.markScroll('home', 500)
+    await vi.waitFor(() => expect(localStorage.getItem('tsuburu.scroll')).toBeNull())
+    await traces.settled()
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/traces',
+      'GET /api/traces',
+      'PUT /api/traces/scroll',
+      'POST /api/traces/import',
+    ])
+    expect(traces.held.scroll).toEqual({ home: 500 })
+  })
+
   test('that timed out is tried again too', async () => {
     vi.useFakeTimers()
     const answer = globalThis.fetch as ReturnType<typeof vi.fn>

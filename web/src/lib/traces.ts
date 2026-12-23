@@ -75,8 +75,9 @@ function takeUnder(found: api.Traces) {
   }
 }
 
-/// Reads the server's copy, sends what was changed meanwhile, then moves
-/// over anything the page still keeps in its own storage from before.
+/// Reads the server's copy, sends what was changed meanwhile and, once
+/// those are answered, moves over anything the page still keeps in its own
+/// storage from before.
 /// Never rejects.
 async function connect(signal: AbortSignal): Promise<void> {
   if (reading || state !== 'waiting') return
@@ -100,6 +101,13 @@ async function connect(signal: AbortSignal): Promise<void> {
   const waiting = [...pending.values()]
   pending.clear()
   for (const write of waiting) write()
+  // The move's answer replaces what is shown, so it must not be older than
+  // these writes: wait until no write is left on its way, then send it.
+  let last: Promise<void>
+  do {
+    last = queue
+    await last
+  } while (last !== queue)
   await moveOldTraces()
 }
 
