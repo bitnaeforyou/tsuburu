@@ -234,7 +234,9 @@ pub(crate) async fn only_this_machine(
 /// With no `Host` the request line's authority (HTTP/2 `:authority`, or an
 /// absolute URI) is used, and with neither nothing is judged: every browser
 /// names the host it opens, so a request naming none was not sent by one,
-/// and a browser is the only thing these guards are about.
+/// and a browser is the only thing these guards are about. That holds only
+/// while a browser's `Host` reaches this server, so a proxy in front must
+/// forward it.
 fn requested_host(request: &Request) -> Result<Option<String>, &'static str> {
     let mut hosts = request.headers().get_all(header::HOST).iter();
     let Some(value) = hosts.next() else {
