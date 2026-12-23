@@ -1,10 +1,12 @@
 //! tsuburu on a phone.
 //!
 //! The same program, in a window the operating system gave it rather than one
-//! a browser did. The server runs inside the app on a loopback port nobody
-//! else can reach, and the webview is pointed at it - so the interface, which
-//! already knows how to be held in one hand, is the one that ships. Nothing
-//! is talking to a machine somewhere else; the phone is the machine.
+//! a browser did. The server runs inside the app on a loopback port, and the
+//! webview is pointed at it - so the interface, which already knows how to be
+//! held in one hand, is the one that ships. Where [`REQUIRES_LAUNCH_KEY`]
+//! holds, the window is opened with a key made at each start and the server
+//! answers only requests that carry it. Nothing is talking to a machine
+//! somewhere else; the phone is the machine.
 
 use std::sync::{Arc, OnceLock};
 
@@ -14,6 +16,11 @@ use axum::response::{Html, IntoResponse};
 use axum::Router;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tower::ServiceExt;
+use tsuburu_server::launch_key::LaunchKey;
+
+/// Whether the window is opened with a launch key and every request must
+/// carry it.
+const REQUIRES_LAUNCH_KEY: bool = cfg!(target_os = "android");
 
 /// Android hands the Java machine to a library as it loads it, and never
 /// offers it again. Anything that reaches another application needs it -
@@ -58,9 +65,12 @@ pub fn run() {
             }
             let listener = tauri::async_runtime::block_on(bind())?;
             let address = listener.local_addr()?;
-            tauri::async_runtime::spawn(serve(listener));
-            let url = format!("http://{address}/");
-            tracing::info!(%url, "serving");
+            let key = if REQUIRES_LAUNCH_KEY { Some(LaunchKey::generate()?) } else { None };
+            tauri::async_runtime::spawn(serve(listener, key.clone()));
+            let entry = key.as_ref().map_or_else(|| "/".to_string(), LaunchKey::entry_path);
+            let url = format!("http://{address}{entry}");
+            // The address alone: the entry carries the key.
+            tracing::info!(%address, "serving");
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("tsuburu")
                 .build()?;
@@ -80,7 +90,10 @@ const OPENING: &str = include_str!("opening.html");
 /// update that is all of a two-gigabyte dialogue index. Waiting for it before
 /// the window existed showed nothing for minutes, on the thread Android
 /// expects to answer it.
-async fn serve(listener: tokio::net::TcpListener) {
+///
+/// With a `key`, the page shown while they open is behind it too, so the
+/// window's very first request is the one that sets its cookie.
+async fn serve(listener: tokio::net::TcpListener, key: Option<LaunchKey>) {
     let opened: Arc<OnceLock<Result<Router, String>>> = Arc::new(OnceLock::new());
     let front = Router::new().fallback({
         let opened = Arc::clone(&opened);
@@ -99,6 +112,10 @@ async fn serve(listener: tokio::net::TcpListener) {
             }
         }
     });
+    let front = match &key {
+        Some(key) => key.required_by(front),
+        None => front,
+    };
     tauri::async_runtime::spawn(async move {
         if let Err(err) = axum::serve(listener, front).await {
             tracing::error!(%err, "the server stopped");
@@ -120,7 +137,8 @@ async fn serve(listener: tokio::net::TcpListener) {
     .and_then(|assembled| assembled.map_err(|e| e.to_string()));
     match assembled {
         Ok(state) => {
-            // The phone binds loopback and nothing else can reach it.
+            // Loopback only. A launch key, where there is one, is checked in
+            // front of this router.
             let router = tsuburu_server::router(
                 Arc::clone(&state),
                 tsuburu_server::guard::Reach::ThisMachine,

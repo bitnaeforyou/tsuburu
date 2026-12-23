@@ -11,8 +11,10 @@ desktop program opens, binds a loopback port the system picks, and the webview
 is pointed at it. The interface already speaks to `/api/...` over HTTP and
 already knows how to be held in one hand, so it needed no changes at all.
 
-Nothing is talking to a machine somewhere else. The phone is the machine, the
-port is on the loopback address, and nothing outside the app can reach it.
+Nothing is talking to a machine somewhere else. The phone is the machine, and
+the port is on the loopback address.
+The window can be opened with a key made at each start; the server then
+answers only requests that carry it.
 
 ```
   ┌─────────────────── the app ───────────────────┐
