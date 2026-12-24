@@ -52,12 +52,15 @@
 
   /// What copying every number came to, said beside the button.
   let copied = $state('')
+  /// One more for every copy, so a repeated answer is said again (see `say`).
+  let copies = $state(0)
 
   /// The numbers of what is on screen - this shelf, this search, in this order.
   async function copyNumbers() {
     const ids = ordered.map((item) => item.id)
     if (!(await copy(numberList(ids)))) copied = t('copy.failed')
     else copied = t('copy.allDone', { n: ids.length })
+    copies += 1
   }
 
   /// Wait after a keystroke before asking, so typing a word asks once.
@@ -194,6 +197,8 @@
   let doubtingPicked = $state(false)
   /// What the last delete came to.
   let deleted = $state('')
+  /// One more for every delete, so a repeated answer is said again (see `say`).
+  let deletes = $state(0)
 
   const pickedBytes = $derived(
     items.filter((item) => picked.has(item.id)).reduce((sum, item) => sum + item.bytes, 0),
@@ -233,6 +238,7 @@
       error = cause
     }
     deleted = t('downloads.deleted', { n: gone })
+    deletes += 1
     doubting = null
     stopSelecting()
     await load()
@@ -338,7 +344,7 @@
   </p>
   <!-- Out here rather than with the list: deleting the last of them takes
        the list away, and the screen still has to say what happened. -->
-  <p class="muted deleted" class:quiet={!deleted} role="status">{deleted}</p>
+  <p class="muted deleted" class:quiet={!deleted} role="status">{#key deletes}<span>{deleted}</span>{/key}</p>
   {#if error}
     <ErrorNote {error} onretry={load} />
   {:else if loading}
@@ -384,7 +390,7 @@
         {/if}
       </div>
     </div>
-    <p class="muted copied" class:quiet={!copied} role="status">{copied}</p>
+    <p class="muted copied" class:quiet={!copied} role="status">{#key copies}<span>{copied}</span>{/key}</p>
 
     <!-- Held at the top while picking, so what to do with the picked ones
          is in reach however far down the list they were picked. -->

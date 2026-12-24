@@ -29,6 +29,8 @@ const finding = vi.hoisted(() => vi.fn<(q: string) => Promise<DownloadsFound>>()
 const listed = vi.hoisted(() => ({ items: [] as DownloadItem[] }))
 /// Stands in for `POST /api/downloads/<id>`; by default it never answers.
 const starting = vi.hoisted(() => vi.fn<(id: number) => Promise<{ id: number; wanted: number }>>())
+/// Stands in for `DELETE /api/downloads/<id>`; the list itself stays as it was.
+const removing = vi.hoisted(() => vi.fn(async (id: number) => ({ removed: id > 0 })))
 
 vi.mock('../lib/clipboard', () => ({
   copy: async (text: string) => {
@@ -44,6 +46,7 @@ vi.mock('../lib/api', async (original) => ({
   folders: async () => [],
   findDownloads: (q: string) => finding(q),
   startDownload: (id: number) => starting(id),
+  removeDownload: (id: number) => removing(id),
 }))
 
 const TYPING_PAUSE = 250
@@ -89,6 +92,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   listed.items = STARTING
   copied.mockClear()
+  removing.mockClear()
   finding.mockReset()
   finding.mockResolvedValue(answered([]))
   starting.mockReset()
@@ -329,26 +333,63 @@ describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s inter
       await fireEvent.submit(box.closest('form')!)
       await pass()
     }
-    const spoken = () => [...status.childNodes].filter((node) => node.textContent?.trim())
-    for (const typed of ['7', 'x']) {
-      await submit(typed)
-      const first = status.textContent?.trim()
-      const before = spoken()
-      expect(before).toHaveLength(1)
-      const changes: MutationRecord[] = []
-      const watching = new MutationObserver((records) => changes.push(...records))
-      watching.observe(status, { childList: true, characterData: true, subtree: true })
-      await submit(typed === '7' ? '8' : 'y')
-      await Promise.resolve()
-      watching.disconnect()
-      expect(status.textContent?.trim()).toBe(first)
-      expect(before[0].isConnected).toBe(false)
-      const after = spoken()
-      expect(after).toHaveLength(1)
-      expect(after[0]).not.toBe(before[0])
-      const added = changes.flatMap((record) => (record.target === status ? [...record.addedNodes] : []))
-      expect(added).toContain(after[0])
-      expect(changes.filter((record) => record.type === 'characterData')).toEqual([])
+    for (const [first, second] of [
+      ['7', '8'],
+      ['x', 'y'],
+    ]) {
+      await saysAgain(status, (round) => submit(round === 0 ? first : second))
     }
+  })
+})
+
+/// Runs `act` twice (rounds 0 and 1), each time to the same answer, and
+/// checks that the second answer reached the live region as a new node, not
+/// as the old text left in place, which no screen reader would say again.
+async function saysAgain(status: Element, act: (round: number) => Promise<void>) {
+  const spoken = () => [...status.childNodes].filter((node) => node.textContent?.trim())
+  await act(0)
+  const first = status.textContent?.trim()
+  expect(first).not.toBe('')
+  const before = spoken()
+  expect(before).toHaveLength(1)
+  const changes: MutationRecord[] = []
+  const watching = new MutationObserver((records) => changes.push(...records))
+  watching.observe(status, { childList: true, characterData: true, subtree: true })
+  await act(1)
+  await Promise.resolve()
+  watching.disconnect()
+  expect(status.textContent?.trim()).toBe(first)
+  expect(before[0].isConnected).toBe(false)
+  const after = spoken()
+  expect(after).toHaveLength(1)
+  expect(after[0]).not.toBe(before[0])
+  const added = changes.flatMap((record) => (record.target === status ? [...record.addedNodes] : []))
+  expect(added).toContain(after[0])
+  expect(changes.filter((record) => record.type === 'characterData')).toEqual([])
+}
+
+describe('the other status lines', () => {
+  test('say a delete again when it comes to the same as the last', async () => {
+    const { screen } = await opened()
+    const status = screen.container.querySelector('.deleted')!
+    await saysAgain(status, async () => {
+      const entry = screen.container.querySelector('.entry')!
+      await fireEvent.click(entry.querySelector('button.danger')!)
+      await pass()
+      await fireEvent.click(entry.querySelector('button.danger')!)
+      await pass()
+    })
+    expect(removing).toHaveBeenCalledTimes(2)
+    expect(status.textContent?.trim()).toBe(t('downloads.deleted', { n: 1 }))
+  })
+
+  test('say a copy again when it comes to the same as the last', async () => {
+    const { screen, copyAll } = await opened()
+    const status = screen.container.querySelector('.copied')!
+    await saysAgain(status, async () => {
+      await fireEvent.click(copyAll)
+      await pass()
+    })
+    expect(status.textContent?.trim()).toBe(t('copy.allDone', { n: 3 }))
   })
 })
