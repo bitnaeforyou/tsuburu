@@ -6,6 +6,7 @@
 // them still wins; one that does not now means "what I usually read".
 
 import { keep, kept } from './kept'
+import { startingLocale, type Locale } from './locale'
 
 const STORED = 'tsuburu.search'
 
@@ -23,20 +24,32 @@ export function isOrder(value: unknown): value is Order {
 
 type Stored = { language: string; kind: string; order: Order }
 
-const EVERYTHING: Stored = { language: 'all', kind: 'all', order: 'default' }
+/// The works a first launch shows, by interface language. Most of hitomi is
+/// Japanese and Chinese, so a Korean reader who never picked a filter would
+/// otherwise open on a feed they cannot read. English stays on everything
+/// because it is also the interface everyone else falls back to.
+const LANGUAGE_FOR: Record<Locale, string> = { ko: 'korean', ja: 'japanese', en: 'all' }
+
+/// Read once at load: switching the interface later leaves the filter alone
+/// until the next launch, and a filter the reader saved is never replaced.
+const DEFAULTS: Stored = {
+  language: LANGUAGE_FOR[startingLocale()],
+  kind: 'all',
+  order: 'default',
+}
 
 function read(): Stored {
   const raw = kept(STORED)
-  if (!raw) return { ...EVERYTHING }
+  if (!raw) return { ...DEFAULTS }
   try {
     const parsed = JSON.parse(raw) as Partial<Stored>
     return {
-      language: typeof parsed.language === 'string' ? parsed.language : EVERYTHING.language,
-      kind: typeof parsed.kind === 'string' ? parsed.kind : EVERYTHING.kind,
-      order: isOrder(parsed.order) ? parsed.order : EVERYTHING.order,
+      language: typeof parsed.language === 'string' ? parsed.language : DEFAULTS.language,
+      kind: typeof parsed.kind === 'string' ? parsed.kind : DEFAULTS.kind,
+      order: isOrder(parsed.order) ? parsed.order : DEFAULTS.order,
     }
   } catch {
-    return { ...EVERYTHING }
+    return { ...DEFAULTS }
   }
 }
 

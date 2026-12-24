@@ -461,6 +461,9 @@ beside your favorites. Needs the metadata snapshot.
 choice; the switch sits at the end of the navigation bar and beside the
 reader's header.
 
+Until you pick a search language yourself, a Korean interface searches Korean
+works and a Japanese one Japanese works; English starts on all of them.
+
 Only the wording is translated — titles, tags and dialogue stay in whatever
 language hitomi holds them in. Numbers are grouped the way the chosen language
 does. An error keeps its English diagnostic, but the sentence above it, the

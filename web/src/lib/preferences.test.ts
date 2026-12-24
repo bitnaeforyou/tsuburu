@@ -1,6 +1,6 @@
 /// The language a reader picks is meant to still be there next time.
 
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { preferred, remember } from './preferences'
 import { parse, toSearch } from './router'
 
@@ -63,5 +63,60 @@ describe('the order a reader picked', () => {
     remember({ order: 'asc' })
     expect(preferred).toEqual({ language: 'korean', kind: 'all', order: 'asc' })
     expect(JSON.parse(localStorage.getItem('tsuburu.search') ?? '{}').order).toBe('asc')
+  })
+})
+
+describe('the language filter on a first launch', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  /// A fresh launch in the given interface language, with or without a
+  /// search preference stored by an earlier one.
+  async function launchedIn(locale: string, stored?: string): Promise<typeof preferred> {
+    localStorage.clear()
+    localStorage.setItem('tsuburu.locale', locale)
+    if (stored !== undefined) localStorage.setItem('tsuburu.search', stored)
+    vi.resetModules()
+    return (await import('./preferences')).preferred
+  }
+
+  test('is Korean works for a Korean interface', async () => {
+    expect((await launchedIn('ko')).language).toBe('korean')
+  })
+
+  test('is Japanese works for a Japanese interface', async () => {
+    expect((await launchedIn('ja')).language).toBe('japanese')
+  })
+
+  test('is everything for an English interface', async () => {
+    expect((await launchedIn('en')).language).toBe('all')
+  })
+
+  test('is everything for a browser language the interface does not speak', async () => {
+    localStorage.clear()
+    vi.stubGlobal('navigator', { languages: ['zh-CN'], language: 'zh-CN' })
+    vi.resetModules()
+    expect((await import('./preferences')).preferred.language).toBe('all')
+  })
+
+  test('follows the browser when no interface language was picked', async () => {
+    localStorage.clear()
+    vi.stubGlobal('navigator', { languages: ['ko-KR', 'en-US'], language: 'ko-KR' })
+    vi.resetModules()
+    expect((await import('./preferences')).preferred.language).toBe('korean')
+  })
+
+  test('never replaces a language the reader picked', async () => {
+    expect((await launchedIn('ko', '{"language":"japanese","kind":"all","order":"default"}')).language)
+      .toBe('japanese')
+  })
+
+  test('never replaces a reader who picked everything', async () => {
+    expect((await launchedIn('ko', '{"language":"all","kind":"all","order":"default"}')).language)
+      .toBe('all')
+    expect((await launchedIn('ja', '{"language":"all"}')).language).toBe('all')
+  })
+
+  test('leaves the kind and the order at their defaults', async () => {
+    expect(await launchedIn('ko')).toEqual({ language: 'korean', kind: 'all', order: 'default' })
   })
 })

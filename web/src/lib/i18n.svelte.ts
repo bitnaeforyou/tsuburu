@@ -6,6 +6,7 @@ import { forget as forgetResults } from './results.svelte'
 import { en } from './locales/en'
 import { ko } from './locales/ko'
 import { ja } from './locales/ja'
+import { STORED_LOCALE, startingLocale, type Locale } from './locale'
 
 /// The English catalogue doubles as the list of keys that exist, so a code
 /// the server invents without a translation falls back rather than showing
@@ -16,34 +17,12 @@ export type Key = keyof typeof en
 /// are exact, not so that its wording becomes a type.
 export type Messages = Record<Key, string>
 
-export const LOCALES = { en: 'English', ko: '한국어', ja: '日本語' } as const
-export type Locale = keyof typeof LOCALES
+export { LOCALES, type Locale } from './locale'
 
 const CATALOGUE: Record<Locale, Messages> = { en, ko, ja }
-const STORED = 'tsuburu.locale'
-
-function isLocale(value: string): value is Locale {
-  return value in LOCALES
-}
-
-/// The saved choice, else the first of the browser's languages we speak.
-function preferred(): Locale {
-  try {
-    const saved = localStorage.getItem(STORED)
-    if (saved && isLocale(saved)) return saved
-  } catch {
-    // Private windows refuse storage; the browser's own list still works.
-  }
-  const tags = navigator.languages?.length ? navigator.languages : [navigator.language]
-  for (const tag of tags) {
-    const base = tag.toLowerCase().split('-')[0]
-    if (isLocale(base)) return base
-  }
-  return 'en'
-}
 
 class I18n {
-  locale = $state<Locale>(preferred())
+  locale = $state<Locale>(startingLocale())
 
   constructor() {
     // `set` is only called when someone picks; the language we start in is
@@ -61,7 +40,7 @@ class I18n {
     forgetCards()
     forgetResults()
     try {
-      localStorage.setItem(STORED, locale)
+      localStorage.setItem(STORED_LOCALE, locale)
     } catch {
       // The choice lasts for this session only, which is better than failing.
     }
