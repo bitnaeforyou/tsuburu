@@ -62,7 +62,10 @@ fn from_environment(var: impl Fn(&str) -> Option<String>) -> Option<Language> {
 /// box for each character, so it is written to in English instead. `0` means
 /// there is no console: the text goes to a file or a pipe as UTF-8 and shows
 /// wherever it is read.
-#[cfg_attr(not(windows), expect(dead_code, reason = "only a Windows console has a code page"))]
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "only a Windows console has a code page")
+)]
 fn code_page_shows(code_page: u32, language: Language) -> bool {
     const UTF8_CODE_PAGE: u32 = 65001;
     const KOREAN_CODE_PAGE: u32 = 949;
