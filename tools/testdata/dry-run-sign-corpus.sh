@@ -1016,6 +1016,8 @@ tag_with_list v1.4.0 $'CLAUDE.md\r' $'.claude/\r' $'docs/context/\r' $'docs/plan
 tag_with_list v1.5.0 CLAUDE.md .claude/ docs/context/ docs/plans/ docs/superpowers/ paseo.json CLAUDE.md
 tag_with_list v1.6.0 CLAUDE.md .claude docs/context/ docs/plans/ docs/superpowers/ paseo.json
 tag_with_list v1.7.0 CLAUDE.md .claude/ docs/context/ docs/plans/ docs/superpowers/ 'paseo.json '
+# The list v0.6.21 carries: the five paths from before docs/superpowers/.
+tag_with_list v1.8.0 CLAUDE.md .claude/ docs/context/ docs/plans/ paseo.json
 # $1 is the tag, $2 the tree the mirror's commit holds.
 check_source_of() (
   cd "$src"
@@ -1057,6 +1059,9 @@ case_run "check_source, tag listing .claude without the slash: refused" 1 \
 case_run "check_source, tag listing paseo.json with a trailing space: refused" 1 \
   'grep -qF "listed there, not here: paseo.json\\ " "$root/out" && grep -q "expected here, not listed there: paseo.json" "$root/out"' \
   check_source_of v1.7.0 "$filtered_v11"
+case_run "check_source, tag with the previous five-line list: refused, naming the missing line" 1 \
+  'grep -q "expected here, not listed there: docs/superpowers/" "$root/out" && ! grep -q "listed there, not here" "$root/out"' \
+  check_source_of v1.8.0 "$filtered_v11"
 case_run "check_source, tag without the list, mirror whole: accepted" 0 \
   'checkout_untouched' check_source_of v1.0.0 "$whole_v10"
 case_run "check_source, tag without the list, mirror without the paths: refused" 1 \
