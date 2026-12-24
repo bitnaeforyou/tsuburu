@@ -90,7 +90,7 @@ export const en = {
     'The embedding server you saved is not answering. Check that it is running, or save another one in Settings.',
   'error.code.no_embedder_url': 'Enter the embedding server URL before saving.',
   'error.code.no_embeddings':
-    'There is no imported index to check the pack against. Import an llm-search-index directory first.',
+    'There is no imported index to check the pack against. Import an llm-search-index directory under ‘Import a corpus’ first.',
   'error.code.no_embedder':
     'There is no model to match meanings with. Turn on ‘Say it in your own words’ in Settings, or save an embedding server there.',
   'error.code.model_busy': 'The model is not up yet. This works as soon as it is.',

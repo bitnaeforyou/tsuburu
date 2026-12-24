@@ -467,7 +467,7 @@ describe('the other Settings controls say why they failed', () => {
 
   test('the pack form keeps its own sentence over a vague kind', async () => {
     meaning.offered = true
-    packSave.mockRejectedValueOnce(new ApiError('bad_request', "give the embedding server's URL"))
+    packSave.mockRejectedValueOnce(new ApiError('bad_request', 'that gallery has no stored text'))
     const screen = render(Settings)
     await settle()
     const save = screen.getByRole('button', { name: t('dialogue.packSave') })
@@ -476,7 +476,7 @@ describe('the other Settings controls say why they failed', () => {
     const alert = screen.getByRole('alert')
     expect(alert.textContent).toBe(t('settings.failed.pack'))
     expect(save.getAttribute('aria-describedby')).toBe(alert.id)
-    expect(screen.getByText("give the embedding server's URL").getAttribute('lang')).toBe('en')
+    expect(screen.getByText('that gallery has no stored text').getAttribute('lang')).toBe('en')
   })
 
   test('the pack form names a dialogue index that could not be opened', async () => {

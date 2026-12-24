@@ -89,7 +89,7 @@ export const ko: Messages = {
     '저장한 임베딩 서버가 응답하지 않습니다. 서버가 켜져 있는지 살펴보거나 설정에서 다른 서버를 저장하세요.',
   'error.code.no_embedder_url': '저장하기 전에 임베딩 서버 주소를 넣으세요.',
   'error.code.no_embeddings':
-    '팩을 확인할 가져온 색인이 없습니다. 먼저 llm-search-index 디렉터리를 가져오세요.',
+    '팩을 확인하는 데 쓸 색인을 아직 가져오지 않았습니다. 먼저 ‘코퍼스 가져오기’에서 llm-search-index 디렉터리를 가져오세요.',
   'error.code.no_embedder':
     '뜻을 맞출 모델이 없습니다. 설정에서 ‘비슷한 말로 찾기’를 켜거나 임베딩 서버를 저장하세요.',
   'error.code.model_busy': '모델이 아직 올라오지 않았습니다. 준비되면 바로 됩니다.',
