@@ -679,7 +679,12 @@ enum Failure<'a> {
 }
 
 impl Failure<'_> {
-    /// True when nothing came back from the server at all.
+    /// True when nothing usable came back from the server at all.
+    ///
+    /// That includes a reply cut off partway through its body and a TLS
+    /// failure such as a certificate the client refuses: both come back as
+    /// [`FetchError::Network`], and neither leaves an answer to name the
+    /// server by, so "check that it is running" is still the useful advice.
     fn is_silence(self) -> bool {
         matches!(self, Self::Fetch(FetchError::Network(_)))
     }

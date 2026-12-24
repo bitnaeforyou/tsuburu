@@ -379,12 +379,21 @@ pub fn is_sendable_url(url: &str) -> bool {
 
 /// Tells a redirect the policy refused apart from no answer at all: reqwest
 /// reports both from `send`.
+///
+/// reqwest's own message names only the URL, so a refused redirect also
+/// carries the policy's reason (say, a redirect onto plain http), which is
+/// what a reader whose own server redirects needs to see.
 fn sent_error(err: &reqwest::Error) -> FetchError {
-    if err.is_redirect() {
-        FetchError::Redirect(err.to_string())
-    } else {
-        FetchError::Network(err.to_string())
+    if !err.is_redirect() {
+        return FetchError::Network(err.to_string());
     }
+    let mut message = err.to_string();
+    let mut cause = std::error::Error::source(err);
+    while let Some(reason) = cause {
+        message = format!("{message}: {reason}");
+        cause = reason.source();
+    }
+    FetchError::Redirect(message)
 }
 
 fn backoff(attempt: usize) -> Duration {
@@ -621,7 +630,10 @@ mod tests {
         let fetcher = HttpFetcher::new(FetchConfig::default()).unwrap();
         let url = format!("{}/v1/embeddings", server.uri());
         let answer = fetcher.post_json(&url, "{}", None).await;
-        assert!(matches!(answer, Err(FetchError::Redirect(_))), "{answer:?}");
+        let Err(FetchError::Redirect(said)) = answer else {
+            panic!("expected a refused redirect, got {answer:?}");
+        };
+        assert!(said.contains("redirect to a scheme other than https"), "says why: {said}");
     }
 
     #[tokio::test]
