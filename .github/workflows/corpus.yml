@@ -7,8 +7,9 @@ name: Corpus
 # carries it across to the account the program is actually published from.
 # Run it from the Actions tab after that upload, then run
 # `tools/sign-corpus.sh sign <mirror>` on the machine that holds the release
-# key, with `--first-signing` the first time: copies fetch only the shards the
-# signed list on the mirror names.
+# key, with `--first-signing` the first time, and commit the list it writes to
+# tools/corpus: copies fetch only the shards the signed list on the mirror
+# names, and later signings are checked against the committed one.
 
 on:
   workflow_dispatch:
@@ -55,4 +56,4 @@ jobs:
           Fetched by the program itself - Settings, or the offer on the way in.
           Not something to download by hand."
           gh release upload corpus corpus/*.tsd --repo "$MIRROR_REPO" --clobber
-          echo "::notice::Shards uploaded. Run tools/sign-corpus.sh sign on the machine with the release key, with --first-signing the first time, so copies fetch them."
+          echo "::notice::Shards uploaded. Run tools/sign-corpus.sh sign on the machine with the release key, with --first-signing the first time, so copies fetch them, then commit the list it writes to tools/corpus."

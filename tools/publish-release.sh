@@ -28,7 +28,8 @@
 # refuses to update, which is the safe direction but is still broken.
 #
 # Before anything else, the `corpus` release on owner/repo has to carry a
-# valid signed list of its shards (tools/sign-corpus.sh verify).
+# valid signed list of its shards, the same bytes as tools/corpus in this
+# checkout when that records one (tools/sign-corpus.sh verify).
 #
 # Before anything is signed or uploaded, the tag on owner/repo is checked to
 # hold the same source as the tag in the checkout this runs in (the mirror
