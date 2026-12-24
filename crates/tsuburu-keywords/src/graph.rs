@@ -157,9 +157,9 @@ mod tests {
         let path = write(
             dir.path(),
             &format!(
-                "{HEAD}8035,1,에미,20.360738,7,292,157,1702,8542\n\
-                 8035,2,에츠코,18.736700,3,38,157,1702,8542\n\
-                 8040,1,보스,18.225372,8,790,157,1702,8542\n"
+                "{HEAD}777000801,1,하나,21.5,7,300,120,1500,9000\n\
+                 777000801,2,미오,17.25,3,40,120,1500,9000\n\
+                 777000802,1,선장,16.75,8,800,120,1500,9000\n"
             ),
         );
         let store = KeywordStore::open(dir.path().join("k.redb")).unwrap();
@@ -167,11 +167,11 @@ mod tests {
         assert_eq!(done.works, 2);
         assert_eq!(done.words, 3);
 
-        let words = store.of(8035).unwrap().unwrap();
+        let words = store.of(777000801).unwrap().unwrap();
         assert_eq!(words.len(), 2);
-        assert_eq!(words[0].word, "에미");
-        assert!((words[0].score - 20.360738).abs() < 0.01);
-        assert_eq!(store.search("보스", 5).unwrap().first().map(|(id, _)| *id), Some(8040));
+        assert_eq!(words[0].word, "하나");
+        assert!((words[0].score - 21.5).abs() < 0.01);
+        assert_eq!(store.search("선장", 5).unwrap().first().map(|(id, _)| *id), Some(777000802));
     }
 
     #[test]
@@ -182,14 +182,14 @@ mod tests {
         let path = write(
             dir.path(),
             &format!(
-                "{HEAD}8035,1,{long},20.0,7,292,157,1702,8542\n\
-                 8035,2,{at_limit},18.0,3,38,157,1702,8542\n"
+                "{HEAD}777000801,1,{long},20.0,7,300,120,1500,9000\n\
+                 777000801,2,{at_limit},18.0,3,40,120,1500,9000\n"
             ),
         );
         let store = KeywordStore::open(dir.path().join("k.redb")).unwrap();
         import(&store, &path, &mut |_| {}).unwrap();
 
-        let words = store.of(8035).unwrap().unwrap();
+        let words = store.of(777000801).unwrap().unwrap();
         assert_eq!(words.iter().map(|w| w.word.as_str()).collect::<Vec<_>>(), [at_limit]);
     }
 
@@ -201,7 +201,7 @@ mod tests {
             dir.path(),
             &format!(
                 "{HEAD}1,1,그래서,5.0,9,{common},10,20,30\n\
-                 1,2,에미,20.0,9,10,10,20,30\n"
+                 1,2,하나,20.0,9,10,10,20,30\n"
             ),
         );
         let store = KeywordStore::open(dir.path().join("k.redb")).unwrap();
@@ -209,26 +209,26 @@ mod tests {
         assert_eq!(done.too_common, 1);
         assert_eq!(
             store.of(1).unwrap().unwrap(),
-            vec![Scored { word: "에미".into(), score: 20.0 }]
+            vec![Scored { word: "하나".into(), score: 20.0 }]
         );
         // Searching for it later can say why, rather than "nowhere".
         assert_eq!(store.common("그래서").unwrap(), Some(common));
-        assert_eq!(store.common("에미").unwrap(), None);
+        assert_eq!(store.common("하나").unwrap(), None);
     }
 
     #[test]
     fn a_word_holding_a_comma_survives() {
-        let row = parse_row("8035,1,\"어, 그래\",20.0,7,292,157,1702,8542").unwrap();
+        let row = parse_row("777000801,1,\"어, 그래\",20.0,7,300,120,1500,9000").unwrap();
         assert_eq!(row.keyword, "어, 그래");
-        assert_eq!(row.article, 8035);
-        assert_eq!(row.document_frequency, 292);
+        assert_eq!(row.article, 777000801);
+        assert_eq!(row.document_frequency, 300);
     }
 
     #[test]
     fn a_short_or_broken_row_is_skipped_not_fatal() {
-        assert!(parse_row("8035,1,에미").is_none());
-        assert!(parse_row("not a number,1,에미,20.0,7,292,157,1702,8542").is_none());
-        assert!(parse_row("8035,1,,20.0,7,292,157,1702,8542").is_none());
+        assert!(parse_row("777000801,1,하나").is_none());
+        assert!(parse_row("not a number,1,하나,20.0,7,300,120,1500,9000").is_none());
+        assert!(parse_row("777000801,1,,20.0,7,300,120,1500,9000").is_none());
     }
 
     #[test]

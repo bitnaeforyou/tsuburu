@@ -376,21 +376,21 @@ mod tests {
     #[test]
     fn a_word_too_long_for_its_record_is_refused() {
         let (_dir, store) = store();
-        store.put(7, &scored(&[("보스", 1.0)])).unwrap();
+        store.put(7, &scored(&[("선장", 1.0)])).unwrap();
         let huge = "a".repeat(usize::from(u16::MAX) + 1);
 
         assert!(store.put(7, &scored(&[(&huge, 2.0)])).is_err());
-        assert_eq!(store.of(7).unwrap().unwrap()[0].word, "보스");
+        assert_eq!(store.of(7).unwrap().unwrap()[0].word, "선장");
     }
 
     #[test]
     fn a_work_keeps_its_words_and_scores() {
         let (_dir, store) = store();
-        store.put(10, &scored(&[("에미", 20.4), ("보스", 18.2)])).unwrap();
+        store.put(10, &scored(&[("하나", 21.5), ("선장", 16.5)])).unwrap();
         let words = store.of(10).unwrap().unwrap();
-        assert_eq!(words[0].word, "에미");
-        assert!((words[0].score - 20.4).abs() < 0.01);
-        assert_eq!(words[1].word, "보스");
+        assert_eq!(words[0].word, "하나");
+        assert!((words[0].score - 21.5).abs() < 0.01);
+        assert_eq!(words[1].word, "선장");
         assert_eq!(store.of(11).unwrap(), None);
     }
 
@@ -409,10 +409,10 @@ mod tests {
     #[test]
     fn search_puts_the_work_the_word_belongs_to_most_first() {
         let (_dir, store) = store();
-        store.put(1, &scored(&[("보스", 2.0)])).unwrap();
-        store.put(2, &scored(&[("보스", 30.0)])).unwrap();
-        store.put(3, &scored(&[("보스", 10.0)])).unwrap();
-        let found = store.search("보스", 10).unwrap();
+        store.put(1, &scored(&[("선장", 2.0)])).unwrap();
+        store.put(2, &scored(&[("선장", 30.0)])).unwrap();
+        store.put(3, &scored(&[("선장", 10.0)])).unwrap();
+        let found = store.search("선장", 10).unwrap();
         assert_eq!(found.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [2, 3, 1]);
         assert!((found[0].1 - 30.0).abs() < 0.01);
         assert!(store.search("없는말", 10).unwrap().is_empty());
@@ -421,30 +421,30 @@ mod tests {
     #[test]
     fn neighbours_come_from_the_weight_two_works_share() {
         let (_dir, store) = store();
-        store.put(1, &scored(&[("에미", 20.0), ("보스", 10.0)])).unwrap();
+        store.put(1, &scored(&[("하나", 20.0), ("선장", 10.0)])).unwrap();
         // Shares both, strongly.
-        store.put(2, &scored(&[("에미", 18.0), ("보스", 12.0)])).unwrap();
+        store.put(2, &scored(&[("하나", 18.0), ("선장", 12.0)])).unwrap();
         // Shares one, weakly.
-        store.put(3, &scored(&[("보스", 1.0), ("교사", 30.0)])).unwrap();
+        store.put(3, &scored(&[("선장", 1.0), ("교사", 30.0)])).unwrap();
         // Shares nothing.
         store.put(4, &scored(&[("교사", 30.0)])).unwrap();
 
         let near = store.near(1, 10).unwrap();
         assert_eq!(near.iter().map(|n| n.id).collect::<Vec<_>>(), [2, 3]);
         assert!(near[0].score > near[1].score);
-        assert_eq!(near[0].shared, ["에미", "보스"]);
-        assert_eq!(near[1].shared, ["보스"]);
+        assert_eq!(near[0].shared, ["하나", "선장"]);
+        assert_eq!(near[1].shared, ["선장"]);
     }
 
     #[test]
     fn re_uploads_of_one_work_appear_once() {
         let (_dir, store) = store();
-        let words = scored(&[("에미", 20.0), ("보스", 10.0)]);
+        let words = scored(&[("하나", 20.0), ("선장", 10.0)]);
         store.put(1, &words).unwrap();
         // Two ids, the same work.
         store.put(2, &words).unwrap();
         store.put(3, &words).unwrap();
-        store.put(4, &scored(&[("에미", 5.0), ("교사", 30.0)])).unwrap();
+        store.put(4, &scored(&[("하나", 5.0), ("교사", 30.0)])).unwrap();
 
         let near = store.near(1, 10).unwrap();
         assert_eq!(near.len(), 2, "{near:?}");
@@ -456,8 +456,8 @@ mod tests {
     #[test]
     fn a_work_is_never_its_own_neighbour() {
         let (_dir, store) = store();
-        store.put(1, &scored(&[("에미", 20.0)])).unwrap();
-        store.put(2, &scored(&[("에미", 20.0)])).unwrap();
+        store.put(1, &scored(&[("하나", 20.0)])).unwrap();
+        store.put(2, &scored(&[("하나", 20.0)])).unwrap();
         assert!(store.near(1, 10).unwrap().iter().all(|n| n.id != 1));
         assert!(store.near(99, 10).unwrap().is_empty());
     }
@@ -465,31 +465,31 @@ mod tests {
     #[test]
     fn re_importing_a_work_replaces_its_record_and_its_postings() {
         let (_dir, store) = store();
-        store.put(1, &scored(&[("에미", 20.0)])).unwrap();
-        store.put(1, &scored(&[("보스", 5.0)])).unwrap();
-        assert_eq!(store.of(1).unwrap().unwrap(), scored(&[("보스", 5.0)]));
+        store.put(1, &scored(&[("하나", 20.0)])).unwrap();
+        store.put(1, &scored(&[("선장", 5.0)])).unwrap();
+        assert_eq!(store.of(1).unwrap().unwrap(), scored(&[("선장", 5.0)]));
         // The word it no longer holds must not still point at it.
-        assert!(store.search("에미", 10).unwrap().is_empty());
-        assert_eq!(store.search("보스", 10).unwrap().len(), 1);
+        assert!(store.search("하나", 10).unwrap().is_empty());
+        assert_eq!(store.search("선장", 10).unwrap().len(), 1);
     }
 
     #[test]
     fn a_work_seen_twice_counts_once_towards_a_neighbour() {
         let (_dir, store) = store();
-        store.put(1, &scored(&[("에미", 10.0)])).unwrap();
-        store.put(2, &scored(&[("에미", 10.0)])).unwrap();
+        store.put(1, &scored(&[("하나", 10.0)])).unwrap();
+        store.put(2, &scored(&[("하나", 10.0)])).unwrap();
         let once = store.near(1, 5).unwrap();
-        store.put(2, &scored(&[("에미", 10.0)])).unwrap();
+        store.put(2, &scored(&[("하나", 10.0)])).unwrap();
         let twice = store.near(1, 5).unwrap();
         assert_eq!(once, twice);
         assert_eq!(twice.len(), 1);
-        assert_eq!(twice[0].shared, ["에미"]);
+        assert_eq!(twice[0].shared, ["하나"]);
     }
 
     #[test]
     fn rank_keys_round_trip_and_order_the_right_way() {
         assert!(rank_key(30.0) < rank_key(2.0));
-        assert!((from_rank_key(rank_key(20.4)) - 20.4).abs() < 0.001);
+        assert!((from_rank_key(rank_key(21.5)) - 21.5).abs() < 0.001);
         assert_eq!(from_rank_key(rank_key(-1.0)), 0.0);
     }
 }

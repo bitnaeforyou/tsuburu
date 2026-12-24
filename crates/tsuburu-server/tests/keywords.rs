@@ -31,11 +31,11 @@ fn imported(dir: &tempfile::TempDir) -> Arc<KeywordStore> {
         &csv,
         format!(
             "{HEAD}\
-             10,1,에미,20.0,7,20,157,1702,8542\n\
-             10,2,보스,10.0,3,40,157,1702,8542\n\
-             20,1,에미,18.0,7,20,157,1702,8542\n\
-             20,2,보스,12.0,3,40,157,1702,8542\n\
-             30,1,교사,30.0,7,15,157,1702,8542\n"
+             10,1,하나,20.0,7,20,120,1500,9000\n\
+             10,2,선장,10.0,3,40,120,1500,9000\n\
+             20,1,하나,18.0,7,20,120,1500,9000\n\
+             20,2,선장,12.0,3,40,120,1500,9000\n\
+             30,1,교사,30.0,7,15,120,1500,9000\n"
         ),
     )
     .unwrap();
@@ -64,9 +64,9 @@ async fn a_work_reports_what_it_is_about() {
     let store = imported(&dir);
     let (status, body) = get(app_over(Some(&store)), "/api/keywords/10").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["words"][0]["word"], "에미");
+    assert_eq!(body["words"][0]["word"], "하나");
     assert!(body["words"][0]["score"].as_f64().unwrap() > 19.0);
-    assert_eq!(body["words"][1]["word"], "보스");
+    assert_eq!(body["words"][1]["word"], "선장");
 }
 
 #[tokio::test]
@@ -87,7 +87,7 @@ async fn works_about_the_same_things_are_found_and_the_shared_words_named() {
     let near = body.as_array().unwrap();
     assert_eq!(near.len(), 1, "{body}");
     assert_eq!(near[0]["id"], 20);
-    assert_eq!(near[0]["shared"][0], "에미");
+    assert_eq!(near[0]["shared"][0], "하나");
     // 30 shares nothing with 10, so it is absent rather than last.
     assert!(near.iter().all(|n| n["id"] != 30));
 }
@@ -97,9 +97,9 @@ async fn searching_a_word_ranks_the_work_it_belongs_to_most() {
     let dir = tempfile::tempdir().unwrap();
     let store = imported(&dir);
     let (status, body) =
-        get(app_over(Some(&store)), "/api/keywords/search?q=%EC%97%90%EB%AF%B8").await;
+        get(app_over(Some(&store)), "/api/keywords/search?q=%ED%95%98%EB%82%98").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["word"], "에미");
+    assert_eq!(body["word"], "하나");
     let works = body["works"].as_array().unwrap();
     assert_eq!(works[0]["id"], 10);
     assert_eq!(works[1]["id"], 20);
