@@ -120,7 +120,8 @@
   /// more has come in the line is looked for again: otherwise the count beside
   /// it would say the line is not in works it was never looked for in. A list
   /// that found something is left alone, as is one on its way. A meaning
-  /// search shows no count, so asking the model again would only cost a
+  /// search looks through vectors, which the corpus does not bring, and its
+  /// answer carries no count, so asking the model again would only cost a
   /// request.
   function searchAgainOverFilledIndex() {
     if (params.scope !== 'dialogue' || params.mode === 'meaning') return
