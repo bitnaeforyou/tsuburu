@@ -133,7 +133,7 @@
          a cover puts it underneath. -->
     <div class="said">
     <svelte:element this={`h${level}`} class="title" title={title}>{title}</svelte:element>
-    <p class="meta">
+    <p class="meta whole-words">
       <span class="id">#{id}</span>
       &middot; {t('common.pages', { n: pages })}{said ? ` · ${said}` : ''}
     </p>

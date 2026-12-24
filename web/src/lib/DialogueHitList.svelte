@@ -84,7 +84,7 @@
           <strong class="title">{card?.title ?? `#${hit.gallery_id}`}</strong>
 
           {#if card}
-            <span class="meta">
+            <span class="meta whole-words">
               {#if card.artists.length}{card.artists.join(', ')} &middot; {/if}
               {t('common.pages', { n: card.pages })}
               {#if card.language}&middot; {card.language}{/if}

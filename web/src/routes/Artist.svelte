@@ -97,7 +97,7 @@
     <div>
       <h1>{artist}</h1>
       {#if info}
-        <p class="muted">
+        <p class="muted whole-words">
           {t('artist.works', { n: number(info.total) })}
           {#if info.languages.length}
             &middot; {info.languages.map(([l, n]) => `${l} ${n}`).join(' · ')}

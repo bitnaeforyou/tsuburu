@@ -359,7 +359,7 @@
           <p class="other">{gallery.japanese_title}</p>
         {/if}
 
-        <p class="line">
+        <p class="line whole-words">
           <!-- The number is the work's address on hitomi, and what someone
                pasting it into the search box is pasting - so pressing it
                copies it. -->

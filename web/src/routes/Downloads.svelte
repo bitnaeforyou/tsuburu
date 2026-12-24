@@ -334,7 +334,7 @@
       autocomplete="off"
     />
     <div class="tidy">
-      <p class="muted">
+      <p class="muted whole-words">
         {t('downloads.works', { n: items.length })}
         &middot; {t('downloads.onDisk', { size: size(bytes) })}
         {#if lookingFor && answer}&middot; {t('downloads.found', { n: ordered.length })}{/if}
