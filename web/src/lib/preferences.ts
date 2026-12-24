@@ -38,26 +38,34 @@ const DEFAULTS: Stored = {
   order: 'default',
 }
 
-function read(): Stored {
+/// Only the fields the reader picked: a field left out keeps following the
+/// default, so changing the kind alone does not pin the language the launch
+/// happened to derive from the interface.
+function read(): Partial<Stored> {
   const raw = kept(STORED)
-  if (!raw) return { ...DEFAULTS }
+  if (!raw) return {}
   try {
-    const parsed = JSON.parse(raw) as Partial<Stored>
-    return {
-      language: typeof parsed.language === 'string' ? parsed.language : DEFAULTS.language,
-      kind: typeof parsed.kind === 'string' ? parsed.kind : DEFAULTS.kind,
-      order: isOrder(parsed.order) ? parsed.order : DEFAULTS.order,
-    }
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) return {}
+    const fields = parsed as Record<string, unknown>
+    const chosen: Partial<Stored> = {}
+    if (typeof fields.language === 'string') chosen.language = fields.language
+    if (typeof fields.kind === 'string') chosen.kind = fields.kind
+    if (isOrder(fields.order)) chosen.order = fields.order
+    return chosen
   } catch {
-    return { ...DEFAULTS }
+    return {}
   }
 }
 
-export const preferred: Stored = read()
+const chosen: Partial<Stored> = read()
+
+export const preferred: Stored = { ...DEFAULTS, ...chosen }
 
 export function remember(next: Partial<Stored>) {
-  if (next.language !== undefined) preferred.language = next.language
-  if (next.kind !== undefined) preferred.kind = next.kind
-  if (next.order !== undefined) preferred.order = next.order
-  keep(STORED, JSON.stringify(preferred))
+  if (next.language !== undefined) chosen.language = next.language
+  if (next.kind !== undefined) chosen.kind = next.kind
+  if (next.order !== undefined) chosen.order = next.order
+  Object.assign(preferred, chosen)
+  keep(STORED, JSON.stringify(chosen))
 }

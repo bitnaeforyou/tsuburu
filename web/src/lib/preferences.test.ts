@@ -119,4 +119,39 @@ describe('the language filter on a first launch', () => {
   test('leaves the kind and the order at their defaults', async () => {
     expect(await launchedIn('ko')).toEqual({ language: 'korean', kind: 'all', order: 'default' })
   })
+
+  test('is the default when what was stored cannot be read', async () => {
+    expect((await launchedIn('ko', '')).language).toBe('korean')
+    expect((await launchedIn('ko', 'not json')).language).toBe('korean')
+    expect((await launchedIn('ko', 'null')).language).toBe('korean')
+  })
+
+  test('is the default beside a kind the reader picked', async () => {
+    expect(await launchedIn('ko', '{"kind":"manga"}'))
+      .toEqual({ language: 'korean', kind: 'manga', order: 'default' })
+  })
+
+  test('still follows the interface after only the kind was picked', async () => {
+    localStorage.clear()
+    localStorage.setItem('tsuburu.locale', 'ko')
+    vi.resetModules()
+    ;(await import('./preferences')).remember({ kind: 'manga' })
+    localStorage.setItem('tsuburu.locale', 'ja')
+    vi.resetModules()
+    expect((await import('./preferences')).preferred)
+      .toEqual({ language: 'japanese', kind: 'manga', order: 'default' })
+  })
+
+  test('loses to a shared link that names every language', async () => {
+    localStorage.clear()
+    localStorage.setItem('tsuburu.locale', 'ko')
+    vi.resetModules()
+    const router = await import('./router')
+    const all = router.parse('#/?language=all')
+    expect(all.name === 'search' && all.language).toBe('all')
+    const bare = router.parse('#/')
+    expect(bare.name === 'search' && bare.language).toBe('korean')
+    expect(router.toSearch({ language: 'all' })).toContain('language=all')
+    expect(localStorage.getItem('tsuburu.search')).toBeNull()
+  })
 })
