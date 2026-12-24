@@ -13,7 +13,7 @@
  * import it without adding Playwright (or anything else) to this repository.
  */
 
-import { readFileSync } from 'node:fs'
+import { accessSync, constants as fsConstants, readFileSync } from 'node:fs'
 
 /** Answered from this machine's own data; never reaches another host. */
 export const LOCAL = 'local'
@@ -518,8 +518,9 @@ function decodedSegment(value) {
 
 /**
  * Whether a request names a mocked work, in a path parameter or in any query
- * value (`ids=777000777,777000778` names both). Such a request may only be answered by the
- * check's own mock, so the guard aborts every one that reaches it.
+ * value (`ids=777000777,777000778` names both). Such a request may only be
+ * answered by the check's own mock, so the guard aborts every one that
+ * reaches it.
  */
 function namesMockedWork(target, found, policy) {
   if (policy.mockedWorks.size === 0) return false
@@ -743,10 +744,36 @@ function parseServer(serverUrl) {
   return server
 }
 
+/** How to make the check file read-only, for both places a check runs. */
+const READ_ONLY_HINT =
+  'on the Mac checkout run `chmod 444 .agent-data/check-gallery.txt`; in a build server job mount ' +
+  "the Mac checkout's file read-only (for example `-v <checkout>/.agent-data/check-gallery.txt:" +
+  '/work/.agent-data/check-gallery.txt:ro`) and never write it from a script'
+
+/** `access(W_OK)` failures that mean the file really is read-only for this process. */
+const READ_ONLY_CODES = new Set(['EACCES', 'EPERM', 'EROFS'])
+
+/**
+ * Whether this process could write the check file. `access(W_OK)` answers for
+ * the running user: root passes it on a file without write bits, but gets
+ * EROFS on a read-only mount, so a mode check alone would accept a file root
+ * can still rewrite.
+ */
+function canWrite(file) {
+  try {
+    accessSync(file, fsConstants.W_OK)
+    return true
+  } catch (error) {
+    if (READ_ONLY_CODES.has(error.code)) return false
+    throw new Error(`cannot tell whether .agent-data/check-gallery.txt is read-only (${error.code ?? 'unknown'})`)
+  }
+}
+
 /**
  * The check gallery id from {@link CHECK_GALLERY_FILE}.
  *
- * @throws {Error} when the file is missing or does not hold one work number
+ * @throws {Error} when the file is missing, writable by this process, or does
+ *   not hold one work number; no message quotes the file's content
  */
 function readCheckGallery() {
   let text
@@ -756,8 +783,13 @@ function readCheckGallery() {
     const code = error.code ?? 'unreadable'
     throw new Error(
       `allow: ['content'] needs .agent-data/check-gallery.txt in this checkout (${code}); ` +
-        'copy or mount it read-only from the checkout that holds it, never write one, and open a fixture id with mockedWorks',
+        `its only source is the file in the Mac checkout: ${READ_ONLY_HINT}; open a fixture id with mockedWorks`,
     )
+  }
+  // A file the check can write is a file its setup could have filled with a
+  // fixture id, which would then get the content pass.
+  if (canWrite(CHECK_GALLERY_FILE)) {
+    throw new Error(`.agent-data/check-gallery.txt is writable by this process; make it read-only: ${READ_ONLY_HINT}`)
   }
   const id = text.trim()
   if (!GALLERY_ID.test(id)) throw new Error('.agent-data/check-gallery.txt does not hold one work number')
@@ -946,15 +978,14 @@ function guardLaterRoutes(target, rules) {
  *   guard would block them (`mocked: true` when a route handler answered from
  *   a fixture, without a real response); a check awaits `settled()`, which
  *   finishes the `mocked` marking of every response that has arrived, and then
- *   asserts both. The check gallery id is
- *   masked in both. Handlers the check adds later with `route` or
- *   `routeWebSocket` on the context or a page cannot `fetch`, `continue` or
- *   connect a blocked request, and `unroute` or `unrouteAll` cannot remove
- *   the guard.
+ *   asserts both. The check gallery id is masked in both. Handlers the check
+ *   adds later with `route` or `routeWebSocket` on the context or a page
+ *   cannot `fetch`, `continue` or connect a blocked request, and `unroute` or
+ *   `unrouteAll` cannot remove the guard.
  * @throws {Error} if the context already has a page or was guarded before,
- *   Playwright has no `routeWebSocket`, `serverUrl` is not an http(s) URL,
- *   or not loopback, `allow` names something unknown, or `galleryId` is not
- *   the check file's id
+ *   Playwright has no `routeWebSocket`, `serverUrl` is not a loopback http(s)
+ *   URL, `allow` names something unknown, or `galleryId` is not the id of a
+ *   check file this process cannot write
  */
 export async function guardContext(context, { serverUrl, allow = [], galleryId, mockedWorks = [] } = {}) {
   if (context.pages().length > 0) {

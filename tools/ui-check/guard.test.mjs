@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -36,17 +36,27 @@ const OTHER_HASH = 'c'.repeat(64)
 
 /**
  * A copy of guard.mjs beside a temporary `.agent-data/check-gallery.txt` that
- * holds `id`, so the content pass can be tested without the real check file.
- * Contexts must be guarded and opened with the same copy.
+ * holds `id`, read-only unless `writable`, so the content pass can be tested
+ * without the real check file. Contexts must be guarded and opened with the
+ * same copy.
  */
 const temporaryCheckouts = []
-async function guardWithCheckFile(id = GALLERY) {
+async function guardWithCheckFile(id = GALLERY, { writable = false } = {}) {
+  // Root may write a file without write bits, so the guard refuses it; only a
+  // read-only mount would do, which a test cannot make.
+  if (!writable && process.getuid?.() === 0) {
+    throw new Error('run guard.test.mjs as a user other than root (in a container, pass --user)')
+  }
   const root = mkdtempSync(join(tmpdir(), 'tsuburu-guard-'))
   temporaryCheckouts.push(root)
   mkdirSync(join(root, 'tools', 'ui-check'), { recursive: true })
   mkdirSync(join(root, '.agent-data'))
   copyFileSync(new URL('./guard.mjs', import.meta.url), join(root, 'tools', 'ui-check', 'guard.mjs'))
-  if (id !== null) writeFileSync(join(root, '.agent-data', 'check-gallery.txt'), `${id}\n`)
+  if (id !== null) {
+    const file = join(root, '.agent-data', 'check-gallery.txt')
+    writeFileSync(file, `${id}\n`)
+    if (!writable) chmodSync(file, 0o444)
+  }
   return import(pathToFileURL(join(root, 'tools', 'ui-check', 'guard.mjs')).href)
 }
 after(() => {
@@ -381,7 +391,17 @@ test('refuses a serverUrl without an http scheme', async () => {
 })
 
 test('refuses a serverUrl that is not loopback, without quoting it', async () => {
-  for (const serverUrl of ['http://example.com:8420/', 'http://10.20.30.40:8420/', 'https://192.168.1.2/', 'http://127.example/']) {
+  for (const serverUrl of [
+    'http://example.com:8420/',
+    'http://10.20.30.40:8420/',
+    'https://192.168.1.2/',
+    'http://127.example/',
+    'http://localhost.example.com/',
+    'http://127.0.0.1.example.com/',
+    'http://127.0.0.1@example.com/',
+    'http://0.0.0.0/',
+    'http://[::2]/',
+  ]) {
     const context = fakeContext()
     await assert.rejects(guardContext(context, { serverUrl }), (error) => {
       assert.match(error.message, /serverUrl must be a loopback address/)
@@ -667,6 +687,26 @@ test('allow opens only the named action and rejects unknown names', async () => 
   await assert.rejects(guardContext(fakeContext(), { serverUrl: SERVER, allow: 'quit' }), /array/)
 })
 
+test('refuses a check file this process can write, without quoting it', async () => {
+  const writable = await guardWithCheckFile(GALLERY, { writable: true })
+  const context = fakeContext()
+  await assert.rejects(
+    writable.guardContext(context, { serverUrl: SERVER, allow: ['content'], galleryId: GALLERY }),
+    (error) => {
+      assert.match(error.message, /check-gallery\.txt is writable by this process/)
+      assert.match(error.message, /chmod 444 \.agent-data\/check-gallery\.txt/)
+      assert.match(error.message, /check-gallery\.txt:ro/)
+      assert.doesNotMatch(error.message, new RegExp(GALLERY))
+      return true
+    },
+  )
+  assert.equal(context.routes.length, 0)
+  // The same id in a read-only file gets the pass.
+  await checked.guardContext(fakeContext(), { serverUrl: SERVER, allow: ['content'], galleryId: GALLERY })
+  // Without the content pass the file is never read, so a writable one does not matter.
+  await writable.guardContext(fakeContext(), { serverUrl: SERVER })
+})
+
 test('content needs a gallery id, and a gallery id needs content', async () => {
   const { guardContext } = checked
   await assert.rejects(guardContext(fakeContext(), { serverUrl: SERVER, allow: ['content'] }), /galleryId/)
@@ -689,7 +729,12 @@ test('only the id in the check file gets the content pass', async () => {
   // a fixture id never matches it.
   await assert.rejects(guardContext(fakeContext(), content(FIXTURE)), /check-gallery\.txt/)
   const missing = await guardWithCheckFile(null)
-  await assert.rejects(missing.guardContext(fakeContext(), content(GALLERY)), /needs \.agent-data\/check-gallery\.txt/)
+  await assert.rejects(missing.guardContext(fakeContext(), content(GALLERY)), (error) => {
+    assert.match(error.message, /needs \.agent-data\/check-gallery\.txt/)
+    assert.match(error.message, /chmod 444 \.agent-data\/check-gallery\.txt/)
+    assert.match(error.message, /check-gallery\.txt:ro/)
+    return true
+  })
   const garbled = await guardWithCheckFile('not a number')
   await assert.rejects(garbled.guardContext(fakeContext(), content(GALLERY)), /does not hold one work number/)
   await assert.rejects(

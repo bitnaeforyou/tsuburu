@@ -11,10 +11,15 @@ It has no dependencies beyond Node's own modules. The check script brings its
 own Playwright (1.48 or later, for `routeWebSocket`; for example the official
 Playwright image); this repository does not depend on it. Import it from the
 checkout: the content pass reads `.agent-data/check-gallery.txt` two folders up
-from `guard.mjs`. A `git archive` or clone on the build server lacks that
-gitignored file. Copy it, or mount it read-only, from the checkout on this
-machine that holds it; a check or its setup script never writes it, and a
-fixture id goes to `mockedWorks`, never into that file.
+from `guard.mjs`. Its only source is that file in the Mac checkout, kept
+read-only there (`chmod 444 .agent-data/check-gallery.txt`). A job on the build
+server mounts the Mac checkout's file read-only, for example
+`-v <checkout>/.agent-data/check-gallery.txt:/work/.agent-data/check-gallery.txt:ro`;
+copying it is no longer allowed, and no script writes it. A fixture id goes to
+`mockedWorks`. The guard refuses the content pass when the file is missing or
+when the running process can write it (`access(W_OK)` succeeds: root can write
+a file without write bits, so in a container as root only a `:ro` mount
+passes).
 
 ## Use
 
@@ -168,11 +173,15 @@ from a web test, or an obviously fake id such as `777000777`) names its ids in
 `mockedWorks`, never as `galleryId`:
 
 ```js
-const { context, aborted } = await newGuardedContext(browser, { serverUrl, mockedWorks: [fixtureId] })
+const { context, aborted, leaked, settled } = await newGuardedContext(browser, { serverUrl, mockedWorks: [fixtureId] })
 await context.addInitScript(() => localStorage.setItem('tsuburu.age', 'ok'))
 await context.route('**/api/gallery/**', (route) => route.fulfill({ json: placeholderGallery }))
 const page = await openChecked(context, `${serverUrl}#/g/${fixtureId}?p=0`)
 ```
+
+End the check as in Use: `await settled()`, then both assertions. Every
+fixture answer lands in `leaked`, so the `leaked` assertion is what shows a
+handler that fulfilled with a real response.
 
 `openChecked` then opens `#/g/<id>` for those ids, and the id gets no pass at
 all: every request that names it, in a path segment or any query value, is
@@ -184,7 +193,7 @@ therefore never reaches the server and fails the check.
 
 Only the check gallery gets the content pass: `allow: ['content']` with a
 `galleryId` that differs from the id in `.agent-data/check-gallery.txt`
-throws, and so does a missing or garbled check file.
+throws, and so does a missing, writable or garbled check file.
 
 ## What it blocks
 
@@ -224,7 +233,8 @@ throws, and so does a missing or garbled check file.
 When a route is added to the router, `guard.test.mjs` fails until the route
 and each of its methods is classified in `SERVER_ROUTES`. Each method also
 records its handler (`module::function`), and the test fails when `lib.rs`
-points a route at another one. The test cannot see a change inside a
+points a route at another one, or when `crates/tsuburu/src/main.rs` adds a
+route, layer or router of its own. The test cannot see a change inside a
 handler's body: when a `local` handler changes what it does, re-read it and
 re-classify the route.
 
@@ -255,7 +265,10 @@ node --test tools/ui-check/*.test.mjs
 ```
 
 The test mocks the context and needs no browser. It also reads
-`crates/tsuburu-server/src/lib.rs` and fails when a route is not classified.
+`crates/tsuburu-server/src/lib.rs` and fails when a route is not classified,
+and `crates/tsuburu/src/main.rs` and fails when it adds a route, layer or
+merge. Run it as a user other than root (in a container, pass `--user`): its
+temporary check files are read-only by mode, which root can still write.
 CI runs it on the public mirror for every push of `main` and every pull
 request. It is also a line of the verification commands in `CLAUDE.md`; run it
 whenever this folder or the router changes.
