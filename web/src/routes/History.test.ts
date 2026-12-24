@@ -8,7 +8,7 @@ import { cleanup, fireEvent, render } from '@testing-library/svelte'
 import { t } from '../lib/i18n.svelte'
 import History from './History.svelte'
 
-const clearing = vi.hoisted(() => ({ fails: false }))
+const clearing = vi.hoisted(() => ({ fails: false, held: null as Promise<void> | null }))
 
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Card.svelte', () => ({ default: () => {} }))
@@ -34,12 +34,14 @@ vi.mock('../lib/api', async (original) => ({
     ],
   }),
   clearHistory: async () => {
+    if (clearing.held) await clearing.held
     if (clearing.fails) throw new Error('placeholder failure')
   },
 }))
 
 beforeEach(() => {
   clearing.fails = false
+  clearing.held = null
   vi.stubGlobal('scrollTo', vi.fn())
 })
 
@@ -90,5 +92,37 @@ describe('the clear confirm', () => {
     await settle()
     expect(screen.queryByRole('button', { name: t('history.clear') })).toBeNull()
     expect(document.activeElement).toBe(screen.container.querySelector('main'))
+  })
+  test('gives focus back to the clear button on Escape', async () => {
+    const screen = await asked()
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await settle()
+    expect(screen.queryByRole('button', { name: t('common.cancel') })).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: t('history.clear') }))
+  })
+
+  test('is named by its question', async () => {
+    const screen = await asked()
+    const group = screen.getByRole('group', { name: t('history.confirm') })
+    expect(group).toContainElement(screen.getByRole('button', { name: t('common.cancel') }))
+    expect(group).toContainElement(screen.getByRole('button', { name: t('history.confirmYes') }))
+  })
+
+  test('leaves focus alone when the clear answers after the screen is gone', async () => {
+    let answer: () => void = () => {}
+    clearing.held = new Promise<void>((resolve) => (answer = resolve))
+    const screen = await asked()
+    await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+    screen.unmount()
+    const next = document.createElement('main')
+    document.body.append(next)
+    const kept = document.createElement('button')
+    document.body.append(kept)
+    kept.focus()
+    answer()
+    await settle()
+    expect(document.activeElement).toBe(kept)
+    next.remove()
+    kept.remove()
   })
 })

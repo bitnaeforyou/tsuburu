@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { onDestroy, tick } from 'svelte'
   import * as api from '../lib/api'
   import { t } from '../lib/i18n.svelte'
   import { library, read } from '../lib/library.svelte'
@@ -15,6 +15,22 @@
   let confirming = $state(false)
   let clearButton = $state<HTMLButtonElement>()
   let cancelButton = $state<HTMLButtonElement>()
+  // A clear can answer after the screen is gone; focus then belongs to
+  // whatever screen took its place.
+  let destroyed = false
+  onDestroy(() => (destroyed = true))
+
+  // Escape takes back the question, as it closes the reader's dialogues.
+  $effect(() => {
+    if (!confirming) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      void settle()
+    }
+    addEventListener('keydown', onKey, { capture: true })
+    return () => removeEventListener('keydown', onKey, { capture: true })
+  })
 
   // Coming back out of a work should land where the list was left.
   $effect(() => keepScroll('history', () => items.length > 0))
@@ -49,6 +65,7 @@
   async function settle() {
     confirming = false
     await tick()
+    if (destroyed) return
     if (clearButton) return clearButton.focus()
     const main = document.querySelector('main')
     main?.setAttribute('tabindex', '-1')
@@ -73,8 +90,12 @@
   {#snippet actions()}
     {#if items.length > 0}
       {#if confirming}
-        <span class="confirm whole-words">
-          {t('history.confirm')}
+        <span
+          class="confirm whole-words"
+          role="group"
+          aria-labelledby="history-confirm-question"
+        >
+          <span id="history-confirm-question">{t('history.confirm')}</span>
           <span class="choices">
             <button onclick={clear}>{t('history.confirmYes')}</button>
             <button bind:this={cancelButton} onclick={settle}>{t('common.cancel')}</button>
