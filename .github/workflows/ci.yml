@@ -91,6 +91,11 @@ jobs:
       - name: Dry-run the corpus signing script
         run: tools/testdata/dry-run-sign-corpus.sh
         if: matrix.os == 'ubuntu-latest'
+      # Otherwise these run only in the release job, after every build, so a
+      # broken generator would surface only when a tag is already out.
+      - name: Test the AltStore source generator
+        run: python3 -I -B tools/testdata/test_altstore_source.py
+        if: matrix.os == 'ubuntu-latest'
       # The committed corpus anchor would otherwise be checked only at the
       # next signing; this needs no network and no key, only the app's key in
       # signed.rs, and fails when the anchor is missing.
