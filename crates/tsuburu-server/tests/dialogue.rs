@@ -535,6 +535,44 @@ async fn a_page_that_cannot_be_read_says_so() {
     assert!(store.text(44).unwrap().is_none());
 }
 
+/// Recognition that has no data for the work's language, as a tesseract
+/// without that language's package answers.
+#[derive(Debug)]
+struct NoSpanish;
+
+impl tsuburu_ocr::Ocr for NoSpanish {
+    fn recognize(&self, _encoded: &[u8]) -> Result<Vec<tsuburu_ocr::Line>, tsuburu_ocr::OcrError> {
+        Err(tsuburu_ocr::OcrError::MissingLanguage(vec!["spa".into()]))
+    }
+
+    fn name(&self) -> &'static str {
+        "no-spanish"
+    }
+}
+
+/// A work in a language this system has no recognition data for says that,
+/// in those words, rather than passing on the engine's load error.
+#[tokio::test]
+async fn a_work_in_a_language_with_no_recognition_data_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let grinder = Arc::new(Grinder::new(
+        fetcher,
+        Config { scheme: "http".into(), ltn_domain: "127.0.0.1:9".into(), ..Config::default() },
+        Arc::clone(&store),
+        Arc::new(NoSpanish),
+    ));
+
+    grinder.recognise_read_page(46, 0, vec![1, 2, 3].into(), "spanish").await;
+    grinder.recognise_read_page(46, 1, vec![1, 2, 3].into(), "spanish").await;
+
+    let said = grinder.status().await.last_error.expect("the failure is recorded");
+    assert!(said.contains("page 2 of 46"), "names the page: {said}");
+    assert!(said.contains("recognition data for spa is not installed"), "says why: {said}");
+    assert!(store.text(46).unwrap().is_none());
+}
+
 /// While meaning search is hidden, no page text leaves for a pack server a
 /// reader saved before it was hidden.
 #[tokio::test]

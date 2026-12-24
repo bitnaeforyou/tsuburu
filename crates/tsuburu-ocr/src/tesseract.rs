@@ -9,6 +9,7 @@
 use crate::{Line, Ocr, OcrError, OcrOptions};
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 /// How a converter hands the page back: on its stdout, or at a second path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,47 @@ pub fn missing() -> Vec<&'static str> {
         out.push("ffmpeg");
     }
     out
+}
+
+/// The recognition data tesseract can load, asked for once per process.
+///
+/// `None` when tesseract would not say, in which case nothing is refused
+/// up front and its own error stands.
+fn installed_languages() -> Option<&'static [String]> {
+    static INSTALLED: OnceLock<Option<Vec<String>>> = OnceLock::new();
+    INSTALLED.get_or_init(list_installed).as_deref()
+}
+
+fn list_installed() -> Option<Vec<String>> {
+    let output = Command::new("tesseract")
+        .arg("--list-langs")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // Tesseract 3 printed the listing on stderr; 4 and later use stdout.
+    parse_listing(&String::from_utf8_lossy(&output.stdout))
+        .or_else(|| parse_listing(&String::from_utf8_lossy(&output.stderr)))
+}
+
+/// The model names under `--list-langs`'s header line.
+fn parse_listing(listing: &str) -> Option<Vec<String>> {
+    let mut lines = listing.lines();
+    lines.find(|line| line.starts_with("List of available languages"))?;
+    Some(lines.map(str::trim).filter(|line| !line.is_empty()).map(String::from).collect())
+}
+
+/// The models in a `-l` argument that are not installed.
+fn absent(languages: &str, installed: &[String]) -> Vec<String> {
+    languages
+        .split('+')
+        .filter(|name| !installed.iter().any(|have| have == name))
+        .map(String::from)
+        .collect()
 }
 
 /// A directory that removes itself. The converters need real files.
@@ -201,10 +243,19 @@ impl TesseractOcr {
 
 impl Ocr for TesseractOcr {
     fn recognize(&self, encoded: &[u8]) -> Result<Vec<Line>, OcrError> {
+        let languages = tesseract_languages(&self.options.languages);
+        // Checked before the page is converted: without the data no page in
+        // this language can be read, and tesseract's own "Failed loading
+        // language" does not tell a reader what to do about it.
+        if let Some(installed) = installed_languages() {
+            let missing = absent(&languages, installed);
+            if !missing.is_empty() {
+                return Err(OcrError::MissingLanguage(missing));
+            }
+        }
         let png = self.to_png(encoded)?;
         let (width, height) =
             png_size(&png).ok_or_else(|| OcrError::Decode("the converter wrote no PNG".into()))?;
-        let languages = tesseract_languages(&self.options.languages);
         // Sparse text (11) beats a uniform block on speech bubbles, and the
         // page is not enlarged: measured against Vision's reading of a Korean
         // page, 1125px with psm 11 found 7 of 8 words, psm 6 found four, and
@@ -422,6 +473,24 @@ mod tests {
     }
 
     #[test]
+    fn installed_languages_are_read_from_the_listing() {
+        let listing = "List of available languages in \"/usr/share/tesseract-ocr/5/tessdata/\" (4):\n\
+                       eng\nkor\nosd\nchi_sim\n";
+        assert_eq!(parse_listing(listing).unwrap(), ["eng", "kor", "osd", "chi_sim"]);
+        // Anything else is not a listing, and so says nothing about what is there.
+        assert_eq!(parse_listing("Error opening data file"), None);
+        assert_eq!(parse_listing(""), None);
+    }
+
+    #[test]
+    fn only_the_models_that_are_not_installed_are_named() {
+        let installed: Vec<String> = ["eng", "kor", "chi_sim"].map(String::from).to_vec();
+        assert!(absent("kor", &installed).is_empty());
+        assert_eq!(absent("spa", &installed), ["spa"]);
+        assert_eq!(absent("chi_sim+chi_tra", &installed), ["chi_tra"]);
+    }
+
+    #[test]
     fn duplicate_tags_are_asked_for_once() {
         assert_eq!(tesseract_languages(&["ja-JP".into(), "ja".into()]), "jpn");
     }
@@ -474,6 +543,20 @@ mod tests {
         let lines = ocr.recognize(&bytes).unwrap();
         assert!(!lines.is_empty());
         assert!(lines.iter().any(|l| l.text.chars().any(|c| ('가'..='힣').contains(&c))));
+    }
+
+    /// Needs tesseract without Spanish data, as in the container image:
+    /// `TSUBURU_OCR_BLANK=/path/to/blank.png cargo test -- --ignored`.
+    #[test]
+    #[ignore = "requires tesseract without Spanish data and a blank image"]
+    fn a_language_without_recognition_data_is_named() {
+        let path = std::env::var("TSUBURU_OCR_BLANK").expect("TSUBURU_OCR_BLANK");
+        let bytes = std::fs::read(path).unwrap();
+        let ocr = TesseractOcr::new(OcrOptions::for_language("spanish"))
+            .expect("tesseract and a converter");
+        let err = ocr.recognize(&bytes).unwrap_err();
+        println!("{err}");
+        assert!(matches!(&err, OcrError::MissingLanguage(names) if names == &["spa"]), "{err:?}");
     }
 
     #[test]

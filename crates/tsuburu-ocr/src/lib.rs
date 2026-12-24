@@ -18,6 +18,9 @@ pub enum OcrError {
     Decode(String),
     #[error("recognition failed: {0}")]
     Recognize(String),
+    /// The engine has no data for these languages, named as it names them.
+    #[error("recognition data for {} is not installed", .0.join(" and "))]
+    MissingLanguage(Vec<String>),
     #[error("text recognition is not available on this platform")]
     Unsupported,
 }
@@ -347,6 +350,15 @@ mod tests {
         let mut lines = vec![mk("b", 0.2, 0.40), mk("a", 0.2, 0.10)];
         reading_order(&mut lines);
         assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    }
+
+    /// The reader is told what is missing, not the engine's own load error.
+    #[test]
+    fn missing_recognition_data_is_named_plainly() {
+        let one = OcrError::MissingLanguage(vec!["spa".into()]);
+        assert_eq!(one.to_string(), "recognition data for spa is not installed");
+        let two = OcrError::MissingLanguage(vec!["chi_sim".into(), "chi_tra".into()]);
+        assert_eq!(two.to_string(), "recognition data for chi_sim and chi_tra is not installed");
     }
 
     #[test]

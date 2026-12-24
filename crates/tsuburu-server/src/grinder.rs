@@ -18,7 +18,7 @@ use tsuburu_dialogue::{DialogueStore, PageText, Priority};
 use tsuburu_fetch::HttpFetcher;
 use tsuburu_hitomi::Fetcher;
 use tsuburu_hitomi::{Config, Sort, nozomi};
-use tsuburu_ocr::{Ocr, reading_order};
+use tsuburu_ocr::{Ocr, OcrError, reading_order};
 
 /// Vision saturates the Neural Engine; more than this just queues.
 const OCR_WORKERS: usize = 3;
@@ -102,6 +102,18 @@ pub struct GrinderStatus {
     pub galleries_this_session: u64,
 }
 
+/// Messages already logged, so one that every page of a work would repeat
+/// is logged once.
+#[derive(Debug, Default)]
+struct Reported(std::sync::Mutex<HashSet<String>>);
+
+impl Reported {
+    /// True the first time `message` is seen.
+    fn first(&self, message: &str) -> bool {
+        self.0.lock().expect("reported messages lock poisoned").insert(message.to_string())
+    }
+}
+
 pub struct Grinder {
     fetcher: Arc<HttpFetcher>,
     cfg: Config,
@@ -128,6 +140,8 @@ pub struct Grinder {
     /// a port chosen at the time, so the address in the settings - which is
     /// there for a reader who runs their own - cannot name it.
     running_model: std::sync::RwLock<Option<Arc<tsuburu_embed::runner::Runner>>>,
+    /// Languages found to have no recognition data on this system.
+    missing_languages: Reported,
 }
 
 impl Grinder {
@@ -170,6 +184,7 @@ impl Grinder {
             refill_cursor: RwLock::new(0),
             import: std::sync::Mutex::new(None),
             running_model: std::sync::RwLock::new(None),
+            missing_languages: Reported::default(),
         }
     }
 
@@ -278,6 +293,11 @@ impl Grinder {
                 }
             }
             Ok(Ok(_)) => {}
+            Ok(Err(err @ OcrError::MissingLanguage(_))) => {
+                self.report_missing_language(&err, language);
+                self.status.write().await.last_error =
+                    Some(format!("page {} of {gallery}: {err}", page + 1));
+            }
             Ok(Err(err)) => {
                 tracing::debug!(gallery, page, %err, "read page recognition failed");
                 self.note_error(format!("page {} of {gallery}: {err}", page + 1)).await;
@@ -476,6 +496,13 @@ impl Grinder {
             .map_err(|e| e.to_string())
     }
 
+    /// Logs missing recognition data the first time a language runs into it.
+    fn report_missing_language(&self, err: &OcrError, language: &str) {
+        if self.missing_languages.first(&err.to_string()) {
+            tracing::warn!(language, "{err}; works in this language are not indexed");
+        }
+    }
+
     async fn note_error(&self, message: String) {
         tracing::warn!("{message}");
         self.status.write().await.last_error = Some(message);
@@ -600,7 +627,7 @@ impl Grinder {
 
         let language = self.settings.read().await.language.clone();
         let ocr = self.ocr_for(&language).await;
-        let pages = self.recognise_with(&mut rx, ocr).await;
+        let pages = self.recognise_with(&mut rx, ocr, &language).await;
         downloader.await.map_err(|e| e.to_string())?;
         tracing::debug!(id, ms = started.elapsed().as_millis() as u64, "gallery recognised");
         pages
@@ -613,13 +640,15 @@ impl Grinder {
         rx: &mut mpsc::Receiver<(u16, Vec<u8>)>,
     ) -> Result<Vec<PageText>, String> {
         let ocr = Arc::clone(&*self.ocr.read().await);
-        self.recognise_with(rx, ocr).await
+        let language = self.ocr_language.read().await.clone();
+        self.recognise_with(rx, ocr, &language).await
     }
 
     async fn recognise_with(
         &self,
         rx: &mut mpsc::Receiver<(u16, Vec<u8>)>,
         ocr: Arc<dyn Ocr>,
+        language: &str,
     ) -> Result<Vec<PageText>, String> {
         let limiter = Arc::new(Semaphore::new(OCR_WORKERS));
         let mut tasks = tokio::task::JoinSet::new();
@@ -646,6 +675,9 @@ impl Grinder {
                 Ok((page, Err(err))) => {
                     failures += 1;
                     why.get_or_insert_with(|| err.to_string());
+                    if matches!(err, OcrError::MissingLanguage(_)) {
+                        self.report_missing_language(&err, language);
+                    }
                     tracing::debug!(page, %err, "page recognition failed");
                 }
                 Err(err) => {
@@ -735,6 +767,16 @@ pub fn ids_from_text(text: &str) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reader paging through a work in a language with no recognition data
+    /// hears about it once, not once a page.
+    #[test]
+    fn missing_recognition_data_is_reported_once_per_language() {
+        let reported = Reported::default();
+        assert!(reported.first("recognition data for spa is not installed"));
+        assert!(!reported.first("recognition data for spa is not installed"));
+        assert!(reported.first("recognition data for fra is not installed"));
+    }
 
     #[test]
     fn extracts_ids_from_urls_and_numbers() {
