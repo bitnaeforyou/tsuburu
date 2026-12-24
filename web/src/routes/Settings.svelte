@@ -1151,7 +1151,9 @@
   .chips li > span {
     min-width: 0;
   }
+  /* The text gives up the room; the remove button stays a whole target. */
   .chips .drop {
+    flex: none;
     display: grid;
     place-items: center;
     inline-size: 1.6rem;
