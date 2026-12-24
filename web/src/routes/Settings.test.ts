@@ -18,6 +18,10 @@ const updating = vi.hoisted(() => ({ state: null as Record<string, unknown> | nu
 const kept = vi.hoisted(() => ({
   works: null as { items: never[]; total: number; bytes: number; vectors: number } | null,
 }))
+/// Stands in for `GET /api/quit`; `null` leaves it unanswered.
+const quitting = vi.hoisted(() => ({ available: null as boolean | null }))
+/// Stands in for `POST /api/quit`.
+const quit = vi.hoisted(() => vi.fn(async () => ({ available: true })))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
@@ -41,6 +45,11 @@ vi.mock('../lib/api', async (original) => {
     setHiddenTags: (tags: string[]) => hiding(tags),
     updateState: () => (updating.state ? Promise.resolve(updating.state) : new Promise(() => {})),
     stored: () => (kept.works ? Promise.resolve(kept.works) : new Promise(() => {})),
+    quitState: () =>
+      quitting.available === null
+        ? new Promise(() => {})
+        : Promise.resolve({ available: quitting.available }),
+    quit: () => quit(),
   }
 })
 
@@ -196,5 +205,53 @@ describe('meaning search', () => {
       expect(advanced!.querySelector(':scope > p')).toBeNull()
       expect(advanced!.textContent).not.toContain(t('settings.advancedNote'))
     })
+  })
+})
+
+describe('quitting', () => {
+  beforeEach(() => {
+    quit.mockReset()
+    quit.mockImplementation(async () => ({ available: true }))
+  })
+  afterEach(() => {
+    quitting.available = null
+  })
+
+  test('offers no button before the server says it may', async () => {
+    const screen = render(Settings)
+    await settle()
+    expect(screen.queryByRole('button', { name: t('quit.button') })).toBeNull()
+  })
+
+  test('offers no button where the server refuses it', async () => {
+    quitting.available = false
+    const screen = render(Settings)
+    await settle()
+    expect(screen.queryByRole('button', { name: t('quit.button') })).toBeNull()
+  })
+
+  test('says tsuburu has stopped once it is quit', async () => {
+    quitting.available = true
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('quit.button') }))
+    await settle()
+    expect(quit).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('heading', { name: t('quit.stopped') })).toBeTruthy()
+    expect(screen.getByText(t('quit.stoppedNote'))).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: t('nav.settings') })).toBeNull()
+  })
+
+  test('says to close the window when it did not quit', async () => {
+    quitting.available = true
+    quit.mockImplementation(async () => {
+      throw new Error('refused')
+    })
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('quit.button') }))
+    await settle()
+    expect(screen.getByText(t('quit.failed'))).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: t('quit.stopped') })).toBeNull()
   })
 })

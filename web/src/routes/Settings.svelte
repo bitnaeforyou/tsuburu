@@ -101,6 +101,30 @@
     return () => clearInterval(timer)
   })
 
+  // Only the desktop program offers it; a phone or a server on a network
+  // has no window to start it from again.
+  let quitOffered = $state(false)
+  let quitFailed = $state(false)
+  let stopped = $state(false)
+
+  $effect(() => {
+    void api
+      .quitState()
+      .then((q) => (quitOffered = q.available))
+      // Left unoffered when the question could not be asked.
+      .catch(() => {})
+  })
+
+  async function quitNow() {
+    quitFailed = false
+    try {
+      await api.quit()
+      stopped = true
+    } catch {
+      quitFailed = true
+    }
+  }
+
   async function refreshUpdate() {
     try {
       update = await api.updateState()
@@ -408,7 +432,14 @@
 
 <AppHeader active="settings" />
 
-<main>
+{#if stopped}
+  <main>
+    <h1>{t('quit.stopped')}</h1>
+    <p class="muted">{t('quit.stoppedNote')}</p>
+  </main>
+{/if}
+
+<main hidden={stopped}>
   <h1>{t('nav.settings')}</h1>
 
   <!-- Its home. It used to live only in the bar at the top of every screen,
@@ -488,6 +519,21 @@
         <p class="muted small">{t('update.here', { version: update.here })}</p>
       {/if}
     </section>
+
+  {#if quitOffered}
+    <section class="panel quit">
+      <div class="row">
+        <div>
+          <h2>{t('quit.title')}</h2>
+          <p class="muted small">{t('quit.note')}</p>
+        </div>
+        <button onclick={() => void quitNow()}>{t('quit.button')}</button>
+      </div>
+      {#if quitFailed}
+        <p class="muted small" role="alert">{t('quit.failed')}</p>
+      {/if}
+    </section>
+  {/if}
 
   <!-- Reading dialogue out of pictures is not something every platform can
        do, and the notice stands in for the panels that need it - not for an
@@ -1175,12 +1221,14 @@
 
   /* A version is a quiet line until there is a newer one to offer, and then
      it is the first thing on the page. */
-  .version .row {
+  .version .row,
+  .quit .row {
     align-items: flex-start;
     gap: 1rem;
     flex-wrap: nowrap;
   }
-  .version .row > div {
+  .version .row > div,
+  .quit .row > div {
     flex: 1;
     min-width: 0;
   }

@@ -28,6 +28,13 @@ export const ko: Messages = {
   'update.failed': '받지 못했습니다: {error}',
   'update.unpublished': '받아온 것이 아니라 직접 빌드한 복사본이라, 업데이트할 곳이 없습니다.',
 
+  'quit.title': 'tsuburu 끄기',
+  'quit.note': 'tsuburu 창을 닫는 것과 같습니다. 다시 쓰려면 tsuburu를 다시 실행하세요.',
+  'quit.button': '끄기',
+  'quit.failed': 'tsuburu를 끄지 못했습니다. 대신 tsuburu 창을 닫으세요.',
+  'quit.stopped': 'tsuburu가 꺼졌습니다',
+  'quit.stoppedNote': '이 탭은 닫아도 됩니다. 다시 쓰려면 tsuburu를 다시 실행하세요.',
+
   'model.title': '비슷한 말로 찾기',
   'model.note':
     '어렴풋이 기억나는 대로 써 보면 진짜 그 줄을 찾아냅니다. 낱말이 틀려도 됩니다. 다만 장면을 설명하는 건 잘 안 됩니다. 말을 말과 맞추는 것이라서요. 켜면 {size}를 한 번 받아 이 컴퓨터에서 돌립니다. 아무 데도 보내지 않습니다. 끄면 멈추고 받아둔 파일은 남습니다.',

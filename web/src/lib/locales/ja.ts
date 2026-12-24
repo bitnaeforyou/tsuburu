@@ -28,6 +28,13 @@ export const ja: Messages = {
   'update.failed': '取得できませんでした: {error}',
   'update.unpublished': 'ダウンロードしたものではなく自分でビルドした複製なので、更新元がありません。',
 
+  'quit.title': 'tsuburu を終了',
+  'quit.note': 'tsuburu のウィンドウを閉じるのと同じです。また使うときは tsuburu をもう一度起動してください。',
+  'quit.button': '終了',
+  'quit.failed': 'tsuburu を終了できませんでした。代わりに tsuburu のウィンドウを閉じてください。',
+  'quit.stopped': 'tsuburu を終了しました',
+  'quit.stoppedNote': 'このタブは閉じてかまいません。また使うときは tsuburu をもう一度起動してください。',
+
   'model.title': '近い言葉で探す',
   'model.note':
     'うろ覚えのまま書けば本物の行を見つけます。言葉が違っていても構いません。ただし場面を説明するのは苦手です。言葉を言葉に合わせるからです。オンにすると {size} を一度だけ取得し、このコンピューターで動かします。どこにも送りません。オフにすると止まり、ファイルは残ります。',

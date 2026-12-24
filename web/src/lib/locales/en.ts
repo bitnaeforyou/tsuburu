@@ -28,6 +28,13 @@ export const en = {
   'update.failed': 'It could not be fetched: {error}',
   'update.unpublished': 'This copy was built rather than downloaded, so there is nowhere to update from.',
 
+  'quit.title': 'Quit tsuburu',
+  'quit.note': 'The same as closing its window. Start tsuburu again to come back.',
+  'quit.button': 'Quit',
+  'quit.failed': 'tsuburu did not quit. Close its window instead.',
+  'quit.stopped': 'tsuburu has stopped',
+  'quit.stoppedNote': 'You can close this tab. Start tsuburu again to use it.',
+
   'model.title': 'Say it in your own words',
   'model.note':
     'Write the line the way you half remember it and it finds the real one, wrong words and all. Describing a scene does not work — what it matches is words against words. Turning it on fetches {size} once and runs it on this computer; nothing is sent anywhere. Turning it off stops it and keeps the file.',

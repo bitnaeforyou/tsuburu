@@ -733,6 +733,21 @@ export function allowInstalling(): Promise<UpdateState> {
   return send('POST', '/api/update/allow')
 }
 
+/// Whether Settings may offer to quit tsuburu. Only the desktop program on
+/// this machine says yes: it has a console window to be started from again.
+/// A phone, and a server reached over a network, say no.
+export type QuitState = { available: boolean }
+
+export function quitState(): Promise<QuitState> {
+  return request('/api/quit')
+}
+
+/// Stops tsuburu the way closing its window does. The answer comes back
+/// before the server stops.
+export function quit(): Promise<QuitState> {
+  return send('POST', '/api/quit')
+}
+
 /// The model that turns a phrase into a vector: what it is doing, and whether
 /// its weights are already on this machine.
 export type ModelState = {
