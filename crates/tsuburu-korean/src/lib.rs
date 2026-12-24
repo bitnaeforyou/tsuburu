@@ -12,8 +12,9 @@
 //!
 //! # 하지 않는 것
 //!
-//! 형태소 분석, 자모 분해, 오타 교정, 번역 API 호출. 사전에 있는 낱말을
-//! 그대로 찾는 것까지만 한다.
+//! 형태소 분석, 자모 분해, 번역 API 호출, 그리고 검색어를 고쳐 쓰는 일.
+//! 사전에 있는 낱말을 그대로 찾는 것까지만 한다. 한 글자 틀린 듯한 태그에는
+//! [`Term::meant`]로 맞는 낱말을 건네기만 하고, 검색은 친 그대로 한다.
 
 use serde::Serialize;
 use std::collections::HashMap;
@@ -34,6 +35,14 @@ const ADDED: &str = include_str!("../data/korean-added.tsv");
 /// How many of the dictionary's phrases are offered for a word it does not
 /// have. More than a few is a list to read rather than a hint.
 const NEARBY: usize = 3;
+
+/// The namespaces whose words are hitomi tags, and so are in the dictionary.
+/// Names under `artist:` or `series:` are not, and would only ever be
+/// offered some unrelated tag.
+const TAG_NAMESPACES: [&str; 3] = ["female", "male", "tag"];
+
+/// Shorter than this, one edit away reaches too many words to mean any.
+const SHORTEST_MISSPELLING: usize = 3;
 
 pub struct Dictionary {
     /// 한국어 구 -> 영어 후보. 후보 순서는 생성 시점에 고정된다.
@@ -173,6 +182,40 @@ impl Dictionary {
         self.korean.contains_key(&phrase.trim().to_lowercase())
     }
 
+    /// The tag a namespaced word one edit away from it was likely meant to
+    /// be, as it would be typed: `female:glases` gives `female:glasses`.
+    ///
+    /// One letter added, dropped, changed or two swapped, never the first
+    /// one: a typo rarely starts a word, and keeping it cuts the list to
+    /// look through. Several candidates go to the shortest, then the
+    /// alphabet, so the same typo always gets the same answer.
+    pub fn meant(&self, typed: &str) -> Option<String> {
+        let (namespace, word) = typed.split_once(':')?;
+        let namespace = namespace.to_lowercase();
+        if !TAG_NAMESPACES.contains(&namespace.as_str()) {
+            return None;
+        }
+        let word: Vec<char> = word.replace('_', " ").to_lowercase().chars().collect();
+        if word.len() < SHORTEST_MISSPELLING {
+            return None;
+        }
+        let spelled: String = word.iter().collect();
+        if self.korean.contains_key(&spelled) {
+            return None;
+        }
+        let first = word[0];
+        let found = self
+            .korean
+            .keys()
+            .filter(|known| known.starts_with(first))
+            .filter(|known| {
+                let known: Vec<char> = known.chars().collect();
+                one_edit_apart(&word, &known)
+            })
+            .min_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)))?;
+        Some(format!("{namespace}:{}", found.replace(' ', "_")))
+    }
+
     /// What an English tag is called in Korean, where the dictionary knows.
     ///
     /// Namespaced tags keep their namespace: `female:big breasts` comes back
@@ -218,6 +261,11 @@ pub struct Term {
     /// such a word only matches works with it in a Korean title.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nearby: Vec<Suggestion>,
+    /// For a namespaced tag the dictionary does not have, the one a single
+    /// edit away that it does, written as it would be typed. Only offered:
+    /// what was typed is still what is searched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meant: Option<String>,
 }
 
 /// 질의를 낱말 단위로 훑으며 사전에 있는 것을 영어로 바꾼다.
@@ -260,6 +308,7 @@ pub fn translate(dictionary: &Dictionary, query: &str) -> Vec<Term> {
                     translated: true,
                     excluded,
                     nearby: Vec::new(),
+                    meant: None,
                 });
                 at += take;
             }
@@ -272,6 +321,7 @@ pub fn translate(dictionary: &Dictionary, query: &str) -> Vec<Term> {
                         translated: false,
                         excluded,
                         nearby: Vec::new(),
+                        meant: None,
                     });
                     at += take;
                 }
@@ -291,6 +341,7 @@ pub fn translate(dictionary: &Dictionary, query: &str) -> Vec<Term> {
                         translated: false,
                         excluded,
                         nearby,
+                        meant: dictionary.meant(body),
                     });
                     at += 1;
                 }
@@ -299,6 +350,28 @@ pub fn translate(dictionary: &Dictionary, query: &str) -> Vec<Term> {
     }
 
     out
+}
+
+/// Whether one insertion, deletion, substitution or swap of two neighbours
+/// turns `a` into `b`. Equal words are not: nothing was mistyped.
+fn one_edit_apart(a: &[char], b: &[char]) -> bool {
+    let (shorter, longer) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if longer.len() - shorter.len() > 1 {
+        return false;
+    }
+    let Some(at) = shorter.iter().zip(longer).position(|(x, y)| x != y) else {
+        // One is the other with a letter on the end, or they are the same.
+        return shorter.len() != longer.len();
+    };
+    if shorter.len() != longer.len() {
+        return shorter[at..] == longer[at + 1..];
+    }
+    let changed = shorter[at + 1..] == longer[at + 1..];
+    let swapped = at + 1 < shorter.len()
+        && shorter[at] == longer[at + 1]
+        && shorter[at + 1] == longer[at]
+        && shorter[at + 2..] == longer[at + 2..];
+    changed || swapped
 }
 
 fn is_hangul(c: char) -> bool {
@@ -420,6 +493,51 @@ mod tests {
         let terms = translate(&dictionary(), "펠라치오");
         assert_eq!(terms[0].used, "blow job");
         assert_eq!(terms[0].alternatives, vec!["blowjob"]);
+    }
+
+    /// A namespaced tag one edit away from a word the dictionary has gets
+    /// that word offered beside it. The search itself still uses what was
+    /// typed: the reader decides.
+    #[test]
+    fn a_namespaced_typo_is_offered_the_word_one_edit_away() {
+        let d = dictionary();
+        let terms = translate(&d, "female:glases");
+        assert_eq!(terms[0].used, "female:glases", "the search is never rewritten");
+        assert_eq!(terms[0].meant.as_deref(), Some("female:glasses"));
+
+        // A letter too many, a wrong one, two swapped.
+        assert_eq!(translate(&d, "male:glassess")[0].meant.as_deref(), Some("male:glasses"));
+        assert_eq!(translate(&d, "tag:glasbes")[0].meant.as_deref(), Some("tag:glasses"));
+        assert_eq!(translate(&d, "female:galsses")[0].meant.as_deref(), Some("female:glasses"));
+
+        // Underscores stand for the spaces a search box cannot carry.
+        assert_eq!(
+            translate(&d, "female:big_breats")[0].meant.as_deref(),
+            Some("female:big_breasts")
+        );
+
+        // An exclusion is offered the word; the minus stays the reader's.
+        let terms = translate(&d, "-female:glasse");
+        assert!(terms[0].excluded);
+        assert_eq!(terms[0].meant.as_deref(), Some("female:glasses"));
+    }
+
+    #[test]
+    fn nothing_is_offered_where_no_single_edit_was_made() {
+        let d = dictionary();
+        for typed in [
+            "female:glasses",
+            "glases",
+            "female:glsses_x",
+            "female:klasses",
+            "artist:glases",
+            "female:",
+            "female:g",
+        ] {
+            assert_eq!(translate(&d, typed)[0].meant, None, "{typed}");
+        }
+        // Korean and translated words never carry one.
+        assert_eq!(translate(&d, "안경")[0].meant, None);
     }
 
     #[test]

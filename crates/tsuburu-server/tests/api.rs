@@ -305,6 +305,22 @@ async fn a_tag_hitomi_does_not_have_is_an_empty_page() {
     assert_eq!(body["ids"], serde_json::json!([]));
 }
 
+/// A tag one letter off a real one comes back with the real one offered,
+/// while what is searched is still what was typed.
+#[tokio::test]
+async fn a_misspelt_tag_comes_back_with_the_one_it_likely_meant() {
+    let server = hitomi_stub().await;
+    let (status, body) = get_json(app(&server), "/api/search?q=female:glases").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["terms"][0]["used"], "female:glases");
+    assert_eq!(body["terms"][0]["meant"], "female:glasses");
+
+    let (_, body) = get_json(app(&server), "/api/search?q=naruto").await;
+    assert!(body["terms"][0].get("meant").is_none(), "{body}");
+}
+
 /// The cheap path learns from the count alone that the list is not there,
 /// so it does not ask hitomi a second time for a page of it.
 #[tokio::test]
