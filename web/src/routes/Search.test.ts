@@ -11,7 +11,7 @@ import { byTouch } from '../lib/reader.svelte'
 import { built, stub } from '../testing/CorpusOfferStub.svelte'
 import Search from './Search.svelte'
 
-const asked = vi.hoisted(() => ({ search: vi.fn(), dialogue: vi.fn(), local: vi.fn() }))
+const asked = vi.hoisted(() => ({ search: vi.fn(), dialogue: vi.fn(), local: vi.fn(), meaning: vi.fn() }))
 const index = vi.hoisted(() => ({
   done: 5,
   recognition: true,
@@ -41,20 +41,24 @@ vi.mock('../lib/api', async (original) => ({
     return asked.search(...args) ?? { ids: [3, 1, 2], terms: [], total: 3, narrowed: false }
   },
   dialogueSearch: async (...args: unknown[]) => {
-    asked.dialogue(...args)
-    return {
-      hits: [],
-      total: 0,
-      reachable: 0,
-      counts: { pending: 0, done: index.done, failed: 0 },
-      narrowed: false,
-    }
+    return (
+      asked.dialogue(...args) ?? {
+        hits: [],
+        total: 0,
+        reachable: 0,
+        counts: { pending: 0, done: index.done, failed: 0 },
+        narrowed: false,
+      }
+    )
   },
   metaSearch: async (...args: unknown[]) => {
     asked.local(...args)
     return { ids: [], total: 0 }
   },
-  phraseScenes: async () => [],
+  phraseScenes: async (...args: unknown[]) => {
+    asked.meaning(...args)
+    return []
+  },
 }))
 
 beforeEach(() => {
@@ -67,6 +71,7 @@ beforeEach(() => {
   asked.search.mockClear()
   asked.dialogue.mockReset()
   asked.local.mockClear()
+  asked.meaning.mockClear()
   // The reader has picked lowest number first; each case says whether it applies.
   remember({ language: 'all', kind: 'all', order: 'asc' })
 })
@@ -329,7 +334,9 @@ describe('the dialogue with nothing in it', () => {
 
   test('searches the line again each time more dialogue has come in, so the count is the last search\'s', async () => {
     const coveredBy: number[] = []
-    asked.dialogue.mockImplementation(() => coveredBy.push(index.done))
+    asked.dialogue.mockImplementation(() => {
+      coveredBy.push(index.done)
+    })
     index.done = 0
     const screen = opened({ scope: 'dialogue', query: '좋아' })
     await screen.findByRole('heading', { name: t('search.dialogueEmptyTitle') })
@@ -343,6 +350,36 @@ describe('the dialogue with nothing in it', () => {
     await waitFor(() =>
       expect(screen.getByRole('status')).toHaveTextContent(t('search.readSoFar', { n: number(110000) })),
     )
+  })
+
+  test('leaves a line that found something alone when more dialogue comes in', async () => {
+    asked.dialogue.mockImplementation(() => ({
+      hits: [{ gallery_id: 7, page: 3, score: 1, exact: true, snippet: ['좋아'] }],
+      total: 1,
+      reachable: 1,
+      counts: { pending: 0, done: index.done, failed: 0 },
+      narrowed: false,
+    }))
+    index.done = 1400
+    const screen = opened({ scope: 'dialogue', query: '좋아' })
+    await waitFor(() => expect(asked.dialogue).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(t('search.results', { n: number(1) })),
+    )
+    index.done = 110000
+    await fireEvent.click(screen.getByRole('button', { name: 'stub: corpus ready' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(asked.dialogue).toHaveBeenCalledTimes(1)
+  })
+
+  test('does not ask a meaning search again when more dialogue comes in', async () => {
+    index.done = 0
+    const screen = opened({ scope: 'dialogue', mode: 'meaning', query: '좋아' })
+    await waitFor(() => expect(asked.meaning).toHaveBeenCalledTimes(1))
+    index.done = 110000
+    await fireEvent.click(screen.getByRole('button', { name: 'stub: corpus ready' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(asked.meaning).toHaveBeenCalledTimes(1)
   })
 
   test('does not search a line again when the status only confirms what was there', async () => {

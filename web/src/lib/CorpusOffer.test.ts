@@ -213,7 +213,9 @@ describe('the asked offer', () => {
     slow.ms = 2500
     const onready = vi.fn()
     render(CorpusOffer, { onready })
-    await vi.advanceTimersByTimeAsync(3200)
+    // Past 3.5 s, where a look started at 1 s would come back still fetching
+    // and say the works arrived a second time if looks could overlap.
+    await vi.advanceTimersByTimeAsync(3700)
     // The first look came back with works in; the second is out when the fetch ends.
     expect(onready).toHaveBeenCalledTimes(1)
     answer.state = { available: true, state: 'ready', works: 110000, taken: 3 }
