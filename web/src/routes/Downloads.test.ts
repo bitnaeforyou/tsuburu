@@ -27,6 +27,8 @@ const copied = vi.hoisted(() => vi.fn())
 const finding = vi.hoisted(() => vi.fn<(q: string) => Promise<DownloadsFound>>())
 /// What `GET /api/downloads` lists; a test may change it between polls.
 const listed = vi.hoisted(() => ({ items: [] as DownloadItem[] }))
+/// Stands in for `POST /api/downloads/<id>`; by default it never answers.
+const starting = vi.hoisted(() => vi.fn<(id: number) => Promise<{ id: number; wanted: number }>>())
 
 vi.mock('../lib/clipboard', () => ({
   copy: async (text: string) => {
@@ -41,6 +43,7 @@ vi.mock('../lib/api', async (original) => ({
   downloads: async () => ({ items: listed.items, bytes: 3072 }),
   folders: async () => [],
   findDownloads: (q: string) => finding(q),
+  startDownload: (id: number) => starting(id),
 }))
 
 const TYPING_PAUSE = 250
@@ -88,6 +91,8 @@ beforeEach(() => {
   copied.mockClear()
   finding.mockReset()
   finding.mockResolvedValue(answered([]))
+  starting.mockReset()
+  starting.mockReturnValue(new Promise(() => {}))
 })
 
 afterEach(() => vi.useRealTimers())
@@ -283,5 +288,20 @@ describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s inter
     const typed = status.querySelector('.content-lang')
     expect(typed?.textContent).toBe(KOREAN)
     expect(typed?.getAttribute('lang')).toBe('ko')
+  })
+
+  test('clears the whole last answer while the next list is being started', async () => {
+    const { screen } = await opened()
+    const box = screen.getByLabelText(t('downloads.byNumber'))
+    await fireEvent.input(box, { target: { value: `${STARTING[0].id} ${KOREAN}` } })
+    await fireEvent.submit(box.closest('form')!)
+    await pass()
+    const status = screen.container.querySelector('.started')!
+    expect(status.textContent?.trim()).not.toBe('')
+    await fireEvent.input(box, { target: { value: '7' } })
+    await fireEvent.submit(box.closest('form')!)
+    await pass()
+    expect(starting).toHaveBeenCalledWith(7)
+    expect(status.textContent?.trim()).toBe('')
   })
 })
