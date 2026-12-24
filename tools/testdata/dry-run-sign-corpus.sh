@@ -499,6 +499,21 @@ case_run "changed hash with an anchor, with --replace: signs and updates the anc
   '[ "$(uploads)" -eq 1 ] && grep -q "replaced on purpose: $B" "$root/out" && release_list_verifies && anchor_is_release_list && prints_commit_steps' \
   sign --replace "$B"
 
+# An upload with --replace goes through and the check after it fails: the
+# anchor already records the replacement, so --replace has nothing left to
+# name, and signing again without it finds nothing to upload.
+changed_previous
+echo 2 > "$STUB/fail-pages-from"
+case_run "upload with --replace succeeds, the check after it fails: the anchor records the uploaded list" 1 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "the listing broke off" "$root/out" && anchor_is_release_list && release_list_verifies' \
+  sign --replace "$B"
+rm "$STUB/fail-pages-from"
+case_run "the same --replace again after that: stops, says to sign again without --replace" 1 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "if an earlier run already uploaded this change, sign again without --replace" "$root/out" && anchor_is_release_list' \
+  sign --replace "$B"
+case_run "signing again without --replace: nothing to upload" 0 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "nothing to upload" "$root/out" && anchor_is_release_list' sign
+
 # A previous signed list naming C, which the release no longer holds.
 removed_previous() {
   release "$A" "$B"

@@ -48,8 +48,9 @@
 # As soon as a new list is uploaded, sign writes it into tools/corpus and
 # prints the git commands that commit it, and then runs verify. So when that
 # verify fails or the run is cut short, the anchor and the release already
-# hold the same pair, and signing again finds nothing to upload. When the
-# list is unchanged and nothing is uploaded, tools/corpus is left as it is.
+# hold the same pair, and signing again without --replace finds nothing to
+# upload. When the list is unchanged and nothing is uploaded, tools/corpus is
+# left as it is.
 #
 # verify downloads the list and its signature, checks the signature with the
 # key the app checks with (PUBLISHER in crates/tsuburu-update/src/signed.rs,
@@ -518,7 +519,7 @@ sign() {
       [ -n "$name" ] || continue
       digest="$(listed_digest "$previous" "$name")"
       { [ -n "$digest" ] && [ "$(listed_digest "$work/$SUMS" "$name")" != "$digest" ]; } \
-        || die "--replace $name: the signed list does not hold $name with another digest than the release does."
+        || die "--replace $name: the signed list does not hold $name with another digest than the release does; if an earlier run already uploaded this change, sign again without --replace."
     done <<< "$replace"
     while IFS= read -r line; do
       name="${line:66}"
