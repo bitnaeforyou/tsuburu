@@ -552,7 +552,14 @@ hitomi 검색은 계산이 아니라 지연이 대부분입니다. 색인이 6~7
 읽어서 tesseract 앞에 디코더가 하나 필요합니다. 둘 중 하나가 없으면 설정 탭이
 무엇을 깔아야 하는지 말합니다.
 
-Windows에 OCR 언어를 더하려면 관리자 권한 Windows PowerShell에서 다음을 실행합니다(한국어 예시이며, 다른 언어는 `Get-WindowsCapability -Online | Where-Object { $_.Name -Like 'Language.OCR*' }`로 볼 수 있습니다): `Get-WindowsCapability -Online | Where-Object { $_.Name -Like 'Language.OCR*ko-KR*' } | Add-WindowsCapability -Online`
+Windows에 OCR 언어를 더하려면 관리자 권한 Windows PowerShell에서 다음을
+실행합니다. 아래는 한국어를 더하는 예시입니다. 첫 줄이 다른 언어 목록을
+보여 주며, 각 이름에 든 언어 태그를 `ko-KR` 자리에 넣으면 됩니다.
+
+```powershell
+Get-WindowsCapability -Online | Where-Object { $_.Name -Like 'Language.OCR*' }
+Get-WindowsCapability -Online | Where-Object { $_.Name -Like 'Language.OCR*ko-KR*' } | Add-WindowsCapability -Online
+```
 
 인식 품질은 같지 않습니다. 같은 한국어 페이지에서 Vision이 읽은 낱말 8개 중
 tesseract는 7개를 찾았습니다. 매칭에는 충분하지만 — 한글 사이 공백을 무시하고

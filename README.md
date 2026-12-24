@@ -579,7 +579,14 @@ an extension is installed, so tsuburu decodes those pages itself. A decoder has 
 tesseract because hitomi serves AVIF, which leptonica cannot read. When either
 is missing the Settings tab says which one.
 
-To add a Windows OCR language, run this in Windows PowerShell as administrator (Korean shown; `Get-WindowsCapability -Online | Where-Object { $_.Name -Like 'Language.OCR*' }` lists the others): `Get-WindowsCapability -Online | Where-Object { $_.Name -Like 'Language.OCR*ko-KR*' } | Add-WindowsCapability -Online`.
+To add a Windows OCR language, run this in Windows PowerShell as
+administrator. It adds Korean; the first line lists the others, and the
+language tag in each name goes in place of `ko-KR`:
+
+```powershell
+Get-WindowsCapability -Online | Where-Object { $_.Name -Like 'Language.OCR*' }
+Get-WindowsCapability -Online | Where-Object { $_.Name -Like 'Language.OCR*ko-KR*' } | Add-WindowsCapability -Online
+```
 
 Recognition is not equally good everywhere: against Vision's reading of a
 Korean page, tesseract found 7 of the 8 words — enough for matching, which
