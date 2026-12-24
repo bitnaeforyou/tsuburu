@@ -27,12 +27,25 @@ async fn assert_get(app: &Router, uri: &str, status: StatusCode, body: Value) {
     assert_eq!(get(app, uri).await, (status, body), "GET {uri}");
 }
 
-/// Takes out a field whose value is the clock's, after checking it is a
-/// number of seconds.
-fn without_time(mut row: Value, field: &str) -> Value {
+/// Checks that a taken-out value has the kind the field should hold.
+type IsKind = fn(&Value) -> bool;
+
+/// Takes out a field whose value is the clock's, the build's or a score's,
+/// after checking it has the expected kind.
+fn without(mut row: Value, field: &str, is_kind: IsKind) -> Value {
     let taken = row.as_object_mut().unwrap().remove(field);
-    assert!(taken.as_ref().is_some_and(Value::is_u64), "{field}: {taken:?}");
+    assert!(taken.as_ref().is_some_and(is_kind), "{field}: {taken:?}");
     row
+}
+
+/// Takes out the volatile fields of the first item of `list` in `body`.
+fn without_in_first(mut body: Value, list: &str, fields: &[(&str, IsKind)]) -> Value {
+    let mut item = body[list][0].take();
+    for (field, is_kind) in fields {
+        item = without(item, field, *is_kind);
+    }
+    body[list][0] = item;
+    body
 }
 
 const SHARD: &str = "dialogue-1-2-0123456789abcdef.tsd";
@@ -191,15 +204,19 @@ async fn the_library_answers_with_what_was_put_in_it() {
     });
     let (status, body) = get(&app, "/api/favorites").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(without_time(body["items"][0].clone(), "added_at"), row);
-    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        without_in_first(body, "items", &[("added_at", Value::is_u64)]),
+        json!({ "items": [row] })
+    );
 
     let (status, body) = get(&app, "/api/history").await;
     assert_eq!(status, StatusCode::OK);
     let mut history = row.clone();
     history["last_page"] = json!(3);
-    assert_eq!(without_time(body["items"][0].clone(), "last_seen_at"), history);
-    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        without_in_first(body, "items", &[("last_seen_at", Value::is_u64)]),
+        json!({ "items": [history] })
+    );
 
     assert_get(&app, "/api/folders", StatusCode::OK, json!([{ "name": "shelf", "works": 0 }]))
         .await;
@@ -243,28 +260,49 @@ async fn the_dialogue_index_answers_with_what_was_put_in_it() {
     }
     assert_get(&app, "/api/dialogue/status", StatusCode::OK, status_body).await;
 
-    let (status, body) = get(&app, "/api/dialogue/search?q=구급차").await;
+    // "구급차", percent-encoded as the interface sends it.
+    let (status, body) = get(&app, "/api/dialogue/search?q=%EA%B5%AC%EA%B8%89%EC%B0%A8").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["total"], 1);
-    assert_eq!(body["reachable"], 1);
-    assert_eq!(body["counts"], counts);
-    assert_eq!(body["narrowed"], false);
-    let hit = &body["hits"][0];
     assert_eq!(
-        (&hit["gallery_id"], &hit["page"], &hit["exact"]),
-        (&json!(5), &json!(0), &json!(true))
+        without_in_first(body, "hits", &[("score", Value::is_number)]),
+        json!({
+            "hits": [{
+                "gallery_id": 5,
+                "page": 0,
+                "exact": true,
+                "snippet": ["구급차라도 부르는 게 좋겠어요"],
+            }],
+            "total": 1,
+            "reachable": 1,
+            "counts": counts,
+            "narrowed": false,
+        })
     );
-    assert_eq!(hit["snippet"], json!(["구급차라도 부르는 게 좋겠어요"]));
-    assert!(hit["score"].is_number(), "{hit}");
 
     let (status, body) = get(&app, "/api/dialogue/stored?reading_only=false").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!((&body["total"], &body["vectors"]), (&json!(1), &json!(0)));
-    assert!(body["bytes"].is_u64(), "{body}");
-    let item = &body["items"][0];
+    let body = without(
+        without_in_first(
+            body,
+            "items",
+            &[("bytes", Value::is_u64), ("finished_at", Value::is_u64)],
+        ),
+        "bytes",
+        Value::is_u64,
+    );
     assert_eq!(
-        (&item["id"], &item["pages"], &item["lines"], &item["from_reading"], &item["imported"]),
-        (&json!(5), &json!(1), &json!(1), &json!(false), &json!(false))
+        body,
+        json!({
+            "items": [{
+                "id": 5,
+                "pages": 1,
+                "lines": 1,
+                "from_reading": false,
+                "imported": false,
+            }],
+            "total": 1,
+            "vectors": 0,
+        })
     );
 
     assert_get(
@@ -348,12 +386,13 @@ async fn platform_and_build_answers_keep_their_shape() {
     let fixture = Fixture::new().await;
     let app = app(fixture.bare());
 
-    let (status, body) = get(&app, "/api/model").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["supported"], false);
-    assert!(body["state"].is_string(), "{body}");
-    assert!(body["kept"].is_boolean(), "{body}");
-    assert!(body["bytes"].is_u64(), "{body}");
+    assert_get(
+        &app,
+        "/api/model",
+        StatusCode::OK,
+        json!({ "state": "off", "kept": false, "bytes": 0, "supported": false }),
+    )
+    .await;
 
     let (status, body) = get(&app, "/api/update").await;
     assert_eq!(status, StatusCode::OK);

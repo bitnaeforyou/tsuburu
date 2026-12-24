@@ -348,6 +348,11 @@ mod tests {
     use super::*;
     use tsuburu_fetch::FetchConfig;
 
+    /// `available()` proves the runner has no folder only where a model
+    /// server is published (macOS, Linux x86_64, Windows); elsewhere it is
+    /// false anyway, and `wanted()` fails only if the data directory holds
+    /// `model/wanted`. What catches a runner handed the data directory there
+    /// is the guard that only `boot.rs` looks the data directory up.
     #[test]
     fn a_new_state_has_a_model_with_nowhere_to_keep_it() {
         let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());

@@ -1,9 +1,14 @@
-//! Every path the router serves, and the methods it takes on each.
+//! Every path listed here, and the methods the router takes on each.
 //!
-//! Only methods a path does not take are sent: those are answered by the
-//! router with 405 and never reach a handler, so nothing here downloads,
-//! hands over or deletes anything. The `Allow` header of that answer names
-//! the methods that are taken, which pins them without sending one.
+//! axum cannot list its routes at run time, so a route added to the router
+//! but not to this table goes unnoticed here; the per-step diff of `lib.rs`
+//! is the guard for additions.
+//!
+//! Only PATCH is sent. No route registers it, so the router answers it with
+//! 405 before any handler runs, even if this table goes stale; nothing here
+//! downloads, hands over or deletes anything. The `Allow` header of that
+//! answer names the methods that are taken, which pins them without sending
+//! one.
 
 #[allow(dead_code, reason = "each test binary uses a different part of the fixture")]
 mod support;
@@ -77,8 +82,9 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/tn/wide/abc.webp", &["GET"]),
 ];
 
-const METHODS: [Method; 5] =
-    [Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::PATCH];
+/// No route registers it: `lib.rs` builds routes from get, post, put and
+/// delete alone.
+const PROBE: Method = Method::PATCH;
 
 /// What a 405 says is allowed. axum answers HEAD wherever it answers GET.
 fn allowed(methods: &[&str]) -> BTreeSet<String> {
@@ -90,25 +96,23 @@ fn allowed(methods: &[&str]) -> BTreeSet<String> {
 }
 
 #[tokio::test]
-async fn every_route_refuses_the_methods_it_does_not_take_and_names_the_ones_it_does() {
+async fn every_route_refuses_patch_and_names_the_methods_it_takes() {
     let fixture = Fixture::new().await;
     let app = app(fixture.bare());
     assert_eq!(ROUTES.len(), 60);
     for (path, methods) in ROUTES {
-        for method in METHODS.iter().filter(|m| !methods.contains(&m.as_str())) {
-            let reply = send(&app, method.clone(), path).await;
-            assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
-            let allow: BTreeSet<String> = reply
-                .headers
-                .get(header::ALLOW)
-                .unwrap_or_else(|| panic!("{method} {path}: no Allow header"))
-                .to_str()
-                .unwrap()
-                .split(',')
-                .map(|m| m.trim().to_string())
-                .collect();
-            assert_eq!(allow, allowed(methods), "{method} {path}");
-        }
+        let reply = send(&app, PROBE, path).await;
+        assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED, "{path}");
+        let allow: BTreeSet<String> = reply
+            .headers
+            .get(header::ALLOW)
+            .unwrap_or_else(|| panic!("{path}: no Allow header"))
+            .to_str()
+            .unwrap()
+            .split(',')
+            .map(|m| m.trim().to_string())
+            .collect();
+        assert_eq!(allow, allowed(methods), "{path}");
     }
 }
 
@@ -116,7 +120,7 @@ async fn every_route_refuses_the_methods_it_does_not_take_and_names_the_ones_it_
 async fn a_path_that_is_not_routed_is_not_refused_by_method() {
     let fixture = Fixture::new().await;
     let app = app(fixture.bare());
-    for method in [Method::PATCH, Method::GET] {
+    for method in [PROBE, Method::GET] {
         let reply = send(&app, method.clone(), "/api/no-such-route").await;
         assert_ne!(reply.status, StatusCode::METHOD_NOT_ALLOWED, "{method}");
         assert!(reply.headers.get(header::ALLOW).is_none(), "{method}");

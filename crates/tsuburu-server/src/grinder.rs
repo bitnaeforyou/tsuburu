@@ -753,7 +753,18 @@ mod tests {
 
     #[test]
     fn settings_are_written_in_the_format_the_index_holds() {
-        assert_eq!(serde_json::to_string(&GrinderSettings::default()).unwrap(), DEFAULT_SETTINGS);
+        let settings = GrinderSettings {
+            enabled: true,
+            language: "japanese".into(),
+            kinds: vec!["manga".into()],
+            bytes_per_second: 1024,
+            reindex_imported: true,
+            read_indexing: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&settings).unwrap(),
+            r#"{"enabled":true,"language":"japanese","kinds":["manga"],"bytes_per_second":1024,"reindex_imported":true,"read_indexing":false}"#
+        );
     }
 
     #[test]

@@ -3,10 +3,11 @@
 //!
 //! The shell (`mobile/src-tauri`) is outside the workspace, so nothing here
 //! builds it; this file breaks instead when a name it uses moves or changes
-//! shape. Nothing is started: the boot future is built and dropped without
-//! being polled, and the closures are only type-checked. The shell's
+//! shape. Nothing is started: `boot::assemble` is named as a function item
+//! and never called, and the closures are only type-checked. The shell's
 //! `tsuburu_host::note_machine` exists on Android alone and is not named here.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use axum::Router;
@@ -15,10 +16,18 @@ use tsuburu_server::guard::{AllowedHosts, Reach};
 use tsuburu_server::launch_key::LaunchKey;
 use tsuburu_server::{AppState, router, router_with_allowed_hosts};
 
+/// Pins the argument and output of `boot::assemble` without calling it, so
+/// no store is opened whatever shape the function takes.
+fn boots<F, Fut>(_: F)
+where
+    F: Fn(tsuburu_hitomi::Config) -> Fut,
+    Fut: Future<Output = Result<Arc<AppState>, BootError>>,
+{
+}
+
 #[test]
 fn what_the_shell_names_still_compiles() {
-    let assembled = boot::assemble(tsuburu_hitomi::Config::default());
-    drop(assembled);
+    boots(boot::assemble);
     let _opened = |assembled: Result<Arc<AppState>, BootError>| -> Result<Router, String> {
         let state = assembled.map_err(|e| e.to_string())?;
         Ok(router(Arc::clone(&state), Reach::ThisMachine))
