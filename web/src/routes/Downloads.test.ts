@@ -273,7 +273,7 @@ describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s inter
   test('says back what was not a number as typed', async () => {
     const { screen } = await opened()
     const box = screen.getByLabelText(t('downloads.byNumber'))
-    await fireEvent.input(box, { target: { value: `4200001 ${KOREAN}` } })
+    await fireEvent.input(box, { target: { value: `${STARTING[0].id} ${KOREAN}` } })
     await fireEvent.submit(box.closest('form')!)
     await pass()
     const status = screen.container.querySelector('.started')!
