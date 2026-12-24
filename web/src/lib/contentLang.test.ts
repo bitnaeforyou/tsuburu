@@ -4,7 +4,10 @@
 /// the interface is in. Every fixture is placeholder text, and nothing
 /// reaches the network.
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { tick } from 'svelte'
+import { compile } from 'svelte/compiler'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/svelte'
 import type * as api from './api'
@@ -87,9 +90,12 @@ vi.mock('./api', async (importOriginal) => {
     }),
     keywords: async (id: number) => ({
       id,
-      words: [KOREAN, JAPANESE, LATIN].map((word) => ({ word, score: 1 })),
+      words: [KOREAN, JAPANESE, HAN, LATIN].map((word) => ({ word, score: 1 })),
     }),
-    nearWorks: async () => [{ id: 1, score: 1, shared: ['친구에게', '고백하는'] }],
+    nearWorks: async () => [
+      { id: 1, score: 1, shared: ['친구에게', '고백하는'] },
+      { id: 2, score: 1, shared: [HAN] },
+    ],
   }
 })
 
@@ -234,13 +240,21 @@ describe.each(['en', 'ko', 'ja'] as const)('under the %s interface', (locale) =>
     expect(contentLangOf(screen.container.querySelector('header h1'))).toBe(tag)
   })
 
-  test('the keywords and the words a near work shares', async () => {
-    const screen = render(Gallery, { id: 3 })
+  // Script first, then the language of the work on screen, so Han and Latin
+  // words take the work's tag.
+  test.each([
+    { id: 2, words: ['ko', 'ja', 'ja', 'ja'], shared: ['ko', 'ja'] },
+    { id: 3, words: ['ko', 'ja', 'en', 'en'], shared: ['ko', 'en'] },
+    { id: 4, words: ['ko', 'ja', null, null], shared: ['ko', null] },
+  ])('the keywords and the words near works share on work $id', async ({ id, words, shared }) => {
+    const screen = render(Gallery, { id })
     await settle()
-    const words = [...screen.container.querySelectorAll('.keywords a')]
-    expect(words.map(contentLangOf)).toEqual(['ko', 'ja', null])
-    expect(contentLangOf(screen.container.querySelector('.near .shared'))).toBe('ko')
+    const chips = [...screen.container.querySelectorAll('.keywords a')]
+    expect(chips.map(contentLangOf)).toEqual(words)
+    const lines = [...screen.container.querySelectorAll('.near .shared')]
+    expect(lines.map(contentLangOf)).toEqual(shared)
   })
+
 
   test.each([
     { word: KOREAN, tag: 'ko' },
@@ -251,4 +265,14 @@ describe.each(['en', 'ko', 'ja'] as const)('under the %s interface', (locale) =>
     await settle()
     expect(contentLangOf(screen.container.querySelector('main h1'))).toBe(tag)
   })
+})
+
+// jsdom lays nothing out, so the rule itself is read from the compiled
+// component: without it a long Hangul chip under keep-all is as wide as
+// the whole word and can push the row past a phone's width.
+test('a keyword chip can break anywhere', () => {
+  const source = readFileSync(join(process.cwd(), 'src', 'routes', 'Gallery.svelte'), 'utf8')
+  const { css } = compile(source, { filename: 'Gallery.svelte', css: 'external' })
+  const chip = css?.code.match(/\.keywords(?:\.svelte-[\w-]+)? a(?::where\(\.svelte-[\w-]+\))?\s*\{([^}]*)\}/)
+  expect(chip?.[1]).toMatch(/overflow-wrap:\s*anywhere/)
 })

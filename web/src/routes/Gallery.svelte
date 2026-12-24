@@ -452,7 +452,7 @@
       <p class="keywords">
         <span class="muted">{t('keyword.title')}</span>
         {#each keywords as keyword (keyword.word)}
-          <a class="content-lang" href={toKeyword(keyword.word)} lang={contentTag(keyword.word)}>{keyword.word}</a>
+          <a class="content-lang" href={toKeyword(keyword.word)} lang={contentTag(keyword.word, gallery.language)}>{keyword.word}</a>
         {/each}
       </p>
     {/if}
@@ -464,7 +464,7 @@
           {#each near as other (other.id)}
             <div>
               <Card id={other.id} level={3} />
-              <p class="shared content-lang" lang={contentTag(other.shared.join(' · '))}>{other.shared.join(' · ')}</p>
+              <p class="shared content-lang" lang={contentTag(other.shared.join(' · '), gallery.language)}>{other.shared.join(' · ')}</p>
             </div>
           {/each}
         </Grid>
@@ -742,6 +742,9 @@
     border: 1px solid var(--edge);
     border-radius: 999px;
     padding: 0.1rem 0.55rem;
+    /* A chip is a flex item whose minimum width is its longest unbreakable
+       run; a long Hangul word under keep-all would widen the row. */
+    overflow-wrap: anywhere;
   }
 
   .near {

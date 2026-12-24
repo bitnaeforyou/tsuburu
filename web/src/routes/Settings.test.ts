@@ -4,7 +4,7 @@ import { tick } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render } from '@testing-library/svelte'
 import { ApiError } from '../lib/api'
-import { number, t } from '../lib/i18n.svelte'
+import { i18n, number, t } from '../lib/i18n.svelte'
 import Settings from './Settings.svelte'
 
 /// Stands in for `PUT /api/home`: answers with what it was sent.
@@ -551,23 +551,42 @@ describe('the other Settings controls say why they failed', () => {
 // The title is a work's own text inside an interface sentence, so it says
 // its script: a Korean title under the Japanese interface breaks at spaces.
 describe('the work being indexed', () => {
+  const indexingStatus = (title: string) => ({
+    supported: true,
+    recognition: true,
+    status: {
+      running: true,
+      current: 1,
+      current_title: title,
+      pages_per_second: 1,
+      last_error: null,
+      galleries_this_session: 0,
+    },
+  })
+
+  // A block body loses its leading whitespace, so the separator before the
+  // title has to stay in an expression for the line to read as it did.
+  test.each(['en', 'ko', 'ja'] as const)('keeps the spaced dash before the title in %s', async (locale) => {
+    const title = '친구에게 고백하는 이야기'
+    i18n.set(locale)
+    indexing.status = indexingStatus(title)
+    try {
+      const screen = render(Settings)
+      await settle()
+      const line = screen.getByText(title).parentElement?.textContent?.replace(/\s+/g, ' ')
+      expect(line).toContain(`${t('dialogue.indexingNow', { id: 1 })} — ${title} · `)
+    } finally {
+      indexing.status = null
+      i18n.set('en')
+    }
+  })
+
   test.each([
     { title: '친구에게 고백하는 이야기', tag: 'ko' },
     { title: 'プレースホルダーの題', tag: 'ja' },
     { title: 'A placeholder title', tag: null },
   ])('marks a title in $tag', async ({ title, tag }) => {
-    indexing.status = {
-      supported: true,
-      recognition: true,
-      status: {
-        running: true,
-        current: 1,
-        current_title: title,
-        pages_per_second: 1,
-        last_error: null,
-        galleries_this_session: 0,
-      },
-    }
+    indexing.status = indexingStatus(title)
     try {
       const screen = render(Settings)
       await settle()
