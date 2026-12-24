@@ -137,21 +137,26 @@ tag_hides_paths() {
 # differ. Any other spelling (a trailing space, a CR, `./`, `literal:`) is a
 # difference too: filter-repo might read it otherwise than this script.
 check_hidden_list() {
-  local listed="$work/hidden-listed" expected="$work/hidden-expected" extra missing line
+  local listed="$work/hidden-listed" expected="$work/hidden-expected" duplicates extra missing line
   git show "refs/tags/$tag^{commit}:$hidden_paths_file" > "$work/hidden-paths" || return 1
   awk '!/^#/ && $0 != ""' "$work/hidden-paths" | LC_ALL=C sort > "$listed"
   printf '%s\n' "${mirror_hidden_paths[@]}" | LC_ALL=C sort > "$expected"
   cmp -s "$listed" "$expected" && return 0
-  extra="$(LC_ALL=C comm -23 "$listed" "$expected")"
-  missing="$(LC_ALL=C comm -13 "$listed" "$expected")"
+  # comm pairs a spare copy with nothing, so duplicates are taken out first
+  # and named as such rather than as an extra line.
+  duplicates="$(LC_ALL=C uniq -d "$listed")"
+  extra="$(LC_ALL=C uniq "$listed" | LC_ALL=C comm -23 - "$expected")"
+  missing="$(LC_ALL=C uniq "$listed" | LC_ALL=C comm -13 - "$expected")"
   echo "$hidden_paths_file in $tag does not list what this script expects the mirror to drop." >&2
+  [ -z "$duplicates" ] || printf '%s\n' "$duplicates" | while IFS= read -r line; do
+    printf '  listed more than once: %q\n' "$line" >&2
+  done
   [ -z "$extra" ] || printf '%s\n' "$extra" | while IFS= read -r line; do
     printf '  listed there, not here: %q\n' "$line" >&2
   done
   [ -z "$missing" ] || printf '%s\n' "$missing" | while IFS= read -r line; do
     printf '  expected here, not listed there: %q\n' "$line" >&2
   done
-  [ -n "$extra$missing" ] || echo "  a line is listed more than once" >&2
   echo "Change mirror_hidden_paths in tools/publish-release.sh and the list together, reviewed." >&2
   return 1
 }
@@ -160,10 +165,18 @@ check_hidden_list() {
 # dropped, the tree the mirror's copy of such a tag holds. Built in a scratch
 # index, so the checkout's own index and work tree are not touched.
 mirrored_tree() {
-  local index="$work/mirror-index"
+  local index="$work/mirror-index" left
   GIT_INDEX_FILE="$index" git read-tree "refs/tags/$tag^{tree}" || return 1
   GIT_INDEX_FILE="$index" GIT_LITERAL_PATHSPECS=1 \
     git rm -r -q -f --cached --ignore-unmatch -- "${mirror_hidden_paths[@]}" > /dev/null || return 1
+  # git rm skips paths outside a sparse checkout without a word, which would
+  # leave them in and make the whole tree look like the filtered one.
+  left="$(GIT_INDEX_FILE="$index" GIT_LITERAL_PATHSPECS=1 git ls-files -- "${mirror_hidden_paths[@]}")" || return 1
+  [ -z "$left" ] || {
+    echo "the scratch index for $tag still holds paths the mirror drops (is this checkout sparse?):" >&2
+    printf '%s\n' "$left" | head -n 5 | sed 's/^/  /' >&2
+    return 1
+  }
   GIT_INDEX_FILE="$index" git write-tree
 }
 
@@ -338,8 +351,11 @@ unattested_notice() {
 }
 
 # Sourced, this only defines the functions above, for the dry runs in
-# tools/testdata.
-[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+# tools/testdata and the Mirror workflow's list check.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+  echo "publish-release.sh was sourced: functions defined, nothing signed or published" >&2
+  return 0
+fi
 
 tag="${1:?usage: publish-release.sh <tag> <owner/repo>}"
 repo="${2:?usage: publish-release.sh <tag> <owner/repo>}"
