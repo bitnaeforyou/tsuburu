@@ -1,15 +1,9 @@
 <script module lang="ts">
   /// Set once the reader has been told, so it is said the first time only.
   export const READ_HINT_SHOWN = 'tsuburu.readHint.shown'
-  /// How often to look whether the page on screen has been read. Recognition
-  /// runs beside the reader and takes a few seconds a page.
-  export const POLL_MS = 5000
-  /// How long to keep looking. A work whose pages carry no text never
-  /// produces any, and asking for ever would be a request every few seconds
-  /// for as long as the reader is open.
-  const PATIENCE_MS = 3 * 60_000
-  /// Newest first, so the work being read is at the top once it has text.
-  const NEWEST = 5
+  /// How long the line stays over the page. It says something worth knowing
+  /// once, not something to act on, so it gets out of the way by itself.
+  export const SHOWN_MS = 8000
 </script>
 
 <script lang="ts">
@@ -19,63 +13,82 @@
 
   let { id }: { id: number } = $props()
 
+  /// Already said on an earlier visit: nothing to watch, nothing to render.
+  const said = kept(READ_HINT_SHOWN) === 'yes'
   let shown = $state(false)
 
-  function pagesOf(rows: api.Stored[], gallery: number): number {
-    return rows.find((row) => row.id === gallery)?.pages ?? 0
-  }
-
-  async function readPages(gallery: number): Promise<number> {
-    return pagesOf((await api.stored(false, NEWEST)).items, gallery)
-  }
-
   // Nothing tells a reader that reading is what fills dialogue search, so
-  // the first time it does, it says so - and never again.
+  // the first reader screen where it does says so - and none after it.
+  //
+  // One status read on the way in and nothing after: whether one particular
+  // page has been filed yet is only answered by scanning the whole store,
+  // which is not worth doing beside a reader loading images.
   $effect(() => {
-    const gallery = id
+    void id
+    shown = false
     if (kept(READ_HINT_SHOWN) === 'yes') return
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
 
-    async function watch() {
-      const status = await api.dialogueStatus()
-      if (stopped || !status.recognition || !status.settings?.read_indexing) return
-      const before = await readPages(gallery)
-      const until = Date.now() + PATIENCE_MS
-      const next = async () => {
-        if (stopped || Date.now() > until) return
-        if ((await readPages(gallery)) > before && !stopped) {
-          keep(READ_HINT_SHOWN, 'yes')
-          shown = true
-          return
-        }
-        timer = setTimeout(() => void next().catch(quiet), POLL_MS)
-      }
-      timer = setTimeout(() => void next().catch(quiet), POLL_MS)
+    // Spent only when it can be seen: a window in the background has nobody
+    // to tell.
+    const show = () => {
+      if (stopped || document.visibilityState !== 'visible') return
+      document.removeEventListener('visibilitychange', show)
+      keep(READ_HINT_SHOWN, 'yes')
+      shown = true
+      timer = setTimeout(() => (shown = false), SHOWN_MS)
     }
 
-    // A hint that cannot be worked out is simply not given.
-    const quiet = (cause: unknown) => console.debug('the reader hint gave up', cause)
-    void watch().catch(quiet)
+    api
+      .dialogueStatus()
+      .then((status) => {
+        if (stopped || !status.recognition || !status.settings?.read_indexing) return
+        if (document.visibilityState === 'visible') show()
+        else document.addEventListener('visibilitychange', show)
+      })
+      // A hint that cannot be worked out is simply not given.
+      .catch((cause: unknown) => console.debug('the reader hint gave up', cause))
+
     return () => {
       stopped = true
       clearTimeout(timer)
+      document.removeEventListener('visibilitychange', show)
     }
   })
 </script>
 
-<!-- In the page from the start: a live region has to be there before its
-     text changes, or the change is not announced. -->
-<p class="said" class:quiet={!shown} role="status">{shown ? t('reader.dialogueRead') : ''}</p>
+<!-- Fixed over the reader rather than in its flow, so saying it never moves
+     the page being read, and it is on screen in every layout. In the page
+     from the start: a live region has to be there before its text changes,
+     or the change is not announced. -->
+{#if !said}
+  <p class="said" class:quiet={!shown} role="status">{shown ? t('reader.dialogueRead') : ''}</p>
+{/if}
 
 <style>
   .said {
-    margin: 0.5rem 0 0;
+    position: fixed;
+    inset-inline: 0;
+    bottom: calc(1rem + var(--safe-bottom));
+    z-index: 7;
+    width: fit-content;
+    max-width: min(32rem, calc(100% - 2 * var(--gutter)));
+    margin: 0 auto;
+    padding: 0.5rem 0.9rem;
     color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
     font-size: var(--text-sm);
     text-align: center;
+    text-wrap: pretty;
+    /* Taps on the page under it still turn the page. */
+    pointer-events: none;
   }
   .said.quiet {
-    margin: 0;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
   }
 </style>

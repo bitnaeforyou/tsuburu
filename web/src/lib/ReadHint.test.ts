@@ -3,21 +3,24 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { render } from '@testing-library/svelte'
 import { t } from './i18n.svelte'
-import type { DialogueStatus, Stored } from './api'
-import ReadHint, { READ_HINT_SHOWN, POLL_MS } from './ReadHint.svelte'
+import type { DialogueStatus } from './api'
+import ReadHint, { READ_HINT_SHOWN, SHOWN_MS } from './ReadHint.svelte'
 
 const server = vi.hoisted(() => ({
   status: null as unknown as DialogueStatus,
-  stored: [] as Stored[],
   asked: 0,
+  stored: 0,
 }))
 
 vi.mock('./api', async (original) => ({
   ...(await original<typeof import('./api')>()),
-  dialogueStatus: async () => server.status,
-  stored: async () => {
+  dialogueStatus: async () => {
     server.asked += 1
-    return { items: server.stored, total: server.stored.length, bytes: 0, vectors: 0 }
+    return server.status
+  },
+  stored: async () => {
+    server.stored += 1
+    return { items: [], total: 0, bytes: 0, vectors: 0 }
   },
 }))
 
@@ -30,75 +33,97 @@ const settings = (readIndexing: boolean) => ({
   read_indexing: readIndexing,
 })
 
-const row = (id: number, pages: number): Stored => ({
-  id,
-  pages,
-  lines: pages * 3,
-  bytes: 0,
-  finished_at: 1,
-  from_reading: true,
-  imported: false,
-})
+let visibility: DocumentVisibilityState = 'visible'
 
 beforeEach(() => {
   vi.useFakeTimers()
   localStorage.clear()
   server.status = { supported: true, recognition: true, settings: settings(true) }
-  server.stored = []
   server.asked = 0
+  server.stored = 0
+  visibility = 'visible'
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
 })
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 const hint = () => t('reader.dialogueRead')
 
 describe('the reader hint', () => {
-  test('says so once a page of this work has been read', async () => {
+  test('says so where the pages read here are recognised, and remembers it was said', async () => {
     const screen = render(ReadHint, { id: 42 })
-    await vi.advanceTimersByTimeAsync(POLL_MS)
-    expect(screen.getByRole('status')).toHaveTextContent('')
-    server.stored = [row(42, 1)]
-    await vi.advanceTimersByTimeAsync(POLL_MS)
+    await vi.advanceTimersByTimeAsync(0)
     expect(screen.getByRole('status')).toHaveTextContent(hint())
     expect(localStorage.getItem(READ_HINT_SHOWN)).toBe('yes')
   })
 
-  test('does not take a page read before for one read now', async () => {
-    server.stored = [row(42, 3)]
+  test('asks the status once and never scans the store', async () => {
     const screen = render(ReadHint, { id: 42 })
-    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
-    expect(screen.getByRole('status')).toHaveTextContent('')
-    server.stored = [row(42, 4)]
-    await vi.advanceTimersByTimeAsync(POLL_MS)
+    await vi.advanceTimersByTimeAsync(SHOWN_MS * 30)
+    screen.rerender({ id: 42 })
+    await vi.advanceTimersByTimeAsync(SHOWN_MS * 30)
+    expect(server.asked).toBe(1)
+    expect(server.stored).toBe(0)
+  })
+
+  test('gets out of the way by itself', async () => {
+    const screen = render(ReadHint, { id: 42 })
+    await vi.advanceTimersByTimeAsync(0)
     expect(screen.getByRole('status')).toHaveTextContent(hint())
-  })
-
-  test('does not take another work for this one', async () => {
-    const screen = render(ReadHint, { id: 42 })
-    server.stored = [row(7, 2)]
-    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+    await vi.advanceTimersByTimeAsync(SHOWN_MS)
     expect(screen.getByRole('status')).toHaveTextContent('')
   })
 
-  test('is said only once', async () => {
+  test('is said only once, and renders nothing after', async () => {
     localStorage.setItem(READ_HINT_SHOWN, 'yes')
-    server.stored = []
     const screen = render(ReadHint, { id: 42 })
-    server.stored = [row(42, 1)]
-    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
-    expect(screen.getByRole('status')).toHaveTextContent('')
+    await vi.advanceTimersByTimeAsync(SHOWN_MS)
+    expect(screen.queryByRole('status')).toBeNull()
     expect(server.asked).toBe(0)
+  })
+
+  test('leaving before the status answers says nothing and spends nothing', async () => {
+    const screen = render(ReadHint, { id: 42 })
+    screen.unmount()
+    await vi.advanceTimersByTimeAsync(SHOWN_MS)
+    expect(localStorage.getItem(READ_HINT_SHOWN)).toBeNull()
+  })
+
+  test('waits for a window in the background to come back before it is spent', async () => {
+    visibility = 'hidden'
+    const screen = render(ReadHint, { id: 42 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByRole('status')).toHaveTextContent('')
+    expect(localStorage.getItem(READ_HINT_SHOWN)).toBeNull()
+    visibility = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByRole('status')).toHaveTextContent(hint())
+    expect(localStorage.getItem(READ_HINT_SHOWN)).toBe('yes')
+  })
+
+  test('leaving while the window is in the background spends nothing later', async () => {
+    visibility = 'hidden'
+    const screen = render(ReadHint, { id: 42 })
+    await vi.advanceTimersByTimeAsync(0)
+    screen.unmount()
+    visibility = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(localStorage.getItem(READ_HINT_SHOWN)).toBeNull()
   })
 
   test.each([
     ['this device cannot read pages', { supported: true, recognition: false }],
     ['reading is switched off', { supported: true, recognition: true, settings: settings(false) }],
-  ])('asks nothing when %s', async (_name, status) => {
+  ])('says nothing when %s', async (_name, status) => {
     server.status = status as DialogueStatus
-    render(ReadHint, { id: 42 })
-    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
-    expect(server.asked).toBe(0)
+    const screen = render(ReadHint, { id: 42 })
+    await vi.advanceTimersByTimeAsync(SHOWN_MS)
+    expect(screen.getByRole('status')).toHaveTextContent('')
+    expect(localStorage.getItem(READ_HINT_SHOWN)).toBeNull()
   })
 })

@@ -46,11 +46,13 @@ describe('the first-run strip', () => {
     expect(onpick).toHaveBeenCalledWith(first.query)
   })
 
-  test('closing it puts it away for good', async () => {
-    const screen = render(FirstRun, { onpick: () => {} })
+  test('closing it puts it away for good, and says so', async () => {
+    const onclose = vi.fn()
+    const screen = render(FirstRun, { onpick: () => {}, onclose })
     await fireEvent.click(await screen.findByRole('button', { name: t('firstRun.close') }))
     expect(screen.queryByRole('button', { name: t('firstRun.close') })).toBeNull()
     expect(localStorage.getItem(FIRST_RUN_OVER)).toBe('yes')
+    expect(onclose).toHaveBeenCalledOnce()
   })
 
   test('is not shown once a first search was made', () => {
@@ -78,5 +80,12 @@ test('is not shown to a reader with reading history', async () => {
   read.note(1, 2, 10)
   const screen = render(FirstRun, { onpick: () => {} })
   await waitFor(() => expect(screen.queryByRole('button', { name: t('firstRun.close') })).toBeNull())
+  read.forget()
+})
+
+test('is not shown to a reader with reading history, on this start or the next', async () => {
+  read.note(1, 2, 10)
+  render(FirstRun, { onpick: () => {} })
+  await waitFor(() => expect(localStorage.getItem(FIRST_RUN_OVER)).toBe('yes'))
   read.forget()
 })

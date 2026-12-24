@@ -7,10 +7,15 @@ import { preferred, remember } from '../lib/preferences'
 import { forget } from '../lib/results.svelte'
 import { defaultSearch, parse, type SearchState } from '../lib/router'
 import { FIRST_RUN_OVER } from '../lib/firstRun'
+import { built, stub } from '../testing/CorpusOfferStub.svelte'
 import Search from './Search.svelte'
 
 const asked = vi.hoisted(() => ({ search: vi.fn(), dialogue: vi.fn(), local: vi.fn() }))
-const index = vi.hoisted(() => ({ done: 5, recognition: true }))
+const index = vi.hoisted(() => ({
+  done: 5,
+  recognition: true,
+  status: 'answers' as 'answers' | 'pending' | 'fails',
+}))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/SearchBar.svelte', () => ({ default: () => {} }))
@@ -22,17 +27,27 @@ vi.mock('../lib/library.svelte', () => ({ library: { load: async () => {} } }))
 vi.mock('../lib/api', async (original) => ({
   ...(await original<typeof import('../lib/api')>()),
   metaStatus: async () => ({ available: true }),
-  dialogueStatus: async () => ({
-    supported: true,
-    recognition: index.recognition,
-    counts: { pending: 0, done: index.done, failed: 0 },
-  }),
+  dialogueStatus: async () => {
+    if (index.status === 'pending') return new Promise(() => {})
+    if (index.status === 'fails') throw new Error('hitomi is slow today')
+    return {
+      supported: true,
+      recognition: index.recognition,
+      counts: { pending: 0, done: index.done, failed: 0 },
+    }
+  },
   search: async (...args: unknown[]) => {
     return asked.search(...args) ?? { ids: [3, 1, 2], terms: [], total: 3, narrowed: false }
   },
   dialogueSearch: async (...args: unknown[]) => {
     asked.dialogue(...args)
-    return { hits: [], total: 0, reachable: 0, counts: { pending: 0, done: 5, failed: 0 }, narrowed: false }
+    return {
+      hits: [],
+      total: 0,
+      reachable: 0,
+      counts: { pending: 0, done: index.done, failed: 0 },
+      narrowed: false,
+    }
   },
   metaSearch: async (...args: unknown[]) => {
     asked.local(...args)
@@ -44,6 +59,8 @@ vi.mock('../lib/api', async (original) => ({
 beforeEach(() => {
   index.done = 5
   index.recognition = true
+  index.status = 'answers'
+  stub.offering = true
   localStorage.clear()
   forget()
   asked.search.mockClear()
@@ -214,6 +231,22 @@ describe('the corpus offer', () => {
     expect(offers(screen)).toEqual([])
   })
 
+  test('stays one panel across searches once asked', async () => {
+    const screen = opened({ scope: 'hitomi', query: 'glasses' })
+    await waitFor(() => expect(offers(screen)).toEqual(['true']))
+    const before = built.count
+    await screen.rerender({ params: { ...defaultSearch, order: 'asc', scope: 'hitomi', query: 'ponytail' } })
+    expect(offers(screen)).toEqual(['true'])
+    await waitFor(() => expect(asked.search).toHaveBeenCalledTimes(2))
+    expect(offers(screen)).toEqual(['true'])
+    expect(built.count).toBe(before)
+  })
+
+  test('is asked once an everywhere search has found something', async () => {
+    const screen = opened({ scope: 'all', query: 'glasses' })
+    await waitFor(() => expect(offers(screen)).toEqual(['true']))
+  })
+
   test('stands beside dialogue results without asking', async () => {
     const screen = opened({ scope: 'dialogue', query: '좋아' })
     await waitFor(() => expect(asked.dialogue).toHaveBeenCalled())
@@ -225,17 +258,69 @@ describe('the dialogue with nothing in it', () => {
   test('explains what it searches and carries the corpus button, instead of an empty result', async () => {
     index.done = 0
     const screen = opened({ scope: 'dialogue', query: '좋아' })
-    expect(await screen.findByText(t('search.dialogueEmptyTitle'))).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: t('search.dialogueEmptyTitle') })).toBeInTheDocument()
     expect(screen.getByText(t('search.dialogueEmpty'))).toBeInTheDocument()
     expect(offers(screen)).toEqual(['false'])
-    expect(asked.dialogue).not.toHaveBeenCalled()
     expect(screen.getByRole('status')).not.toHaveTextContent(t('search.noResultsFor', { query: '좋아' }))
+    expect(control(screen)).toBeNull()
+  })
+
+  test('is read out', async () => {
+    index.done = 0
+    const screen = opened({ scope: 'dialogue', query: '좋아' })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(t('search.dialogueEmptyTitle')))
+  })
+
+  test.each(['pending', 'fails'] as const)(
+    'does not hold a dialogue search back while the status %s',
+    async (status) => {
+      index.status = status
+      index.done = 0
+      const screen = opened({ scope: 'dialogue', query: '좋아' })
+      await waitFor(() => expect(asked.dialogue).toHaveBeenCalled())
+      // The search's own answer says the index is empty.
+      expect(await screen.findByRole('heading', { name: t('search.dialogueEmptyTitle') })).toBeInTheDocument()
+    },
+  )
+
+  test('a search that finds the index filled is believed over an older status', async () => {
+    index.done = 0
+    const screen = opened({ scope: 'dialogue', query: '' })
+    await screen.findByRole('heading', { name: t('search.dialogueEmptyTitle') })
+    index.done = 5
+    await screen.rerender({ params: { ...defaultSearch, order: 'asc', scope: 'dialogue', query: '좋아' } })
+    await waitFor(() => expect(asked.dialogue).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: t('search.dialogueEmptyTitle') })).toBeNull(),
+    )
+  })
+
+  test('asks again when the offer says dialogue came in', async () => {
+    index.done = 0
+    const screen = opened({ scope: 'dialogue', query: '' })
+    await screen.findByRole('heading', { name: t('search.dialogueEmptyTitle') })
+    index.done = 110000
+    await fireEvent.click(screen.getByRole('button', { name: 'stub: corpus ready' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: t('search.dialogueEmptyTitle') })).toBeNull(),
+    )
+  })
+
+  test('asks again on turning to the dialogue', async () => {
+    index.done = 0
+    const screen = opened({ scope: 'hitomi', query: 'glasses' })
+    await waitFor(() => expect(asked.search).toHaveBeenCalled())
+    index.done = 110000
+    await screen.rerender({ params: { ...defaultSearch, order: 'asc', scope: 'dialogue', query: '' } })
+    await waitFor(() => expect(screen.getByRole('status')).toBeInTheDocument())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByRole('heading', { name: t('search.dialogueEmptyTitle') })).toBeNull()
   })
 
   test('says so with an empty box too', async () => {
     index.done = 0
     const screen = opened({ scope: 'dialogue', query: '' })
-    expect(await screen.findByText(t('search.dialogueEmptyTitle'))).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: t('search.dialogueEmptyTitle') })).toBeInTheDocument()
   })
 
   test('says the corpus is the way in where pages are not read', async () => {
@@ -243,6 +328,15 @@ describe('the dialogue with nothing in it', () => {
     index.recognition = false
     const screen = opened({ scope: 'dialogue', query: '' })
     expect(await screen.findByText(t('dialogue.unsupportedPlain'))).toBeInTheDocument()
+  })
+
+  test('does not point at a corpus offer that is not there', async () => {
+    index.done = 0
+    index.recognition = false
+    stub.offering = false
+    const screen = opened({ scope: 'dialogue', query: '' })
+    expect(await screen.findByText(t('search.dialogueNoCorpus'))).toBeInTheDocument()
+    expect(screen.queryByText(t('dialogue.unsupportedPlain'))).toBeNull()
   })
 })
 

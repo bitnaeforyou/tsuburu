@@ -35,6 +35,7 @@
   import FirstRun from '../lib/FirstRun.svelte'
   import { endFirstRun } from '../lib/firstRun'
   import { remember as rememberQuery } from '../lib/recent'
+  import { tick } from 'svelte'
 
   let { params }: { params: SearchState } = $props()
 
@@ -61,9 +62,16 @@
   let readsPages = $state(false)
   /// Whether this device can read pages for dialogue at all.
   let recognition = $state(true)
-  /// Whether the dialogue status has come back, so the empty state is not
-  /// drawn over an index that simply has not answered yet.
+  /// Whether the status or a dialogue search has said how much is in the
+  /// index, so the empty state is not drawn over one that has not answered.
   let dialogueKnown = $state(false)
+  /// Whether the corpus offer beside an empty index is offering a fetch;
+  /// unknown until it has asked.
+  let corpusOffered = $state<boolean | undefined>(undefined)
+  /// Set the first time a search here finds something, and kept for as long
+  /// as the screen is open: the offer it brings stays one panel across
+  /// searches rather than going and coming back with every query.
+  let offerDue = $state(false)
   /// Whether the everywhere search found anything in any of its sections.
   let foundEverywhere = $state(false)
   /// How many works have been read, so a search that finds nothing can say
@@ -91,14 +99,39 @@
     } catch {
       // Without the status the dialogue scope stays hidden, and a dialogue
       // search reached by its address is asked anyway.
-      dialogueKnown = true
     }
+  }
+
+  /// A dialogue search answers with the index's size as well, which is
+  /// newer than whatever the status said when the screen opened.
+  function countedBySearch(counts: api.Counts) {
+    readSoFar = counts.done
+    dialogueSupported = true
+    dialogueAvailable = readSoFar > 0
+    dialogueKnown = true
   }
 
   /// Nothing to search in the dialogue yet: neither read nor fetched.
   const dialogueEmpty = $derived(
     params.scope === 'dialogue' && dialogueKnown && dialogueSupported && readSoFar === 0,
   )
+
+  // The corpus may have come in since the screen opened - fetched from the
+  // offer under a tag search - so turning to the dialogue asks again.
+  let scopeBefore: SearchState['scope'] | undefined
+  $effect(() => {
+    const scope = params.scope
+    if (scope === 'dialogue' && scopeBefore !== undefined && scopeBefore !== 'dialogue') {
+      void readDialogueStatus()
+    }
+    scopeBefore = scope
+  })
+
+  $effect(() => {
+    if (params.query.trim() && params.scope !== 'dialogue' && (sectioned ? foundEverywhere : total > 0)) {
+      offerDue = true
+    }
+  })
 
   // A first search is what the first-run strip is there to get to.
   $effect(() => {
@@ -193,8 +226,8 @@
     // Local scope needs something to search for; hitomi scope can browse.
     if (params.scope === 'local' && !params.query && params.language === 'all' && params.kind === 'all') return
     if (params.scope === 'dialogue' && !params.query) return
-    // Asked once the status says whether there is anything to ask.
-    if (params.scope === 'dialogue' && (!dialogueKnown || dialogueEmpty)) return
+    // Sent at once, status or no status: the search is local, and its answer
+    // says whether the index is empty as well as what it found.
     void load(0)
   })
 
@@ -336,6 +369,7 @@
         return
       } else if (params.scope === 'dialogue') {
         const found = await api.dialogueSearch(params.query, from, want, order, controller.signal)
+        countedBySearch(found.counts)
         hits = from === 0 ? found.hits : [...hits, ...found.hits]
         total = found.total
         reachable = found.reachable
@@ -452,7 +486,8 @@
   /// What the results add up to, as one sentence - which is also what is
   /// read out when they change.
   const counted = $derived.by(() => {
-    if (dialogueEmpty) return ''
+    // Said by the heading below as well; this is what is read out.
+    if (dialogueEmpty) return t('search.dialogueEmptyTitle')
     if (total > 0) {
       const said = [t('search.results', { n: number(total) })]
       if (params.scope === 'local') said.push(t('search.fromSnapshot'))
@@ -470,10 +505,18 @@
     return said.join(' · ')
   })
 
+  /// Where focus goes when what held it leaves the page: the box the
+  /// first-run strip was there to get someone typing into.
+  async function focusSearch() {
+    await tick()
+    document.querySelector<HTMLInputElement>('search input')?.focus()
+  }
+
   /// A first-run example, searched as if it had been typed.
   function pick(query: string) {
     rememberQuery(query)
     go({ query })
+    void focusSearch()
   }
 
   function pickOrder(event: Event) {
@@ -517,11 +560,11 @@
   <h1 class="sr-only">{t('nav.search')}</h1>
 
   {#if !params.query.trim() && params.scope !== 'dialogue'}
-    <FirstRun onpick={pick} {readsPages} />
+    <FirstRun onpick={pick} onclose={focusSearch} {readsPages} />
   {/if}
   <!-- Asked once a search has shown what the app does, rather than before
        the reader has seen anything: the question is asked once. -->
-  {#if params.query.trim() && params.scope !== 'dialogue' && (sectioned ? foundEverywhere : total > 0)}
+  {#if offerDue && params.scope !== 'dialogue'}
     <CorpusOffer ask onready={readDialogueStatus} />
   {/if}
   {#if error}
@@ -540,8 +583,8 @@
        before its text changes, or the change is not announced. Submitting a
        search swapped the whole grid in silence. -->
   <div class="above">
-    <p class="count" class:quiet={!counted} role="status">{counted}</p>
-    {@render orderControl()}
+    <p class="count" class:quiet={!counted} class:sr-only={dialogueEmpty} role="status">{counted}</p>
+    {#if !dialogueEmpty}{@render orderControl()}{/if}
   </div>
 
   {#if slowSort}
@@ -554,9 +597,11 @@
     <section class="empty" aria-labelledby="dialogue-empty">
       <h2 id="dialogue-empty">{t('search.dialogueEmptyTitle')}</h2>
       <p>{t('search.dialogueEmpty')}</p>
-      {#if !recognition}<p>{t('dialogue.unsupportedPlain')}</p>{/if}
+      {#if !recognition && corpusOffered !== undefined}
+        <p>{corpusOffered ? t('dialogue.unsupportedPlain') : t('search.dialogueNoCorpus')}</p>
+      {/if}
     </section>
-    <CorpusOffer onready={readDialogueStatus} />
+    <CorpusOffer onready={readDialogueStatus} bind:offering={corpusOffered} />
   {:else if params.scope === 'dialogue'}
     <!-- Where it is worth the most: the results are thin, and the reason is
          that the corpus is not in yet. -->

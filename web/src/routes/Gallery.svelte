@@ -331,8 +331,8 @@
       {#if !bare}
         <p class="hint">{byTouch.is ? t('reader.hintTouch') : t('reader.hintPaged')}</p>
       {/if}
-      <!-- Outside the chrome that comes and goes, so the watch it keeps is
-           not started over by a tap in the middle of the page. -->
+      <!-- Outside the chrome that comes and goes, so a tap in the middle
+           of the page does not ask again whether to say it. -->
       <ReadHint {id} />
     </div>
   {:else}

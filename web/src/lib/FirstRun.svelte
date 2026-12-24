@@ -6,11 +6,14 @@
 
   let {
     onpick,
+    /// Told once the strip is closed, so focus can go somewhere useful rather
+    /// than falling back to the top of the page with the button it was on.
+    onclose,
     /// Whether pages opened here are read for dialogue. Where they are not
     /// (a phone, or reading switched off), saying so would be a promise the
     /// app does not keep.
     readsPages = false,
-  }: { onpick: (query: string) => void; readsPages?: boolean } = $props()
+  }: { onpick: (query: string) => void; onclose?: () => void; readsPages?: boolean } = $props()
 
   let over = $state(firstRunOver())
 
@@ -21,16 +24,36 @@
   // Read once: the recent searches are not reactive, and they only grow by a
   // search, which ends the first run anyway.
   const searchedBefore = recent().length > 0
-  const shown = $derived(!over && !searchedBefore && read.known && read.entries.size === 0)
+  const due = $derived(!over && !searchedBefore)
+  const shown = $derived(due && read.known && read.entries.size === 0)
+  /// Held, unseen, while the history answers, so the strip appearing does
+  /// not push down a feed already drawn under it.
+  const held = $derived(due && !read.known)
+
+  // A reader who has read before is not new: put the strip away for good,
+  // so the space is not held for them on the next start either.
+  $effect(() => {
+    if (due && read.known && read.entries.size > 0) {
+      endFirstRun()
+      over = true
+    }
+  })
 
   function close() {
     endFirstRun()
     over = true
+    onclose?.()
   }
 </script>
 
-{#if shown}
-  <section class="first" aria-labelledby="first-run-try">
+{#if shown || held}
+  <section
+    class="first"
+    class:held
+    aria-labelledby="first-run-try"
+    aria-hidden={held ? 'true' : undefined}
+    inert={held}
+  >
     <div class="row">
       <span id="first-run-try" class="lead">{t('firstRun.try')}</span>
       {#each examples(i18n.locale) as example (example.query)}
@@ -68,6 +91,16 @@
     font-size: var(--text-md);
     padding: 0.3rem 0.75rem;
     border-radius: 999px;
+  }
+  @media (max-width: 640px) {
+    /* The phone size of everything else that is pressed. */
+    .chip {
+      min-height: 2.75rem;
+      padding: 0.55rem 0.9rem;
+    }
+  }
+  .held {
+    visibility: hidden;
   }
   /* Quiet, at the far end: the examples are the point, not putting them away. */
   .close {
