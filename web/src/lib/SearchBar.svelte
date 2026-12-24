@@ -101,7 +101,14 @@
   let looked = $state<string[]>([])
   const rows = $derived(
     input.trim()
-      ? words.map((w) => ({ used: w.used, shown: w.shown, works: w.works, was: false }))
+      ? words.map((w) => ({
+          used: w.used,
+          // Who a word is about, said in the reader's language; what is
+          // searched keeps hitomi's prefix.
+          shown: namespaced(w.shown),
+          works: w.works,
+          was: false,
+        }))
       : looked.map((q) => ({ used: q, shown: q, works: undefined, was: true })),
   )
 
@@ -217,10 +224,9 @@
               aria-selected={i === at}
               onclick={() => take(row.used)}
             >
-              <!-- Who a word is about, said in the reader's language; what
-                   is searched keeps hitomi's prefix. -->
-              <span class="said">{row.was ? row.shown : namespaced(row.shown)}</span>
-              <!-- What hitomi calls it, when that is not what is shown. -->
+              <span class="said">{row.shown}</span>
+              <!-- What hitomi calls it, when that is not what is shown: the
+                   form that can be typed into this box. -->
               {#if row.shown !== row.used}<span class="orig">{row.used}</span>{/if}
               <!-- How many works it has: the reason this one is above that
                    one, and the difference between two readings of a word. -->

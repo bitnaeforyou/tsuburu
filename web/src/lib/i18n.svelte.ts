@@ -54,9 +54,34 @@ export function number(value: number): string {
   return value.toLocaleString(i18n.locale)
 }
 
+/// The value a counted message is counted by, where it is not `n`.
+const COUNTED_BY: Partial<Record<Key, string>> = {
+  'card.downloadedPart': 'pages',
+  'gallery.onDisk': 'pages',
+  'corpus.searchable': 'works',
+  'corpus.updated': 'works',
+  'dialogue.cacheSummary': 'works',
+  'dialogue.huntQueued': 'found',
+}
+
+/// The key to say a count with: `<key>.one` where the catalogue has one and
+/// the interface language calls this number singular, else the key itself.
+///
+/// The count may arrive already grouped (`number()` gives `1,001`), so it is
+/// read back from its digits. Languages with no singular form never pick it.
+function counted(key: Key, values: Record<string, string | number>): Key {
+  const one = `${key}.one` as Key
+  if (!(one in MESSAGES)) return key
+  const count = values[COUNTED_BY[key] ?? 'n']
+  if (count === undefined) return key
+  const digits = Number(String(count).replace(/\D/g, ''))
+  const rule = new Intl.PluralRules(i18n.locale).select(digits)
+  return rule === 'one' ? one : key
+}
+
 export function t(key: Key, values?: Record<string, string | number>): string {
-  const message: string = CATALOGUE[i18n.locale][key]
-  if (!values) return message
+  if (!values) return CATALOGUE[i18n.locale][key]
+  const message: string = CATALOGUE[i18n.locale][counted(key, values)]
   return message.replace(/\{(\w+)\}/g, (whole, name: string) =>
     name in values ? String(values[name]) : whole,
   )
@@ -69,11 +94,75 @@ export function kindName(kind: string): string {
   return key in MESSAGES ? t(key) : kind
 }
 
+/// hitomi's language names as BCP 47 tags, so the platform can say the
+/// ones the catalogue has no word for.
+const LANGUAGE_TAGS: Record<string, string> = {
+  albanian: 'sq',
+  arabic: 'ar',
+  bulgarian: 'bg',
+  burmese: 'my',
+  catalan: 'ca',
+  cebuano: 'ceb',
+  chinese: 'zh',
+  czech: 'cs',
+  danish: 'da',
+  dutch: 'nl',
+  english: 'en',
+  esperanto: 'eo',
+  estonian: 'et',
+  finnish: 'fi',
+  french: 'fr',
+  german: 'de',
+  greek: 'el',
+  hebrew: 'he',
+  hindi: 'hi',
+  hungarian: 'hu',
+  icelandic: 'is',
+  indonesian: 'id',
+  italian: 'it',
+  japanese: 'ja',
+  javanese: 'jv',
+  korean: 'ko',
+  latin: 'la',
+  mongolian: 'mn',
+  norwegian: 'no',
+  persian: 'fa',
+  polish: 'pl',
+  portuguese: 'pt',
+  romanian: 'ro',
+  russian: 'ru',
+  serbian: 'sr',
+  slovak: 'sk',
+  spanish: 'es',
+  swedish: 'sv',
+  tagalog: 'tl',
+  thai: 'th',
+  turkish: 'tr',
+  ukrainian: 'uk',
+  vietnamese: 'vi',
+}
+
+/// What the platform calls a language in the interface language, or
+/// nothing where it cannot say. iOS before 14.5 has no `Intl.DisplayNames`.
+function platformLanguageName(tag: string): string | undefined {
+  if (typeof Intl.DisplayNames !== 'function') return undefined
+  try {
+    const said = new Intl.DisplayNames([i18n.locale], { type: 'language', fallback: 'none' }).of(tag)
+    return said || undefined
+  } catch {
+    // A tag this engine's data does not cover is the same as no name.
+    return undefined
+  }
+}
+
 /// A language in the interface language. hitomi names them in lowercase
-/// English; one it adds before the catalogue catches up is shown that way.
+/// English: the catalogue says the filter languages, the platform the rest,
+/// and one neither knows is shown as hitomi writes it.
 export function languageName(language: string): string {
   const key = `lang.${language}` as Key
-  return key in MESSAGES ? t(key) : language
+  if (key in MESSAGES) return t(key)
+  const tag = LANGUAGE_TAGS[language]
+  return (tag && platformLanguageName(tag)) || language
 }
 
 /// A word as `female:glasses` or `artist:someone`, with the namespace said

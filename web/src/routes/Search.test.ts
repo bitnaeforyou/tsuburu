@@ -69,7 +69,9 @@ beforeEach(() => {
   stub.offering = true
   localStorage.clear()
   forget()
-  asked.search.mockClear()
+  // Reset, not cleared: a case that sets an answer and fails early must not
+  // hand it to the next one.
+  asked.search.mockReset()
   asked.dialogue.mockReset()
   asked.local.mockClear()
   asked.meaning.mockClear()
@@ -219,8 +221,8 @@ describe('one result', () => {
   test('is counted as one', async () => {
     asked.search.mockReturnValueOnce({ ids: [4], terms: [], total: 1, narrowed: false })
     const screen = opened({ scope: 'hitomi', query: 'glasses' })
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(t('search.result')))
-    expect(screen.getByRole('status')).not.toHaveTextContent(t('search.results', { n: number(1) }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1 result'))
+    expect(screen.getByRole('status')).not.toHaveTextContent('1 results')
   })
 })
 
@@ -252,7 +254,6 @@ describe('a tag one edit away from one that exists', () => {
     const to = new URLSearchParams(offer.getAttribute('href')?.split('?')[1])
     expect(to.get('q')).toBe('glasses female:glasses')
     expect(to.get('scope')).toBe('hitomi')
-    asked.search.mockReset()
   })
 
   test('keeps the minus of an exclusion', async () => {
@@ -262,22 +263,26 @@ describe('a tag one edit away from one that exists', () => {
     const offer = await screen.findByRole('link', { name: 'female:glasses' })
     const to = new URLSearchParams(offer.getAttribute('href')?.split('?')[1])
     expect(to.get('q')).toBe('glasses -female:glasses')
-    asked.search.mockReset()
   })
 
   test('is offered by an everywhere search that found nothing', async () => {
     asked.search.mockReturnValue({ ids: [], terms: [typo], total: 0, narrowed: false })
     const screen = opened({ scope: 'all', query: 'female:glases' })
     expect(await screen.findByRole('link', { name: 'female:glasses' })).toBeInTheDocument()
-    asked.search.mockReset()
+  })
+
+  test('is offered once however many terms it is offered for', async () => {
+    asked.search.mockReturnValue({ ids: [], terms: [typo, typo], total: 0, narrowed: false })
+    const screen = opened({ scope: 'hitomi', query: 'female:glases female:glases' })
+    await screen.findByRole('link', { name: 'female:glasses' })
+    expect(screen.getAllByRole('link', { name: 'female:glasses' })).toHaveLength(1)
   })
 
   test('is not offered over results', async () => {
     asked.search.mockReturnValue({ ids: [1], terms: [typo], total: 1, narrowed: false })
     const screen = opened({ scope: 'hitomi', query: 'female:glases' })
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(t('search.result')))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1 result'))
     expect(screen.queryByRole('link', { name: 'female:glasses' })).toBeNull()
-    asked.search.mockReset()
   })
 })
 
@@ -296,12 +301,14 @@ describe('a search that found nothing under a filter the reader did not set', ()
     asked.search.mockReturnValue(nothing)
     const screen = opened({ scope: 'hitomi', query: 'glasses', language: 'korean' })
     await waitFor(() => expect(wayOut(screen)).toBeInTheDocument())
-    expect(screen.getByText(t('search.onlyLanguage', { language: t('lang.korean') }))).toBeInTheDocument()
+    // In the status line, so it is read out with the empty result.
+    expect(screen.getByRole('status')).toHaveTextContent(
+      `${t('search.noResultsFor', { query: 'glasses' })} ${t('search.onlyLanguage', { language: t('lang.korean') })}`,
+    )
     const to = new URLSearchParams(wayOut(screen)?.getAttribute('href')?.split('?')[1])
     expect(to.get('q')).toBe('glasses')
     expect(to.get('language')).toBe('all')
     expect(to.get('scope')).toBe('hitomi')
-    asked.search.mockReset()
   })
 
   test('names both when the type was not set either', async () => {
@@ -312,14 +319,28 @@ describe('a search that found nothing under a filter the reader did not set', ()
     const to = new URLSearchParams(link.getAttribute('href')?.split('?')[1])
     expect(to.get('language')).toBe('all')
     expect(to.get('kind')).toBe('all')
-    asked.search.mockReset()
   })
 
-  test('offers it under an everywhere search too', async () => {
+  test('offers it under an everywhere search too, and says it in a status', async () => {
     asked.search.mockReturnValue(nothing)
     const screen = opened({ scope: 'all', query: 'glasses', language: 'korean' })
     await waitFor(() => expect(wayOut(screen)).toBeInTheDocument())
-    asked.search.mockReset()
+    const line = `${t('search.noResultsFor', { query: 'glasses' })} ${t('search.onlyLanguage', { language: t('lang.korean') })}`
+    expect(screen.getByText(line)).toHaveAttribute('role', 'status')
+  })
+
+  test('is not said by an everywhere search whose tag search failed', async () => {
+    asked.search.mockImplementation(() => {
+      throw new Error('hitomi is slow today')
+    })
+    const screen = opened({ scope: 'all', query: 'glasses', language: 'korean' })
+    await waitFor(() =>
+      expect(screen.getByText(t('search.noResultsFor', { query: 'glasses' }))).toHaveAttribute(
+        'role',
+        'status',
+      ),
+    )
+    expect(wayOut(screen)).toBeNull()
   })
 
   test('is not offered for a filter the reader picked', async () => {
@@ -332,7 +353,6 @@ describe('a search that found nothing under a filter the reader did not set', ()
       ),
     )
     expect(wayOut(screen)).toBeNull()
-    asked.search.mockReset()
   })
 
   test('is not offered for a filter the address names', async () => {
@@ -344,7 +364,6 @@ describe('a search that found nothing under a filter the reader did not set', ()
       ),
     )
     expect(screen.queryByRole('link', { name: t('search.allLanguages') })).toBeNull()
-    asked.search.mockReset()
   })
 
   test('is not offered over results', async () => {
@@ -506,7 +525,7 @@ describe('the dialogue with nothing in it', () => {
     const screen = opened({ scope: 'dialogue', query: '좋아' })
     await waitFor(() => expect(asked.dialogue).toHaveBeenCalledTimes(1))
     await waitFor(() =>
-      expect(screen.getByRole('status')).toHaveTextContent(t('search.result')),
+      expect(screen.getByRole('status')).toHaveTextContent('1 result'),
     )
     index.done = 110000
     await fireEvent.click(screen.getByRole('button', { name: 'stub: corpus ready' }))

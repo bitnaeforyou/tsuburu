@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'vitest'
-import { i18n, kindName, languageName, namespaced } from './i18n.svelte'
+import { i18n, kindName, languageName, namespaced, t } from './i18n.svelte'
 
 describe('the name of a kind of work', () => {
   beforeEach(() => i18n.set('en'))
@@ -22,8 +22,29 @@ describe('the name of a language', () => {
     expect(languageName('korean')).toBe('한국어')
   })
 
-  test('is the language as hitomi wrote it when there is no translation', () => {
-    expect(languageName('tagalog')).toBe('tagalog')
+  test('covers every language hitomi lists, not only the filter ones', () => {
+    expect(languageName('french')).toBe('French')
+    expect(languageName('vietnamese')).toBe('Vietnamese')
+    i18n.set('ko')
+    expect(languageName('german')).toBe('독일어')
+    i18n.set('ja')
+    expect(languageName('french')).toBe('フランス語')
+  })
+
+  test('is the language as hitomi wrote it when nothing knows it', () => {
+    expect(languageName('klingon')).toBe('klingon')
+  })
+
+  test('is the language as hitomi wrote it where the platform cannot name languages', () => {
+    const real = Intl.DisplayNames
+    // iOS 14.0 to 14.4 has no Intl.DisplayNames.
+    Object.defineProperty(Intl, 'DisplayNames', { value: undefined, configurable: true })
+    try {
+      expect(languageName('french')).toBe('french')
+      expect(languageName('korean')).toBe('Korean')
+    } finally {
+      Object.defineProperty(Intl, 'DisplayNames', { value: real, configurable: true })
+    }
   })
 })
 
@@ -43,5 +64,33 @@ describe('a namespaced word as the suggestion list shows it', () => {
   test('is what was written in English', () => {
     i18n.set('en')
     expect(namespaced('female:glasses')).toBe('female:glasses')
+  })
+})
+
+describe('a count in English', () => {
+  beforeEach(() => i18n.set('en'))
+
+  test('is singular for one', () => {
+    expect(t('common.pages', { n: 1 })).toBe('1 page')
+    expect(t('common.pages', { n: '1' })).toBe('1 page')
+    expect(t('artist.works', { n: 1 })).toBe('1 work')
+    expect(t('search.results', { n: 1 })).toBe('1 result')
+  })
+
+  test('is plural for any other number, formatted or not', () => {
+    expect(t('common.pages', { n: 0 })).toBe('0 pages')
+    expect(t('common.pages', { n: 2 })).toBe('2 pages')
+    expect(t('artist.works', { n: '1,001' })).toBe('1,001 works')
+  })
+
+  test('is read from the value that counts, when that is not n', () => {
+    expect(t('card.downloadedPart', { have: 0, pages: 1 })).toBe('0 of 1 page downloaded')
+    expect(t('card.downloadedPart', { have: 1, pages: 2 })).toBe('1 of 2 pages downloaded')
+  })
+
+  test('is the one form in languages that have one', () => {
+    i18n.set('ko')
+    expect(t('common.pages', { n: 1 })).toBe('1쪽')
+    expect(t('common.pages', { n: 2 })).toBe('2쪽')
   })
 })

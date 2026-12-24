@@ -57,3 +57,15 @@ test('says the namespace of a suggestion in the interface language and searches 
   await fireEvent.click(option)
   expect(onchange).toHaveBeenLastCalledWith({ query: 'female:glasses' })
 })
+
+test('shows what is searched beside a suggestion whose prefix alone was translated', async () => {
+  i18n.set('ja')
+  offered.words = [{ used: 'female:glasses', shown: 'female:glasses', works: 5 }]
+  const screen = render(SearchBar, { params: defaultSearch, onchange: vi.fn(), dialogueSupported: false })
+  const box = screen.getByRole('combobox', { name: t('nav.search') })
+  await fireEvent.focus(box)
+  await fireEvent.input(box, { target: { value: 'gla' } })
+
+  const option = await screen.findByRole('option', { name: /女性:glasses/ })
+  expect(option).toHaveTextContent('female:glasses')
+})

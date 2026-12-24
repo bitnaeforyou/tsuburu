@@ -6,6 +6,7 @@
     defaultSearch,
     effectiveOrder,
     galleryNamed,
+    swapped,
     toGallery,
     toSearch,
     type SearchState,
@@ -30,7 +31,7 @@
   import SearchBar from '../lib/SearchBar.svelte'
   import Terms from '../lib/Terms.svelte'
   import AllResults from '../lib/AllResults.svelte'
-  import NothingFound from '../lib/NothingFound.svelte'
+  import NothingFound, { unpickedSaid } from '../lib/NothingFound.svelte'
   import DialogueHitList from '../lib/DialogueHitList.svelte'
   import CorpusOffer from '../lib/CorpusOffer.svelte'
   import FirstRun from '../lib/FirstRun.svelte'
@@ -441,14 +442,6 @@
     }
   }
 
-  /// The query with one typed word put in place of another.
-  function swapped(query: string, from: string, to: string): string {
-    return query
-      .split(/\s+/)
-      .map((word) => (word === from ? to : word))
-      .join(' ')
-  }
-
   /// A page added to what is shown, without what is already there.
   ///
   /// The list can move between pages - hitomi is posted to all the time, and
@@ -517,20 +510,24 @@
     // Said by the heading below as well; this is what is read out.
     if (dialogueEmpty) return t('search.dialogueEmptyTitle')
     if (total > 0) {
-      const said = [total === 1 ? t('search.result') : t('search.results', { n: number(total) })]
+      const said = [t('search.results', { n: number(total) })]
       if (params.scope === 'local') said.push(t('search.fromSnapshot'))
       if (narrowed) said.push(t('search.narrowed'))
       else if (!params.query && !filtering) said.push(t('search.browsingAll'))
       return said.join(' · ')
     }
     if (loading || error) return ''
-    const said = [
-      params.query ? t('search.noResultsFor', { query: params.query }) : t('search.noResults'),
-    ]
+    const nothing = params.query
+      ? t('search.noResultsFor', { query: params.query })
+      : t('search.noResults')
     // The dialogue is only as big as what has been read, and a reader who has
     // read forty works is not looking at a broken search.
-    if (params.scope === 'dialogue') said.push(t('search.readSoFar', { n: number(readSoFar) }))
-    return said.join(' · ')
+    if (params.scope === 'dialogue') {
+      return [nothing, t('search.readSoFar', { n: number(readSoFar) })].join(' · ')
+    }
+    // Said here rather than beside its link, so a filter the reader never set
+    // is read out with the empty result it caused.
+    return [nothing, unpickedSaid(params)].filter(Boolean).join(' ')
   })
 
   let main = $state<HTMLElement>()

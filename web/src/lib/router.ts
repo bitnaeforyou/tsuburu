@@ -167,6 +167,15 @@ export function toGallery(id: number, page?: number): string {
   return page !== undefined ? `#/g/${id}?p=${page}` : `#/g/${id}`
 }
 
+/// The query with one typed word put in place of another, every time it
+/// appears, and the rest left as typed.
+export function swapped(query: string, from: string, to: string): string {
+  return query
+    .split(/\s+/)
+    .map((word) => (word === from ? to : word))
+    .join(' ')
+}
+
 /// The gallery a query names outright, rather than describes.
 ///
 /// hitomi's index maps words to works, so a number is not a search term in it

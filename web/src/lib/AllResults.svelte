@@ -6,7 +6,7 @@
   import Card from './Card.svelte'
   import DialogueHitList from './DialogueHitList.svelte'
   import Grid from './Grid.svelte'
-  import NothingFound from './NothingFound.svelte'
+  import NothingFound, { unpickedSaid } from './NothingFound.svelte'
 
   // 한 검색어를 세 곳에 동시에 던지고, 도착하는 대로 구획을 채운다. 태그
   // 교집합과 대사 유사도는 같은 자로 잴 수 없으므로 한 줄로 섞지 않는다.
@@ -131,6 +131,19 @@
       titles.items.length === 0 &&
       tags.items.length === 0,
   )
+  /// Only a tag search that answered can say what it was narrowed by: one
+  /// that failed searched nothing.
+  const searchedTags = $derived(tags.state === 'done')
+  const emptyLine = $derived(
+    empty
+      ? [
+          t('search.noResultsFor', { query: params.query }),
+          searchedTags ? unpickedSaid(params) : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : '',
+  )
 </script>
 
 {#snippet heading(
@@ -148,9 +161,7 @@
       <span class="muted">
         {section.capped
           ? t('search.atLeast', { n: number(section.total) })
-          : section.total === 1
-            ? t('search.result')
-            : t('search.results', { n: number(section.total) })}
+          : t('search.results', { n: number(section.total) })}
       </span>
       <a class="more" {href}>{t('search.narrow')}</a>
     {/if}
@@ -186,12 +197,16 @@
   </Grid>
 </section>
 
-{#if empty}
-  <p class="muted">{t('search.noResultsFor', { query: params.query })}</p>
+<!-- In the page before its text changes, so the empty result is read out. -->
+<p class="muted" class:quiet={!emptyLine} role="status">{emptyLine}</p>
+{#if empty && searchedTags}
   <NothingFound {params} {terms} />
 {/if}
 
 <style>
+  .quiet {
+    margin: 0;
+  }
   section {
     margin-bottom: 2rem;
   }

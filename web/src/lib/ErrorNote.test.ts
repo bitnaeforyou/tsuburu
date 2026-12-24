@@ -39,3 +39,16 @@ test('shows the message itself when there is nothing in the reader\'s language t
   expect(screen.getByText('something unexpected')).toBeVisible()
   expect(screen.container.querySelector('details')).toBeNull()
 })
+
+test('alerts with what to know, and leaves the details and retry out of the alert', () => {
+  const screen = render(ErrorNote, {
+    error: new ApiError('unsupported', HINT, 'import_meta'),
+    onretry: () => {},
+  })
+  const alert = screen.getByRole('alert')
+  expect(alert).toHaveTextContent(t('error.generic'))
+  expect(alert).toHaveTextContent(t('error.code.import_meta'))
+  expect(alert).not.toHaveTextContent(HINT)
+  expect(alert.querySelector('details')).toBeNull()
+  expect(alert).not.toContainElement(screen.getByRole('button', { name: t('common.retry') }))
+})
