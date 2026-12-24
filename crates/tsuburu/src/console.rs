@@ -8,7 +8,8 @@
 //! The interface language is kept in the browser, which the program never
 //! sees, so the language is the operating system's: `LC_ALL`, `LC_MESSAGES`
 //! or `LANG` where one is set (Terminal on macOS sets `LANG`), and on Windows
-//! the display language of the signed-in user.
+//! the display language of the signed-in user. Whether the terminal can draw
+//! it is read from `LC_ALL`, `LC_CTYPE` or `LANG`.
 
 use std::io::{IsTerminal, Write};
 
@@ -37,13 +38,21 @@ impl Language {
 
     /// The language of this machine, as far as the console can show it.
     pub fn of_this_machine() -> Self {
-        let locale = locale_from_environment(|name| std::env::var(name).ok());
-        let language = locale
+        Self::shown_with(|name| std::env::var(name).ok())
+    }
+
+    /// The language of this machine with the environment read through `var`.
+    ///
+    /// The language is the one messages are asked in, while what the terminal
+    /// can draw is the character set it was set up with, so the two are read
+    /// from different variables.
+    fn shown_with(var: impl Fn(&str) -> Option<String>) -> Self {
+        let language = first_set(MESSAGES_LOCALE, &var)
             .as_deref()
             .and_then(Self::from_locale)
             .or_else(platform::user_language)
             .unwrap_or(Self::English);
-        if platform::console_can_show(language, locale.as_deref()) {
+        if platform::console_can_show(language, first_set(CHARACTER_SET_LOCALE, &var).as_deref()) {
             language
         } else {
             Self::English
@@ -51,10 +60,15 @@ impl Language {
     }
 }
 
-/// The first locale variable that is set and not empty, in the order POSIX
-/// gives them precedence.
-fn locale_from_environment(var: impl Fn(&str) -> Option<String>) -> Option<String> {
-    ["LC_ALL", "LC_MESSAGES", "LANG"]
+/// The variables naming the language of messages, in POSIX precedence.
+const MESSAGES_LOCALE: [&str; 3] = ["LC_ALL", "LC_MESSAGES", "LANG"];
+
+/// The variables naming the character set, in POSIX precedence.
+const CHARACTER_SET_LOCALE: [&str; 3] = ["LC_ALL", "LC_CTYPE", "LANG"];
+
+/// The first of `names` that is set and not empty.
+fn first_set(names: [&str; 3], var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    names
         .into_iter()
         .filter_map(var)
         .map(|value| value.trim().to_string())
@@ -64,7 +78,7 @@ fn locale_from_environment(var: impl Fn(&str) -> Option<String>) -> Option<Strin
 /// The language the locale variables name. `C` and `POSIX` are English.
 #[cfg(test)]
 fn from_environment(var: impl Fn(&str) -> Option<String>) -> Option<Language> {
-    locale_from_environment(var).and_then(|value| Language::from_locale(&value))
+    first_set(MESSAGES_LOCALE, var).and_then(|value| Language::from_locale(&value))
 }
 
 /// Whether a terminal on `locale` takes the UTF-8 the program writes.
@@ -372,6 +386,23 @@ mod tests {
         assert!(!platform::console_can_show(Language::Japanese, Some("ja_JP.eucJP")));
         assert!(platform::console_can_show(Language::Korean, Some("ko_KR.UTF-8")));
         assert!(platform::console_can_show(Language::English, Some("en_US.ISO8859-1")));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_character_set_comes_from_the_ctype_locale() {
+        // Messages asked for in Korean on a terminal set up for EUC-KR.
+        let set = env(&[("LC_MESSAGES", "ko_KR.UTF-8"), ("LANG", "ko_KR.eucKR")]);
+        assert_eq!(Language::shown_with(set), Language::English);
+        let set = env(&[("LC_MESSAGES", "ko_KR.UTF-8"), ("LC_CTYPE", "ko_KR.eucKR")]);
+        assert_eq!(Language::shown_with(set), Language::English);
+        // A UTF-8 terminal whose messages locale names another codeset.
+        let set = env(&[("LC_MESSAGES", "ja_JP.eucJP"), ("LC_CTYPE", "ja_JP.UTF-8")]);
+        assert_eq!(Language::shown_with(set), Language::Japanese);
+        let set = env(&[("LC_CTYPE", "en_US.UTF-8"), ("LANG", "ko_KR.UTF-8")]);
+        assert_eq!(Language::shown_with(set), Language::Korean);
+        let set = env(&[("LC_ALL", "ko_KR.eucKR"), ("LC_CTYPE", "ko_KR.UTF-8")]);
+        assert_eq!(Language::shown_with(set), Language::English);
     }
 
     #[test]
