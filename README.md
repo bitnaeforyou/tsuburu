@@ -791,5 +791,4 @@ crates/tsuburu-keywords   what each work is about
 crates/tsuburu-text       multi-script matching shared by the stores
 crates/tsuburu            CLI and server entry point
 web/                      Svelte 5 + Vite frontend
-docs/superpowers/         design specs and implementation plans
 ```

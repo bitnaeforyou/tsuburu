@@ -752,5 +752,4 @@ crates/tsuburu-keywords   작품별 낱말
 crates/tsuburu-text       저장소들이 공유하는 다중 문자 매칭
 crates/tsuburu            CLI와 서버 진입점
 web/                      Svelte 5 + Vite 프론트엔드
-docs/superpowers/         설계 스펙과 구현 계획
 ```
