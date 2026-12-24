@@ -1,5 +1,6 @@
 //! Saying that a newer tsuburu exists, and becoming it when asked.
 
+use std::ffi::OsStr;
 use std::sync::Arc;
 
 use axum::{Json, extract::State};
@@ -33,12 +34,17 @@ pub struct UpdateState {
     pub check_at_start: bool,
 }
 
-fn platform_of(in_a_container: bool) -> &'static str {
-    if in_a_container { "container" } else { std::env::consts::OS }
+/// The platform name for the value of [`IN_A_CONTAINER`], if it is set.
+fn platform_of(in_a_container: Option<&OsStr>) -> &'static str {
+    if in_a_container.is_some_and(|value| value == "1") {
+        "container"
+    } else {
+        std::env::consts::OS
+    }
 }
 
 fn platform() -> &'static str {
-    platform_of(std::env::var_os(IN_A_CONTAINER).is_some_and(|value| value == "1"))
+    platform_of(std::env::var_os(IN_A_CONTAINER).as_deref())
 }
 
 fn state_of(state: &AppState) -> UpdateState {
@@ -64,7 +70,11 @@ fn stored_start_check(state: &AppState) -> Option<Result<bool, tsuburu_store::St
 /// the update state, so a failed read is not logged here; the start logs it.
 #[must_use]
 pub fn start_check_enabled(state: &AppState) -> bool {
-    stored_start_check(state).is_none_or(|read| read.unwrap_or(true))
+    left_on(stored_start_check(state))
+}
+
+fn left_on(read: Option<Result<bool, tsuburu_store::StoreError>>) -> bool {
+    read.is_none_or(|read| read.unwrap_or(true))
 }
 
 /// The check a program makes as it starts, unless the reader turned it off.
@@ -81,20 +91,16 @@ pub fn check_at_start(state: &Arc<AppState>) {
 /// this answer is what a test can see of the switch.
 #[must_use = "use check_at_start when the answer is not needed"]
 pub fn ask_at_start(state: &Arc<AppState>) -> bool {
-    let enabled = match stored_start_check(state) {
-        None | Some(Ok(true)) => true,
-        Some(Ok(false)) => false,
-        Some(Err(error)) => {
-            tracing::warn!(%error, "could not read whether to check for updates at start");
-            true
-        }
-    };
-    if enabled {
-        state.updater.check_at_start();
-    } else {
-        tracing::info!("not checking for updates at start: turned off in Settings");
+    let read = stored_start_check(state);
+    if let Some(Err(error)) = &read {
+        tracing::warn!(%error, "could not read whether to check for updates at start");
     }
-    enabled
+    if !left_on(read) {
+        tracing::info!("not checking for updates at start: turned off in Settings");
+        return false;
+    }
+    state.updater.check_at_start();
+    true
 }
 
 /// What the update panel's switch sends.
@@ -144,7 +150,14 @@ mod tests {
 
     #[test]
     fn the_container_image_reports_itself_instead_of_the_system() {
-        assert_eq!(platform_of(true), "container");
-        assert_eq!(platform_of(false), std::env::consts::OS);
+        assert_eq!(platform_of(Some(OsStr::new("1"))), "container");
+    }
+
+    /// Only `1` names the image: unset, empty or any other value is the system.
+    #[test]
+    fn any_other_container_value_reports_the_system() {
+        for value in [None, Some(""), Some("0")] {
+            assert_eq!(platform_of(value.map(OsStr::new)), std::env::consts::OS, "{value:?}");
+        }
     }
 }
