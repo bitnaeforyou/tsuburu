@@ -2,18 +2,24 @@
   import { ApiError } from './api'
   import { MESSAGES, t, type Key } from './i18n.svelte'
 
-  let { error, onretry }: { error: unknown; onretry?: () => void } = $props()
+  // `unreached` is what an unnamed network failure means where this note is
+  // shown: a screen that asked something other than hitomi says so.
+  let {
+    error,
+    onretry,
+    unreached = 'error.network',
+  }: { error: unknown; onretry?: () => void; unreached?: Key } = $props()
 
   // 사이트가 바뀐 것과 연결이 안 되는 것은 사용자가 할 일이 다르다.
   const formatChanged = $derived(error instanceof ApiError && error.kind === 'format_changed')
   // The server writes its detail in English. The sentence above it is the
   // reader's own language, so every error says something they can act on.
-  const KINDS: Record<string, Key> = {
-    network: 'error.network',
+  const KINDS: Record<string, Key> = $derived({
+    network: unreached,
     storage: 'error.storage',
     bad_request: 'error.badRequest',
     unsupported: 'error.unsupported',
-  }
+  })
   // A named failure says what to do about it; otherwise the kind says what
   // kind of thing went wrong.
   const explanation = $derived.by(() => {

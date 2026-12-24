@@ -232,7 +232,7 @@ impl HttpFetcher {
         if let Some(key) = bearer {
             request = request.bearer_auth(key);
         }
-        let response = request.send().await.map_err(|e| FetchError::Network(e.to_string()))?;
+        let response = request.send().await.map_err(|e| sent_error(&e))?;
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(FetchError::Status(status));
@@ -363,7 +363,27 @@ fn is_retryable(err: &FetchError) -> bool {
     match err {
         FetchError::Network(_) => true,
         FetchError::Status(code) => (500..600).contains(code),
-        FetchError::TooLarge(_) => false,
+        FetchError::TooLarge(_) | FetchError::Redirect(_) => false,
+    }
+}
+
+/// Whether [`HttpFetcher::post_json`] can send to `url` at all: an `http`
+/// or `https` address with a host. Anything else fails before a request
+/// leaves, which reqwest reports the same way as no answer.
+pub fn is_sendable_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some_and(|h| !h.is_empty())
+    })
+}
+
+/// Tells a redirect the policy refused apart from no answer at all: reqwest
+/// reports both from `send`.
+fn sent_error(err: &reqwest::Error) -> FetchError {
+    if err.is_redirect() {
+        FetchError::Redirect(err.to_string())
+    } else {
+        FetchError::Network(err.to_string())
     }
 }
 
@@ -564,6 +584,44 @@ mod tests {
         let url = format!("{}/v1/embeddings", server.uri());
         assert_eq!(fetcher.post_json(&url, "{}", Some("k")).await.unwrap(), "ok");
         assert!(matches!(fetcher.post_json(&url, "{}", None).await, Err(FetchError::Status(401))));
+    }
+
+    #[test]
+    fn only_an_http_address_with_a_host_is_sendable() {
+        for good in ["http://127.0.0.1:11434/v1/embeddings", "https://example.com/v1", " http://a "]
+        {
+            assert!(is_sendable_url(good), "{good}");
+        }
+        for bad in [
+            "127.0.0.1:11434/v1",
+            "localhost:11434",
+            "ftp://example.com/v1",
+            "http://",
+            "",
+            "file:///etc",
+        ] {
+            assert!(!is_sendable_url(bad), "{bad}");
+        }
+    }
+
+    /// A redirect the policy will not follow is the server answering, not
+    /// silence, and asking again would only be told the same.
+    #[tokio::test]
+    async fn a_post_redirected_onto_plain_http_is_a_refused_redirect() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(307)
+                    .insert_header("location", "http://127.0.0.1:9/v1/embeddings"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let fetcher = HttpFetcher::new(FetchConfig::default()).unwrap();
+        let url = format!("{}/v1/embeddings", server.uri());
+        let answer = fetcher.post_json(&url, "{}", None).await;
+        assert!(matches!(answer, Err(FetchError::Redirect(_))), "{answer:?}");
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ import { FIRST_RUN_OVER } from '../lib/firstRun'
 import { byTouch } from '../lib/reader.svelte'
 import { built, stub } from '../testing/CorpusOfferStub.svelte'
 import Search from './Search.svelte'
+import { ApiError } from '../lib/api'
 import type * as api from '../lib/api'
 
 const asked = vi.hoisted(() => ({ search: vi.fn(), dialogue: vi.fn(), local: vi.fn(), meaning: vi.fn() }))
@@ -56,10 +57,7 @@ vi.mock('../lib/api', async (original) => ({
     asked.local(...args)
     return { ids: [], total: 0 }
   },
-  phraseScenes: async (...args: unknown[]) => {
-    asked.meaning(...args)
-    return []
-  },
+  phraseScenes: async (...args: unknown[]) => (await asked.meaning(...args)) ?? [],
 }))
 
 beforeEach(() => {
@@ -582,6 +580,26 @@ describe('the dialogue with nothing in it', () => {
     const screen = opened({ scope: 'dialogue', query: '' })
     expect(await screen.findByText(t('search.dialogueNoCorpus'))).toBeInTheDocument()
     expect(screen.queryByText(t('dialogue.unsupportedPlain'))).toBeNull()
+  })
+})
+
+// A phrase never reaches hitomi: it goes to an embedding server. A failure
+// there is that server's to fix, whether or not the server named it.
+describe('a meaning search that fails', () => {
+  test('names a saved server that answered without a vector', async () => {
+    asked.meaning.mockRejectedValueOnce(
+      new ApiError('network', 'answered but gave no vector', 'saved_embedder_refused'),
+    )
+    const screen = opened({ scope: 'dialogue', mode: 'meaning', query: '좋아' })
+    expect(await screen.findByText(t('error.code.saved_embedder_refused'))).toBeInTheDocument()
+    expect(screen.queryByText(t('error.network'))).toBeNull()
+  })
+
+  test('does not blame hitomi for a failure nobody named', async () => {
+    asked.meaning.mockRejectedValueOnce(new ApiError('network', 'connection reset'))
+    const screen = opened({ scope: 'dialogue', mode: 'meaning', query: '좋아' })
+    expect(await screen.findByText(t('error.embedderNetwork'))).toBeInTheDocument()
+    expect(screen.queryByText(t('error.network'))).toBeNull()
   })
 })
 

@@ -18,6 +18,10 @@ pub enum FetchError {
     Status(u16),
     #[error("the answer is larger than the {0} bytes allowed for it")]
     TooLarge(u64),
+    /// The server answered with a redirect that was not followed. It did
+    /// answer, so this is not [`FetchError::Network`].
+    #[error("redirect not followed: {0}")]
+    Redirect(String),
 }
 
 /// 트레잇 객체로 쓸 수 있도록 future를 박싱한다. 이 crate의 작업은 전부

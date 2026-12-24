@@ -495,6 +495,8 @@ describe('the other Settings controls say why they failed', () => {
     ['bad_request', 'no_embedder_url'],
     ['unsupported', 'no_embeddings'],
     ['network', 'saved_embedder_unreachable'],
+    ['network', 'saved_embedder_refused'],
+    ['bad_request', 'bad_embedder_url'],
   ] as const)('the pack form names a %s refusal coded %s', async (kind, code) => {
     meaning.offered = true
     packSave.mockRejectedValueOnce(new ApiError(kind, 'English detail', code))

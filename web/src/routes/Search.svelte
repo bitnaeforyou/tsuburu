@@ -51,6 +51,7 @@
   let loading = $state(false)
   let error = $state<unknown>(null)
   let offset = $state(0)
+  const meaningSearch = $derived(params.scope === 'dialogue' && params.mode === 'meaning')
 
   let hits = $state<api.DialogueHit[]>([])
   /// How far into the dialogue's total a reader can actually page.
@@ -610,7 +611,12 @@
     <CorpusOffer ask onready={readDialogueStatus} />
   {/if}
   {#if error}
-    <ErrorNote {error} onretry={() => load(0)} />
+    <!-- A phrase goes to an embedding server, never to hitomi. -->
+    <ErrorNote
+      {error}
+      onretry={() => load(0)}
+      unreached={meaningSearch ? 'error.embedderNetwork' : undefined}
+    />
   {/if}
 
   {#if sectioned}

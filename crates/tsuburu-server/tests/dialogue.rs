@@ -1244,9 +1244,10 @@ async fn a_saved_server_that_does_not_answer_is_named_apart_from_the_model() {
     assert_eq!(body["code"], "saved_embedder_unreachable", "{body}");
 }
 
-/// A saved server that answers with a refusal is running, so it is not
-/// called silent: the pack form's own sentence about the URL and model name
-/// stands.
+/// A saved server that answered is running, so it is not called silent. It
+/// has its own code, so neither Settings nor the Search screen falls back to
+/// a sentence about something else: on the Search screen that would be
+/// hitomi, which was never asked.
 #[tokio::test]
 async fn a_saved_server_that_refuses_is_not_called_silent() {
     let server = wiremock::MockServer::start().await;
@@ -1255,17 +1256,112 @@ async fn a_saved_server_that_refuses_is_not_called_silent() {
         .expect(1)
         .mount(&server)
         .await;
+
+    let (status, body) = phrase_through_a_saved(&server.uri()).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "saved_embedder_refused", "{body}");
+    server.verify().await;
+}
+
+/// An answer with no usable vector in it is as good as a refusal.
+#[tokio::test]
+async fn a_saved_server_that_answers_without_a_vector_is_named() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (status, body) = phrase_through_a_saved(&server.uri()).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "saved_embedder_refused", "{body}");
+}
+
+/// A redirect the fetcher will not follow is an answer too: the server is
+/// running and said to go elsewhere.
+#[tokio::test]
+async fn a_saved_server_whose_redirect_is_refused_is_not_called_silent() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(307)
+                .insert_header("location", "http://127.0.0.1:9/v1/embeddings"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (status, body) = phrase_through_a_saved(&server.uri()).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "saved_embedder_refused", "{body}");
+}
+
+/// An address saved before addresses were checked, with no scheme, is never
+/// sent at all, so it is named as the address and not as a silent server.
+#[tokio::test]
+async fn a_saved_address_without_a_scheme_is_named_as_the_address() {
+    let (status, body) = phrase_through_a_saved("127.0.0.1:11434/v1/embeddings").await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "bad_embedder_url", "{body}");
+}
+
+/// Sends a phrase to the server saved at `url`, with the built-in model off.
+async fn phrase_through_a_saved(url: &str) -> (StatusCode, serde_json::Value) {
     let dir = tempfile::tempdir().unwrap();
     let store = store_with_a_vector(&dir);
-    let saved = serde_json::json!({ "url": server.uri(), "model": "Qwen3-Embedding-4B" });
+    let saved = serde_json::json!({ "url": url, "model": "Qwen3-Embedding-4B" });
     store.set_embedder(&saved.to_string()).unwrap();
     let app = app_with_model(store, offering(tsuburu_embed::runner::Runner::new(None)));
+    call(app, "GET", "/api/dialogue/phrase?q=hello", None).await
+}
+
+/// Only an address the fetcher can send to is saved: one with no scheme, a
+/// scheme other than http or https, or no host is refused with a code, so
+/// it is not called a silent server later.
+#[tokio::test]
+async fn the_pack_form_refuses_an_address_that_cannot_be_sent_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_a_vector(&dir);
+    let runner = offering(tsuburu_embed::runner::Runner::new(None));
+    for url in
+        ["127.0.0.1:11434/v1/embeddings", "localhost:11434", "ftp://example.com/v1", "http://"]
+    {
+        let pack = serde_json::json!({ "url": url, "model": "Qwen3-Embedding-4B" });
+        let app = app_with_model(Arc::clone(&store), Arc::clone(&runner));
+        let (status, body) = call(app, "PUT", "/api/dialogue/pack", Some(pack)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {body}");
+        assert_eq!(body["code"], "bad_embedder_url", "{url}: {body}");
+    }
+    let good = serde_json::json!({ "url": "https://example.com/v1/embeddings", "model": "m" });
+    let app = app_with_model(store, runner);
+    let (status, body) = call(app, "PUT", "/api/dialogue/pack", Some(good)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The model this program runs giving no usable vector is fixed the same way
+/// as it not answering, so it says the same.
+#[tokio::test]
+async fn the_running_model_answering_without_a_vector_says_to_turn_it_off_and_on() {
+    let model = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .mount(&model)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_model(
+        store_with_a_vector(&dir),
+        offering(tsuburu_embed::runner::Runner::serving_at(model.address().port(), "fake-key")),
+    );
 
     let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(body["code"].is_null(), "{body}");
-    server.verify().await;
+    assert_eq!(body["code"], "embedder_unreachable", "{body}");
 }
 
 /// The model this program runs not answering keeps its own code, which says

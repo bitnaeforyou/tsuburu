@@ -10,6 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tsuburu_dialogue::{Counts, DialogueStore, Hit, ImportSummary, Priority, Shard};
@@ -623,6 +624,9 @@ pub async fn set_embedder(
             ApiError::bad_request("give the embedding server's URL").coded("no_embedder_url")
         );
     }
+    if !tsuburu_fetch::is_sendable_url(&settings.url) {
+        return Err(unusable_embedder_url(&settings.url));
+    }
     let json = serde_json::to_string(&settings).map_err(|e| storage_error(&e))?;
     store.set_embedder(&json)?;
     Ok(Json(settings))
@@ -640,18 +644,54 @@ async fn embed(
         model: embedder.settings.model.clone(),
         dims,
     };
+    // An address saved before addresses were checked would fail before
+    // anything is sent, which the fetcher reports as no answer.
+    if !tsuburu_fetch::is_sendable_url(&config.url) {
+        return Err(unusable_embedder_url(&config.url));
+    }
     let body = tsuburu_embed::embedder::request_body(&config, text);
     let key = state.model.key_for(&config.url);
     let reply = state
         .fetcher
         .post_json(&config.url, &body, key.as_deref())
         .await
-        .map_err(|err| embedder_failure(embedder.whose, &config.url, &err))?;
-    tsuburu_embed::embedder::parse_embedding(&reply, dims).map_err(|e| ApiError {
-        error: ErrorKind::Network,
-        message: e.to_string(),
-        code: None,
+        .map_err(|err| embedder_failure(embedder.whose, &config.url, &Failure::Fetch(&err)))?;
+    tsuburu_embed::embedder::parse_embedding(&reply, dims).map_err(|err| {
+        embedder_failure(embedder.whose, &config.url, &Failure::NoVector(&err.to_string()))
     })
+}
+
+fn unusable_embedder_url(url: &str) -> ApiError {
+    ApiError::bad_request(format!(
+        "{url:?} is not an address the embedding server can be reached at; give one that \
+         starts with http:// or https://"
+    ))
+    .coded("bad_embedder_url")
+}
+
+/// How asking an embedding server for a vector went wrong.
+#[derive(Debug, Clone, Copy)]
+enum Failure<'a> {
+    /// The request itself: no answer, a refusal, or a redirect not followed.
+    Fetch(&'a FetchError),
+    /// An answer that holds no vector of the expected size.
+    NoVector(&'a str),
+}
+
+impl Failure<'_> {
+    /// True when nothing came back from the server at all.
+    fn is_silence(self) -> bool {
+        matches!(self, Self::Fetch(FetchError::Network(_)))
+    }
+}
+
+impl fmt::Display for Failure<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fetch(err) => write!(f, "{err}"),
+            Self::NoVector(why) => f.write_str(why),
+        }
+    }
 }
 
 /// Whose embedding server a phrase is sent to.
@@ -665,36 +705,34 @@ enum Embedder {
 
 /// Why `url` gave no vector, told apart by whose server it is: the model
 /// this program runs is fixed by turning it off and on, a saved server only
-/// by whoever runs it. A saved server that answered with a refusal is
-/// running, so it gets the pack form's own sentence about its URL and model
-/// name rather than being called silent.
-fn embedder_failure(whose: Embedder, url: &str, err: &FetchError) -> ApiError {
-    match (whose, err) {
-        (Embedder::RunningModel, _) => ApiError {
-            error: ErrorKind::Network,
-            message: format!(
-                "could not reach the model at {url} ({err}). Turn \"say it in your own words\" \
-                 off and back on in settings."
+/// by whoever runs it. A saved server that answered, with a refusal, a
+/// redirect or something that is not a vector, is running, so it is not
+/// called silent.
+fn embedder_failure(whose: Embedder, url: &str, failure: &Failure<'_>) -> ApiError {
+    let (message, code) = match whose {
+        Embedder::RunningModel => (
+            format!(
+                "could not get a vector from the model at {url} ({failure}). Turn \"say it in \
+                 your own words\" off and back on in settings."
             ),
-            code: Some("embedder_unreachable"),
-        },
-        (Embedder::Saved, FetchError::Network(_)) => ApiError {
-            error: ErrorKind::Network,
-            message: format!(
-                "could not reach the saved embedding server at {url} ({err}). Check that it is \
-                 running, or save another one."
+            "embedder_unreachable",
+        ),
+        Embedder::Saved if failure.is_silence() => (
+            format!(
+                "could not reach the saved embedding server at {url} ({failure}). Check that it \
+                 is running, or save another one."
             ),
-            code: Some("saved_embedder_unreachable"),
-        },
-        (Embedder::Saved, FetchError::Status(_) | FetchError::TooLarge(_)) => ApiError {
-            error: ErrorKind::Network,
-            message: format!(
-                "the saved embedding server at {url} answered but gave no vector ({err}). Check \
-                 its URL and model name."
+            "saved_embedder_unreachable",
+        ),
+        Embedder::Saved => (
+            format!(
+                "the saved embedding server at {url} answered but gave no vector ({failure}). \
+                 Check its URL and model name."
             ),
-            code: None,
-        },
-    }
+            "saved_embedder_refused",
+        ),
+    };
+    ApiError { error: ErrorKind::Network, message, code: Some(code) }
 }
 
 fn similarity_dir(store: &DialogueStore) -> Result<PathBuf, ApiError> {
