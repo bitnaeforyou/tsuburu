@@ -34,7 +34,9 @@ ARG TSUBURU_RELEASES=""
 RUN TSUBURU_RELEASES="$TSUBURU_RELEASES" cargo build --release --locked -p tsuburu
 
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
-# kor/jpn/eng are what the works are in; `osd` is what tesseract wants for
+# kor/jpn/eng/chi_sim/chi_tra are what the works are in; Chinese comes in
+# both scripts because hitomi does not say which a work uses, and the
+# recognition asks for the two together. `osd` is what tesseract wants for
 # page orientation.
 #
 # ImageMagick is what turns an AVIF page into something tesseract reads. It is
@@ -48,6 +50,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         tesseract-ocr-kor \
         tesseract-ocr-jpn \
         tesseract-ocr-eng \
+        tesseract-ocr-chi-sim \
+        tesseract-ocr-chi-tra \
         tesseract-ocr-osd \
         imagemagick \
         ca-certificates \
