@@ -3,6 +3,12 @@
 /// older than the source it would vouch for. It checks JavaScript syntax
 /// only: not the stylesheet, not runtime APIs, and not `export * as ns`
 /// (Safari 14.1), which an ES2021 parse accepts and the build target lowers.
+///
+/// "Older" goes by modification times, and the test trusts them: a `dist`
+/// copied without its times (`cp -r`, an artifact downloaded into a later CI
+/// job) gets fresh ones and may pass or fail at random. Nothing copies it
+/// today; build, check and test run in one job. A deleted source file and
+/// `package.json` or `tsconfig.json` are not seen either.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -35,13 +41,19 @@ function bundles(): { name: string; code: string }[] {
   return names.map((name) => ({ name, code: readFileSync(join(ASSETS, name), 'utf8') }))
 }
 
-/// The newest change to what the bundle is built from. Test files and the
-/// test helpers in `src/testing` are left out: they are not in the bundle.
+/// Files an editor or the system leaves beside the source: `.DS_Store` and
+/// other dotfiles, Vim swap files, Emacs backups and lock or autosave files.
+const NOT_SOURCE = /^\.|~$|^#.*#$|\.sw[a-p]$/
+
+/// The newest change to what the bundle is built from. Test files, the test
+/// helpers in `src/testing` and `NOT_SOURCE` are left out: they are not in
+/// the bundle, and Finder writes a `.DS_Store` after any build.
 function newestSourceChange(): { path: string; at: number } {
   const inputs = ['index.html', 'vite.config.ts', 'svelte.config.js', 'package-lock.json']
   const walk = (folder: string): string[] =>
     readdirSync(join(WEB, folder), { withFileTypes: true }).flatMap((entry) => {
       const path = join(folder, entry.name)
+      if (NOT_SOURCE.test(entry.name)) return []
       if (entry.isDirectory()) return path === join('src', 'testing') ? [] : walk(path)
       return /\.test\.ts$/.test(entry.name) ? [] : [path]
     })
@@ -97,4 +109,13 @@ test('no built script holds a regular expression Safari 14 refuses', () => {
 test('the check finds lookbehind and the newer flags, literal or in a string', () => {
   const code = "const a = /(?<=x)y/; const b = new RegExp('(?<!x)y'); const c = /z/d; const d = /[a]/v"
   expect(refusedRegExps(parse(code, { ecmaVersion: 'latest', sourceType: 'module' }))).toHaveLength(4)
+})
+
+test('the stale-dist check passes over what an editor or the system leaves beside the source', () => {
+  for (const name of ['.DS_Store', '.Gallery.svelte.swp', 'Gallery.svelte.swo', 'Gallery.svelte~', '#Gallery.svelte#']) {
+    expect(NOT_SOURCE.test(name), name).toBe(true)
+  }
+  for (const name of ['Gallery.svelte', 'app.css', 'router.ts', 'swap.ts']) {
+    expect(NOT_SOURCE.test(name), name).toBe(false)
+  }
 })
