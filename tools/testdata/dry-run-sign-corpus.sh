@@ -1061,6 +1061,12 @@ case_run "check_source, tag without the list, mirror whole: accepted" 0 \
   'checkout_untouched' check_source_of v1.0.0 "$whole_v10"
 case_run "check_source, tag without the list, mirror without the paths: refused" 1 \
   'grep -q "the release was not built from this source" "$root/out"' check_source_of v1.0.0 "$filtered_v10"
+# git rm skips paths outside the sparse cone, so the scratch index would keep
+# them and the whole tree would pass for the filtered one.
+git -C "$src" sparse-checkout set tools
+case_run "check_source, sparse checkout: refused" 1 \
+  'grep -q "is this checkout sparse" "$root/out"' check_source_of v1.1.0 "$filtered_v11"
+git -C "$src" sparse-checkout disable
 rm -rf "$src"
 
 real_corpus_after="$(real_corpus_state)"
