@@ -4,17 +4,20 @@
   /// How long the line stays over the page. It says something worth knowing
   /// once, not something to act on, so it gets out of the way by itself.
   export const SHOWN_MS = 8000
+  /// Set for the rest of the visit once the status says the hint cannot be
+  /// due here, so a device that never reads pages is not asked on every
+  /// reader open: on a desktop each ask can cost a hitomi request.
+  const NOT_DUE = 'tsuburu.readHint.notDue'
 </script>
 
 <script lang="ts">
   import * as api from './api'
   import { t } from './i18n.svelte'
-  import { keep, kept } from './kept'
+  import { keep, kept, keepThisVisit, keptThisVisit } from './kept'
 
-  let { id }: { id: number } = $props()
-
-  /// Already said on an earlier visit: nothing to watch, nothing to render.
-  const said = kept(READ_HINT_SHOWN) === 'yes'
+  /// Already said on an earlier visit, or known not to apply on this one:
+  /// nothing to watch, nothing to render.
+  const said = kept(READ_HINT_SHOWN) === 'yes' || keptThisVisit(NOT_DUE) === 'yes'
   let shown = $state(false)
 
   // Nothing tells a reader that reading is what fills dialogue search, so
@@ -22,11 +25,11 @@
   //
   // One status read on the way in and nothing after: whether one particular
   // page has been filed yet is only answered by scanning the whole store,
-  // which is not worth doing beside a reader loading images.
+  // which is not worth doing beside a reader loading images. Once per
+  // reader, not per work: moving to the next work inside the 8 s would
+  // otherwise cut the line short after it was spent.
   $effect(() => {
-    void id
-    shown = false
-    if (kept(READ_HINT_SHOWN) === 'yes') return
+    if (said) return
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -43,7 +46,11 @@
     api
       .dialogueStatus()
       .then((status) => {
-        if (stopped || !status.recognition || !status.settings?.read_indexing) return
+        if (!status.recognition || !status.settings?.read_indexing) {
+          keepThisVisit(NOT_DUE, 'yes')
+          return
+        }
+        if (stopped) return
         if (document.visibilityState === 'visible') show()
         else document.addEventListener('visibilitychange', show)
       })

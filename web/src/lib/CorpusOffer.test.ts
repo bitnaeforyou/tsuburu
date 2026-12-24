@@ -8,11 +8,18 @@ import type { CorpusState } from './api'
 import CorpusOffer from './CorpusOffer.svelte'
 
 const answer = vi.hoisted(() => ({ state: null as CorpusState | null, fetched: 0, looked: 0 }))
+const failing = vi.hoisted(() => ({ next: false }))
+const slow = vi.hoisted(() => ({ ms: 0 }))
 
 vi.mock('./api', async (original) => ({
   ...(await original<typeof import('./api')>()),
   corpusState: async () => {
     answer.looked += 1
+    if (failing.next) {
+      failing.next = false
+      throw new Error('the server is not answering')
+    }
+    if (slow.ms) await new Promise((resolve) => setTimeout(resolve, slow.ms))
     return answer.state
   },
   fetchCorpus: async () => {
@@ -30,6 +37,8 @@ beforeEach(() => {
   localStorage.clear()
   answer.fetched = 0
   answer.looked = 0
+  failing.next = false
+  slow.ms = 0
 })
 
 function failed(error: string, code?: string): CorpusState {
@@ -134,5 +143,67 @@ describe('the asked offer', () => {
     })
     await screen.findByRole('button', { name: t('corpus.get') })
     expect(offering).toBe(true)
+  })
+
+  test('stops watching once the corpus is in', async () => {
+    vi.useFakeTimers()
+    answer.state = fetching(10)
+    render(CorpusOffer, { onready: () => {} })
+    await vi.advanceTimersByTimeAsync(1000)
+    answer.state = { available: true, state: 'ready', works: 110000, taken: 3 }
+    await vi.advanceTimersByTimeAsync(1000)
+    const settled = answer.looked
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(answer.looked).toBe(settled)
+  })
+
+  test('stops watching on "not now"', async () => {
+    vi.useFakeTimers()
+    answer.state = idle
+    const screen = render(CorpusOffer, { ask: true })
+    await vi.advanceTimersByTimeAsync(0)
+    await fireEvent.click(screen.getByRole('button', { name: t('corpus.later') }))
+    const settled = answer.looked
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(answer.looked).toBe(settled)
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  test('stops watching when it leaves the page', async () => {
+    vi.useFakeTimers()
+    answer.state = fetching(10)
+    const screen = render(CorpusOffer, { onready: () => {} })
+    await vi.advanceTimersByTimeAsync(1000)
+    screen.unmount()
+    const settled = answer.looked
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(answer.looked).toBe(settled)
+  })
+
+  test('says nothing about offering when it could not ask', async () => {
+    answer.state = null
+    failing.next = true
+    let offering: boolean | undefined
+    render(CorpusOffer, {
+      get offering() {
+        return offering
+      },
+      set offering(value: boolean | undefined) {
+        offering = value
+      },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(failing.next).toBe(false)
+    expect(offering).toBeUndefined()
+  })
+
+  test('a slow answer does not let two looks overlap', async () => {
+    vi.useFakeTimers()
+    answer.state = fetching(10)
+    slow.ms = 2500
+    render(CorpusOffer, { onready: () => {} })
+    await vi.advanceTimersByTimeAsync(5000)
+    // One look takes 2.5 s; ticks that land while one is out are skipped.
+    expect(answer.looked).toBeLessThanOrEqual(3)
   })
 })

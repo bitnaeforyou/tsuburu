@@ -30,6 +30,8 @@
 
   let corpus = $state<api.CorpusState | null>(null)
   let dismissed = $state(false)
+  /// The state could not be asked for.
+  let unreachable = $state(false)
   /// Told to get out of the way while it fetches. The download goes on, and
   /// so does saying how far it has got - in one line rather than a panel.
   let tucked = $state(false)
@@ -41,6 +43,9 @@
 
   // Read once: a reader who said yes here goes on seeing how far the fetch
   // has got, and only an answer from an earlier visit puts the offer away.
+  // An offer built again (the scope switched and back) counts as a later
+  // visit, so its panel goes; the fetch's progress stays in the dialogue
+  // scope and in settings.
   const answeredBefore = kept(ASKED) === 'yes'
 
   $effect(() => {
@@ -66,7 +71,13 @@
     return () => clearInterval(timer)
   })
 
+  /// One look at a time: a state request slower than the interval would
+  /// otherwise see `fetching` twice and say it ended twice.
+  let looking = false
+
   async function look() {
+    if (looking) return
+    looking = true
     try {
       const was = corpus
       corpus = await api.corpusState()
@@ -74,7 +85,10 @@
       const arrived = corpus.state === 'fetching' && !(was?.works ?? 0) && (corpus.works ?? 0) > 0
       if (ended || arrived) onready?.()
     } catch {
+      unreachable = true
       dismissed = true
+    } finally {
+      looking = false
     }
   }
 
@@ -135,8 +149,11 @@
       corpus?.available === true &&
       (standing || (corpus.state !== 'ready' && !had)),
   )
+  // An offer that could not ask does not know whether this build can fetch,
+  // and must not be taken to say it cannot.
   $effect(() => {
-    if (corpus || dismissed) offering = offers
+    if (unreachable) offering = undefined
+    else if (corpus || dismissed) offering = offers
   })
 </script>
 

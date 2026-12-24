@@ -295,7 +295,7 @@ export const en = {
   'search.dialogueEmptyTitle': 'No dialogue to search yet',
   'search.dialogueEmpty': 'Dialogue search looks through the lines of pages read on this device and of the published dialogue corpus.',
   'reader.dialogueRead': 'The lines on pages you read here become searchable in dialogue search.',
-  'search.dialogueNoCorpus': 'This build cannot fetch the published corpus, and this device cannot read pages, so there is no dialogue to search here.',
+  'search.dialogueNoCorpus': 'This build cannot fetch the published corpus, and recognition is unavailable here, so there is no dialogue to search here.',
   'corpus.later': 'Not now',
   'corpus.background': 'Carry on',
   'corpus.progress': '{percent}% ({done} / {total} MB)',

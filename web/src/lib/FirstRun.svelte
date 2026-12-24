@@ -2,6 +2,7 @@
   import { i18n, t } from './i18n.svelte'
   import { endFirstRun, examples, firstRunOver } from './firstRun'
   import { read } from './library.svelte'
+  import { byTouch } from './reader.svelte'
   import { recent } from './recent'
 
   let {
@@ -13,8 +14,10 @@
     /// (a phone, or reading switched off), saying so would be a promise the
     /// app does not keep.
     readsPages = false,
-    /// Whether `readsPages` has been worked out yet. Until it has, the strip
-    /// holds its place with the sentence in, as most desktops will say it.
+    /// Whether `readsPages` has been worked out yet. Until it has, the
+    /// sentence that depends on it holds its place unseen, as most desktops
+    /// will say it - but not on a touch screen, which does not read pages,
+    /// so a phone's strip is never held taller than it ends up.
     pagesKnown = true,
   }: {
     onpick: (query: string) => void
@@ -33,11 +36,12 @@
   // search, which ends the first run anyway.
   const searchedBefore = recent().length > 0
   const due = $derived(!over && !searchedBefore)
-  const shown = $derived(due && read.known && pagesKnown && read.entries.size === 0)
-  /// Held, unseen, while the history and the status answer, so the strip
-  /// appearing, or growing a line, does not push down a feed already drawn
-  /// under it.
-  const held = $derived(due && (!read.known || !pagesKnown))
+  const shown = $derived(due && read.known && read.entries.size === 0)
+  /// Held, unseen, while the history answers, so the strip appearing does
+  /// not push down a feed already drawn under it. The status is waited for
+  /// by its one sentence only: on a desktop it can take a hitomi request.
+  const held = $derived(due && !read.known)
+  const sentenceHeld = $derived(!readsPages && !pagesKnown && !byTouch.is)
 
   // A reader who has read before is not new: put the strip away for good,
   // so the space is not held for them on the next start either.
@@ -72,7 +76,11 @@
     </div>
     <p>
       <span>{t('firstRun.paste')}</span>
-      {#if readsPages || held}<span>{t('firstRun.dialogue')}</span>{/if}
+      {#if readsPages}
+        <span>{t('firstRun.dialogue')}</span>
+      {:else if sentenceHeld}
+        <span class="placeholder" aria-hidden="true">{t('firstRun.dialogue')}</span>
+      {/if}
     </p>
   </section>
 {/if}
@@ -108,7 +116,8 @@
       padding: 0.55rem 0.9rem;
     }
   }
-  .held {
+  .held,
+  .placeholder {
     visibility: hidden;
   }
   /* Quiet, at the far end: the examples are the point, not putting them away. */

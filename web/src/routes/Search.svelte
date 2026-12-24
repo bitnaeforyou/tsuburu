@@ -35,6 +35,7 @@
   import FirstRun from '../lib/FirstRun.svelte'
   import { endFirstRun } from '../lib/firstRun'
   import { remember as rememberQuery } from '../lib/recent'
+  import { byTouch } from '../lib/reader.svelte'
   import { tick, untrack } from 'svelte'
 
   let { params }: { params: SearchState } = $props()
@@ -97,18 +98,30 @@
   async function readDialogueStatus() {
     try {
       const s = await api.dialogueStatus()
+      const wasEmpty = readSoFar === 0
       readSoFar = s.counts?.done ?? 0
       dialogueSupported = s.supported
       dialogueAvailable = s.supported && readSoFar > 0
       recognition = s.recognition
       readsPages = s.recognition && (s.settings?.read_indexing ?? false)
       dialogueKnown = true
+      if (wasEmpty && readSoFar > 0) searchAgainOverFilledIndex()
     } catch {
       // Without the status the dialogue scope stays hidden, and a dialogue
       // search reached by its address is asked anyway.
     } finally {
       statusAnswered = true
     }
+  }
+
+  /// A line searched while the index was empty found nothing because there
+  /// was nothing to look in. Once dialogue has come in - the corpus fetched
+  /// from the offer under it - that answer is wrong rather than old, and the
+  /// count beside it would say the line is not in works it was never looked
+  /// for in. A list that found something is left alone, as is one on its way.
+  function searchAgainOverFilledIndex() {
+    if (params.scope !== 'dialogue' || !params.query.trim() || total > 0 || loading) return
+    void load(0)
   }
 
   /// A dialogue search answers with the index's size as well, which is
@@ -514,9 +527,23 @@
     return said.join(' · ')
   })
 
-  /// Where focus goes when what held it leaves the page: the box the
-  /// first-run strip was there to get someone typing into.
-  async function focusSearch() {
+  let main = $state<HTMLElement>()
+
+  /// Where focus goes after a first-run example: the results it brought.
+  /// Not the search box, whose focus opens its suggestions over them and,
+  /// after a tap, raises a phone's keyboard.
+  async function focusResults() {
+    await tick()
+    // As the header's skip link does: focusable for this, not in the tab order.
+    main?.setAttribute('tabindex', '-1')
+    main?.focus()
+  }
+
+  /// Where focus goes when the strip is closed: the box it was there to get
+  /// someone typing into, where typing is done with keys rather than a
+  /// keyboard that would cover half the screen.
+  async function focusAfterClose() {
+    if (byTouch.is) return focusResults()
     await tick()
     document.querySelector<HTMLInputElement>('search input')?.focus()
   }
@@ -525,7 +552,7 @@
   function pick(query: string) {
     rememberQuery(query)
     go({ query })
-    void focusSearch()
+    void focusResults()
   }
 
   function pickOrder(event: Event) {
@@ -565,11 +592,11 @@
   {dialogueSupported}
 />
 
-<main>
+<main bind:this={main}>
   <h1 class="sr-only">{t('nav.search')}</h1>
 
   {#if !params.query.trim() && params.scope !== 'dialogue'}
-    <FirstRun onpick={pick} onclose={focusSearch} {readsPages} pagesKnown={statusAnswered} />
+    <FirstRun onpick={pick} onclose={focusAfterClose} {readsPages} pagesKnown={statusAnswered} />
   {/if}
   <!-- Asked once a search has shown what the app does, rather than before
        the reader has seen anything: the question is asked once. -->

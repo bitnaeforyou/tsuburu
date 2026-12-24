@@ -1,12 +1,13 @@
 /// The order a search is asked in, and where the reader can change it.
 
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render, waitFor } from '@testing-library/svelte'
 import { t } from '../lib/i18n.svelte'
 import { preferred, remember } from '../lib/preferences'
 import { forget } from '../lib/results.svelte'
 import { defaultSearch, parse, type SearchState } from '../lib/router'
 import { FIRST_RUN_OVER } from '../lib/firstRun'
+import { byTouch } from '../lib/reader.svelte'
 import { built, stub } from '../testing/CorpusOfferStub.svelte'
 import Search from './Search.svelte'
 
@@ -21,7 +22,7 @@ vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/SearchBar.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Card.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/CorpusOffer.svelte', async () => await import('../testing/CorpusOfferStub.svelte'))
-vi.mock('../lib/FirstRun.svelte', () => ({ default: () => {} }))
+vi.mock('../lib/FirstRun.svelte', async () => await import('../testing/FirstRunStub.svelte'))
 vi.mock('../lib/DialogueHitList.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/library.svelte', () => ({ library: { load: async () => {} } }))
 vi.mock('../lib/api', async (original) => ({
@@ -315,6 +316,26 @@ describe('the dialogue with nothing in it', () => {
     )
   })
 
+  test('searches a line already on screen again once dialogue comes in', async () => {
+    index.done = 0
+    const screen = opened({ scope: 'dialogue', query: '좋아' })
+    await screen.findByRole('heading', { name: t('search.dialogueEmptyTitle') })
+    expect(asked.dialogue).toHaveBeenCalledTimes(1)
+    index.done = 40
+    await fireEvent.click(screen.getByRole('button', { name: 'stub: corpus ready' }))
+    await waitFor(() => expect(asked.dialogue).toHaveBeenCalledTimes(2))
+    expect(asked.dialogue.mock.lastCall?.[0]).toBe('좋아')
+  })
+
+  test('does not search a line again when the status only confirms what was there', async () => {
+    const screen = opened({ scope: 'dialogue', query: '좋아' })
+    await waitFor(() => expect(asked.dialogue).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(t('search.noResultsFor', { query: '좋아' })))
+    await fireEvent.click(screen.getByRole('button', { name: 'stub: corpus ready' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(asked.dialogue).toHaveBeenCalledTimes(1)
+  })
+
   test('asks again on turning to the dialogue', async () => {
     index.done = 0
     const screen = opened({ scope: 'hitomi', query: 'glasses' })
@@ -350,6 +371,47 @@ describe('the dialogue with nothing in it', () => {
 })
 
 describe('the first run', () => {
+  /// The real search bar opens its suggestions on focus; a stand-in box is
+  /// enough to tell whether focus went there.
+  function searchBox() {
+    const box = document.createElement('search')
+    box.innerHTML = '<input aria-label="search box">'
+    document.body.append(box)
+    return box.querySelector('input') as HTMLInputElement
+  }
+
+  afterEach(() => {
+    document.querySelectorAll('search').forEach((box) => box.remove())
+    byTouch.is = false
+  })
+
+  test('a chip moves focus to the results, not into the search box', async () => {
+    const input = searchBox()
+    const screen = opened({ scope: 'hitomi', query: '' })
+    await fireEvent.click(screen.getByRole('button', { name: 'stub: first-run chip' }))
+    const main = screen.container.querySelector('main')
+    await waitFor(() => expect(document.activeElement).toBe(main))
+    expect(input).not.toHaveFocus()
+  })
+
+  test('closing it puts focus in the search box where there is a keyboard', async () => {
+    const input = searchBox()
+    const screen = opened({ scope: 'hitomi', query: '' })
+    await fireEvent.click(screen.getByRole('button', { name: 'stub: first-run close' }))
+    await waitFor(() => expect(input).toHaveFocus())
+  })
+
+  test('closing it on a touch screen does not raise the keyboard', async () => {
+    byTouch.is = true
+    const input = searchBox()
+    const screen = opened({ scope: 'hitomi', query: '' })
+    await fireEvent.click(screen.getByRole('button', { name: 'stub: first-run close' }))
+    const main = screen.container.querySelector('main')
+    await waitFor(() => expect(document.activeElement).toBe(main))
+    expect(input).not.toHaveFocus()
+  })
+
+
   test('ends with a first search', async () => {
     opened({ scope: 'hitomi', query: 'glasses' })
     await waitFor(() => expect(localStorage.getItem(FIRST_RUN_OVER)).toBe('yes'))

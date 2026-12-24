@@ -333,7 +333,7 @@
       {/if}
       <!-- Outside the chrome that comes and goes, so a tap in the middle
            of the page does not ask again whether to say it. -->
-      <ReadHint {id} />
+      <ReadHint />
     </div>
   {:else}
     <!-- The work before the pages: what it is, who made it, and whether you

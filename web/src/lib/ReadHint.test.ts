@@ -10,12 +10,14 @@ const server = vi.hoisted(() => ({
   status: null as unknown as DialogueStatus,
   asked: 0,
   stored: 0,
+  fails: false,
 }))
 
 vi.mock('./api', async (original) => ({
   ...(await original<typeof import('./api')>()),
   dialogueStatus: async () => {
     server.asked += 1
+    if (server.fails) throw new Error('busy')
     return server.status
   },
   stored: async () => {
@@ -38,9 +40,11 @@ let visibility: DocumentVisibilityState = 'visible'
 beforeEach(() => {
   vi.useFakeTimers()
   localStorage.clear()
+  sessionStorage.clear()
   server.status = { supported: true, recognition: true, settings: settings(true) }
   server.asked = 0
   server.stored = 0
+  server.fails = false
   visibility = 'visible'
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
 })
@@ -54,23 +58,23 @@ const hint = () => t('reader.dialogueRead')
 
 describe('the reader hint', () => {
   test('says so where the pages read here are recognised, and remembers it was said', async () => {
-    const screen = render(ReadHint, { id: 42 })
+    const screen = render(ReadHint)
     await vi.advanceTimersByTimeAsync(0)
     expect(screen.getByRole('status')).toHaveTextContent(hint())
     expect(localStorage.getItem(READ_HINT_SHOWN)).toBe('yes')
   })
 
   test('asks the status once and never scans the store', async () => {
-    const screen = render(ReadHint, { id: 42 })
+    const screen = render(ReadHint)
     await vi.advanceTimersByTimeAsync(SHOWN_MS * 30)
-    screen.rerender({ id: 42 })
+    screen.rerender({})
     await vi.advanceTimersByTimeAsync(SHOWN_MS * 30)
     expect(server.asked).toBe(1)
     expect(server.stored).toBe(0)
   })
 
   test('gets out of the way by itself', async () => {
-    const screen = render(ReadHint, { id: 42 })
+    const screen = render(ReadHint)
     await vi.advanceTimersByTimeAsync(0)
     expect(screen.getByRole('status')).toHaveTextContent(hint())
     await vi.advanceTimersByTimeAsync(SHOWN_MS)
@@ -79,14 +83,14 @@ describe('the reader hint', () => {
 
   test('is said only once, and renders nothing after', async () => {
     localStorage.setItem(READ_HINT_SHOWN, 'yes')
-    const screen = render(ReadHint, { id: 42 })
+    const screen = render(ReadHint)
     await vi.advanceTimersByTimeAsync(SHOWN_MS)
     expect(screen.queryByRole('status')).toBeNull()
     expect(server.asked).toBe(0)
   })
 
   test('leaving before the status answers says nothing and spends nothing', async () => {
-    const screen = render(ReadHint, { id: 42 })
+    const screen = render(ReadHint)
     screen.unmount()
     await vi.advanceTimersByTimeAsync(SHOWN_MS)
     expect(localStorage.getItem(READ_HINT_SHOWN)).toBeNull()
@@ -94,7 +98,7 @@ describe('the reader hint', () => {
 
   test('waits for a window in the background to come back before it is spent', async () => {
     visibility = 'hidden'
-    const screen = render(ReadHint, { id: 42 })
+    const screen = render(ReadHint)
     await vi.advanceTimersByTimeAsync(0)
     expect(screen.getByRole('status')).toHaveTextContent('')
     expect(localStorage.getItem(READ_HINT_SHOWN)).toBeNull()
@@ -107,7 +111,7 @@ describe('the reader hint', () => {
 
   test('leaving while the window is in the background spends nothing later', async () => {
     visibility = 'hidden'
-    const screen = render(ReadHint, { id: 42 })
+    const screen = render(ReadHint)
     await vi.advanceTimersByTimeAsync(0)
     screen.unmount()
     visibility = 'visible'
@@ -121,9 +125,32 @@ describe('the reader hint', () => {
     ['reading is switched off', { supported: true, recognition: true, settings: settings(false) }],
   ])('says nothing when %s', async (_name, status) => {
     server.status = status as DialogueStatus
-    const screen = render(ReadHint, { id: 42 })
+    const screen = render(ReadHint)
     await vi.advanceTimersByTimeAsync(SHOWN_MS)
     expect(screen.getByRole('status')).toHaveTextContent('')
     expect(localStorage.getItem(READ_HINT_SHOWN)).toBeNull()
+  })
+
+  test.each([
+    ['this device cannot read pages', { supported: true, recognition: false }],
+    ['reading is switched off', { supported: true, recognition: true, settings: settings(false) }],
+  ])('asks once a visit when %s, not on every reader open', async (_name, status) => {
+    server.status = status as DialogueStatus
+    render(ReadHint).unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    const again = render(ReadHint)
+    await vi.advanceTimersByTimeAsync(SHOWN_MS)
+    expect(server.asked).toBe(1)
+    expect(again.queryByRole('status')).toBeNull()
+  })
+
+  test('a status that could not be read is asked again on the next open', async () => {
+    server.fails = true
+    render(ReadHint).unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    server.fails = false
+    const again = render(ReadHint)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(again.getByRole('status')).toHaveTextContent(hint())
   })
 })

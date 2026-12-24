@@ -7,6 +7,7 @@ import { i18n, t } from './i18n.svelte'
 import { examples, FIRST_RUN_OVER, endFirstRun } from './firstRun'
 import { held } from './traces'
 import { read } from './library.svelte'
+import { byTouch } from './reader.svelte'
 import FirstRun from './FirstRun.svelte'
 
 
@@ -90,11 +91,29 @@ test('is not shown to a reader with reading history, on this start or the next',
   read.forget()
 })
 
-test('holds its place, sentence and all, until it knows whether pages are read here', async () => {
+test('shows once the history is known, holding only the sentence while the status answers', async () => {
   const screen = render(FirstRun, { onpick: () => {}, readsPages: false, pagesKnown: false })
-  await waitFor(() => expect(screen.container.querySelector('section')).toHaveAttribute('aria-hidden', 'true'))
-  expect(screen.container.querySelector('section')).toHaveTextContent(t('firstRun.dialogue'))
-  await screen.rerender({ onpick: () => {}, readsPages: false, pagesKnown: true })
   expect(await screen.findByRole('button', { name: t('firstRun.close') })).toBeInTheDocument()
+  expect(screen.container.querySelector('section')).not.toHaveAttribute('aria-hidden')
+  expect(screen.getByText(t('firstRun.dialogue'))).toHaveClass('placeholder')
+  await screen.rerender({ onpick: () => {}, readsPages: false, pagesKnown: true })
   expect(screen.queryByText(t('firstRun.dialogue'))).toBeNull()
+})
+
+test('shows the sentence for real once the status says pages are read', async () => {
+  const screen = render(FirstRun, { onpick: () => {}, readsPages: false, pagesKnown: false })
+  await screen.findByRole('button', { name: t('firstRun.close') })
+  await screen.rerender({ onpick: () => {}, readsPages: true, pagesKnown: true })
+  expect(screen.getByText(t('firstRun.dialogue'))).not.toHaveClass('placeholder')
+})
+
+test('holds no room for the sentence on a touch screen, which does not read pages', async () => {
+  byTouch.is = true
+  try {
+    const screen = render(FirstRun, { onpick: () => {}, readsPages: false, pagesKnown: false })
+    await screen.findByRole('button', { name: t('firstRun.close') })
+    expect(screen.queryByText(t('firstRun.dialogue'))).toBeNull()
+  } finally {
+    byTouch.is = false
+  }
 })
