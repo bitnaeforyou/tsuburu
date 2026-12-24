@@ -89,3 +89,12 @@ test('is not shown to a reader with reading history, on this start or the next',
   await waitFor(() => expect(localStorage.getItem(FIRST_RUN_OVER)).toBe('yes'))
   read.forget()
 })
+
+test('holds its place, sentence and all, until it knows whether pages are read here', async () => {
+  const screen = render(FirstRun, { onpick: () => {}, readsPages: false, pagesKnown: false })
+  await waitFor(() => expect(screen.container.querySelector('section')).toHaveAttribute('aria-hidden', 'true'))
+  expect(screen.container.querySelector('section')).toHaveTextContent(t('firstRun.dialogue'))
+  await screen.rerender({ onpick: () => {}, readsPages: false, pagesKnown: true })
+  expect(await screen.findByRole('button', { name: t('firstRun.close') })).toBeInTheDocument()
+  expect(screen.queryByText(t('firstRun.dialogue'))).toBeNull()
+})

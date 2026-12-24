@@ -265,6 +265,15 @@ describe('the dialogue with nothing in it', () => {
     expect(control(screen)).toBeNull()
   })
 
+  test('keeps one offer while it learns the index is empty', async () => {
+    index.done = 0
+    const before = built.count
+    const screen = opened({ scope: 'dialogue', query: '좋아' })
+    await screen.findByRole('heading', { name: t('search.dialogueEmptyTitle') })
+    expect(offers(screen)).toEqual(['false'])
+    expect(built.count - before).toBe(1)
+  })
+
   test('is read out', async () => {
     index.done = 0
     const screen = opened({ scope: 'dialogue', query: '좋아' })

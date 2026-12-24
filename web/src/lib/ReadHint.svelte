@@ -59,19 +59,30 @@
 </script>
 
 <!-- Fixed over the reader rather than in its flow, so saying it never moves
-     the page being read, and it is on screen in every layout. In the page
-     from the start: a live region has to be there before its text changes,
-     or the change is not announced. -->
+     the page being read, and it is on screen in every layout. The live region
+     is there from the start, as a region has to be before its text changes
+     or the change is not announced, and it takes no room: the line is put in
+     it and taken out, so nothing on the page, the line included, moves. -->
 {#if !said}
-  <p class="said" class:quiet={!shown} role="status">{shown ? t('reader.dialogueRead') : ''}</p>
+  <div class="live" role="status">
+    {#if shown}<p>{t('reader.dialogueRead')}</p>{/if}
+  </div>
 {/if}
 
 <style>
-  .said {
+  .live {
     position: fixed;
     inset-inline: 0;
     bottom: calc(1rem + var(--safe-bottom));
     z-index: 7;
+    height: 0;
+    /* Taps on the page under it still turn the page. */
+    pointer-events: none;
+  }
+  p {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
     width: fit-content;
     max-width: min(32rem, calc(100% - 2 * var(--gutter)));
     margin: 0 auto;
@@ -83,12 +94,5 @@
     font-size: var(--text-sm);
     text-align: center;
     text-wrap: pretty;
-    /* Taps on the page under it still turn the page. */
-    pointer-events: none;
-  }
-  .said.quiet {
-    padding: 0;
-    border-color: transparent;
-    background: transparent;
   }
 </style>

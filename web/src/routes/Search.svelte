@@ -35,7 +35,7 @@
   import FirstRun from '../lib/FirstRun.svelte'
   import { endFirstRun } from '../lib/firstRun'
   import { remember as rememberQuery } from '../lib/recent'
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
 
   let { params }: { params: SearchState } = $props()
 
@@ -60,6 +60,9 @@
   let dialogueSupported = $state(false)
   /// Whether this device reads the pages it opens for their dialogue.
   let readsPages = $state(false)
+  /// Whether the status has answered, or failed to, so the first-run strip
+  /// knows what it says before it takes its place.
+  let statusAnswered = $state(false)
   /// Whether this device can read pages for dialogue at all.
   let recognition = $state(true)
   /// Whether the status or a dialogue search has said how much is in the
@@ -81,10 +84,14 @@
   /// mount, so the only way to make it ask again is to build it again.
   let generation = $state(0)
 
+  // Once, on the way in: the favourites' own state is read on the way into
+  // `load`, and answering would otherwise ask for everything here again.
   $effect(() => {
-    void library.load().catch(() => {})
-    void api.metaStatus().then((s) => (localAvailable = s.available)).catch(() => {})
-    void readDialogueStatus()
+    untrack(() => {
+      void library.load().catch(() => {})
+      void api.metaStatus().then((s) => (localAvailable = s.available)).catch(() => {})
+      void readDialogueStatus()
+    })
   })
 
   async function readDialogueStatus() {
@@ -99,6 +106,8 @@
     } catch {
       // Without the status the dialogue scope stays hidden, and a dialogue
       // search reached by its address is asked anyway.
+    } finally {
+      statusAnswered = true
     }
   }
 
@@ -560,7 +569,7 @@
   <h1 class="sr-only">{t('nav.search')}</h1>
 
   {#if !params.query.trim() && params.scope !== 'dialogue'}
-    <FirstRun onpick={pick} onclose={focusSearch} {readsPages} />
+    <FirstRun onpick={pick} onclose={focusSearch} {readsPages} pagesKnown={statusAnswered} />
   {/if}
   <!-- Asked once a search has shown what the app does, rather than before
        the reader has seen anything: the question is asked once. -->
@@ -601,16 +610,19 @@
         <p>{corpusOffered ? t('dialogue.unsupportedPlain') : t('search.dialogueNoCorpus')}</p>
       {/if}
     </section>
+  {/if}
+  {#if params.scope === 'dialogue'}
+    <!-- Where it is worth the most: the results are thin, or there are none,
+         because the corpus is not in yet. One offer either way, so learning
+         the index is empty does not build it again. -->
     <CorpusOffer onready={readDialogueStatus} bind:offering={corpusOffered} />
-  {:else if params.scope === 'dialogue'}
-    <!-- Where it is worth the most: the results are thin, and the reason is
-         that the corpus is not in yet. -->
-    <CorpusOffer onready={readDialogueStatus} />
-    {#key key}
-      <DialogueHitList {hits} />
-    {/key}
-    {#if beyondPaging}
-      <p class="count">{t('search.beyondPaging', { n: number(reachable), total: number(total) })}</p>
+    {#if !dialogueEmpty}
+      {#key key}
+        <DialogueHitList {hits} />
+      {/key}
+      {#if beyondPaging}
+        <p class="count">{t('search.beyondPaging', { n: number(reachable), total: number(total) })}</p>
+      {/if}
     {/if}
   {:else}
     <Grid>

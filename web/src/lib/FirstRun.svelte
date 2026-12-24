@@ -13,7 +13,15 @@
     /// (a phone, or reading switched off), saying so would be a promise the
     /// app does not keep.
     readsPages = false,
-  }: { onpick: (query: string) => void; onclose?: () => void; readsPages?: boolean } = $props()
+    /// Whether `readsPages` has been worked out yet. Until it has, the strip
+    /// holds its place with the sentence in, as most desktops will say it.
+    pagesKnown = true,
+  }: {
+    onpick: (query: string) => void
+    onclose?: () => void
+    readsPages?: boolean
+    pagesKnown?: boolean
+  } = $props()
 
   let over = $state(firstRunOver())
 
@@ -25,10 +33,11 @@
   // search, which ends the first run anyway.
   const searchedBefore = recent().length > 0
   const due = $derived(!over && !searchedBefore)
-  const shown = $derived(due && read.known && read.entries.size === 0)
-  /// Held, unseen, while the history answers, so the strip appearing does
-  /// not push down a feed already drawn under it.
-  const held = $derived(due && !read.known)
+  const shown = $derived(due && read.known && pagesKnown && read.entries.size === 0)
+  /// Held, unseen, while the history and the status answer, so the strip
+  /// appearing, or growing a line, does not push down a feed already drawn
+  /// under it.
+  const held = $derived(due && (!read.known || !pagesKnown))
 
   // A reader who has read before is not new: put the strip away for good,
   // so the space is not held for them on the next start either.
@@ -63,7 +72,7 @@
     </div>
     <p>
       <span>{t('firstRun.paste')}</span>
-      {#if readsPages}<span>{t('firstRun.dialogue')}</span>{/if}
+      {#if readsPages || held}<span>{t('firstRun.dialogue')}</span>{/if}
     </p>
   </section>
 {/if}
