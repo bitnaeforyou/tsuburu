@@ -106,6 +106,42 @@ describe('watchForUpdate', () => {
     expect(notice.updateOffered()).toBe(true)
   })
 
+  test('a check that got no answer is asked about once more, after the start check retries', async () => {
+    const notice = await fresh()
+    server.answers = [{ state: 'check_failed', reason: 'network' }, { state: 'found', version: '0.7.0' }]
+    notice.watchForUpdate()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(server.asked).toBe(1)
+    expect(notice.updateOffered()).toBe(false)
+    await vi.advanceTimersByTimeAsync(notice.UPDATE_RETRY_MS - 1)
+    expect(server.asked).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(server.asked).toBe(2)
+    expect(notice.updateOffered()).toBe(true)
+  })
+
+  test('the extra question is asked only once', async () => {
+    const notice = await fresh()
+    server.answers = [{ state: 'check_failed', reason: 'network' }]
+    notice.watchForUpdate()
+    await vi.advanceTimersByTimeAsync(notice.UPDATE_RETRY_MS * 10)
+    expect(server.asked).toBe(2)
+  })
+
+  test('the retry still being out is waited for, and then it stops', async () => {
+    const notice = await fresh()
+    server.answers = [
+      { state: 'check_failed', reason: 'network' },
+      { state: 'checking' },
+      { state: 'check_failed', reason: 'network' },
+    ]
+    notice.watchForUpdate()
+    await vi.advanceTimersByTimeAsync(notice.UPDATE_RETRY_MS + notice.UPDATE_POLL_MS)
+    expect(server.asked).toBe(3)
+    await vi.advanceTimersByTimeAsync(notice.UPDATE_RETRY_MS * 10)
+    expect(server.asked).toBe(3)
+  })
+
   test('what Settings hears is shown at once', async () => {
     const notice = await fresh()
     notice.noteUpdate({ ...base, state: 'found', version: '0.7.0' })

@@ -193,6 +193,18 @@ describe('the update panel', () => {
     expect(toggle.checked).toBe(false)
   })
 
+  test('a switch that could not be kept goes back and says why', async () => {
+    switching.mockClear()
+    switching.mockRejectedValueOnce(new Error('the library could not be opened'))
+    const screen = await panel({ state: 'current' })
+    const toggle = screen.getByRole('checkbox', { name: t('update.atStart') }) as HTMLInputElement
+    await fireEvent.click(toggle)
+    await settle()
+    expect(switching).toHaveBeenCalledWith(false)
+    expect(toggle.checked).toBe(true)
+    expect(screen.getByRole('alert').textContent).toContain('the library could not be opened')
+  })
+
   test('a copy that was built rather than downloaded has no switch to offer', async () => {
     const screen = await panel({ state: 'idle', published: false })
     expect(screen.queryByRole('checkbox', { name: t('update.atStart') })).toBeNull()

@@ -31,6 +31,7 @@
   let huntResult = $state<string | null>(null)
 
   let update = $state<api.UpdateState | null>(null)
+  let atStartError = $state<string | null>(null)
   let model = $state<api.ModelState | null>(null)
   let modelError = $state<string | null>(null)
   let cache = $state<{
@@ -147,12 +148,15 @@
     noteUpdate(next)
   }
 
-  async function setCheckAtStart(on: boolean) {
+  async function setCheckAtStart(input: HTMLInputElement) {
+    atStartError = null
     try {
-      showUpdate(await api.setCheckAtStart(on))
-    } catch {
-      // The switch goes back to what is kept; the next poll redraws it.
-      void refreshUpdate()
+      showUpdate(await api.setCheckAtStart(input.checked))
+    } catch (cause) {
+      // Svelte does not write `checked` again when the kept value has not
+      // changed, so the box is put back by hand to what is kept.
+      input.checked = update?.check_at_start ?? true
+      atStartError = cause instanceof Error ? cause.message : String(cause)
     }
   }
 
@@ -547,10 +551,11 @@
           <input
             type="checkbox"
             checked={update.check_at_start}
-            onchange={(e) => void setCheckAtStart(e.currentTarget.checked)}
+            onchange={(e) => void setCheckAtStart(e.currentTarget)}
           />
           {t('update.atStart')}
         </label>
+        {#if atStartError}<p class="muted small" role="alert">{atStartError}</p>{/if}
       {/if}
     </section>
 

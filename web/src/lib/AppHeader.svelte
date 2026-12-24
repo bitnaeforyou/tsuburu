@@ -141,7 +141,11 @@
     margin-inline-start: 0.5rem;
   }
 
+  /* Relative so the dot sits beside the word on a desktop and on the corner
+     of the picture on a phone: in the way of neither, and the same place on
+     every screen. */
   nav a {
+    position: relative;
     text-decoration: none;
     color: var(--muted);
     padding: 0.3rem 0.7rem;
@@ -151,12 +155,6 @@
 
   nav a:hover {
     color: var(--text);
-  }
-
-  /* Beside the word on a desktop and on the corner of the picture on a
-     phone: in the way of neither, and the same place on every screen. */
-  nav a {
-    position: relative;
   }
 
   .dot {

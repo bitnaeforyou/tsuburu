@@ -2,12 +2,18 @@
 ///
 /// The program asks once as it starts, and the answer takes a moment, so a
 /// screen that read the state once would nearly always read `checking` and
-/// never show the dot. It asks again while the check is out, then stops.
+/// never show the dot. It asks again while the check is out, and once more
+/// after a check that got no answer, then stops.
 
 import { updateState, type UpdateState } from './api'
 
 /// How long to wait before asking again while the check is still out.
 export const UPDATE_POLL_MS = 2000
+
+/// How long to wait after a check that got no answer. The start check tries
+/// once more 15 s after its first miss (`RETRY_AT_START` in the updater), so
+/// asking a little after that sees the retry under way or done.
+export const UPDATE_RETRY_MS = 17_000
 
 const notice = $state({ offered: false })
 let watching = false
@@ -35,10 +41,10 @@ export function noteUpdate(update: UpdateState) {
 export function watchForUpdate() {
   if (watching) return
   watching = true
-  void ask()
+  void ask({ retried: false })
 }
 
-async function ask() {
+async function ask(loop: { retried: boolean }) {
   let update: UpdateState
   try {
     update = await updateState()
@@ -49,7 +55,10 @@ async function ask() {
   }
   noteUpdate(update)
   if (update.state === 'checking') {
-    setTimeout(() => void ask(), UPDATE_POLL_MS)
+    setTimeout(() => void ask(loop), UPDATE_POLL_MS)
+  } else if (update.state === 'check_failed' && !loop.retried) {
+    // Once per loop, so a check that never gets an answer is not asked about forever.
+    setTimeout(() => void ask({ retried: true }), UPDATE_RETRY_MS)
   } else {
     watching = false
   }
