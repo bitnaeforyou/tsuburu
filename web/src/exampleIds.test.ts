@@ -10,8 +10,9 @@ import { expect, test } from 'vitest'
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..')
 const LOCALES = join(WEB, 'src', 'lib', 'locales')
 /// The app reads a run of five digits or more as a work number
-/// (`galleryNamed` in `router.ts`), so any such run is one to the reader.
-const WORK_NUMBER = /(?<![0-9A-Za-z_#])[0-9]{5,}(?![0-9A-Za-z_])/g
+/// (`galleryNamed` in `router.ts`), so any such run is one to the reader,
+/// also after a `#`, the app's own way to write a work.
+const WORK_NUMBER = /(?<![0-9A-Za-z_])[0-9]{5,}(?![0-9A-Za-z_])/g
 /// Nine digits starting 777000, two orders of magnitude past the
 /// seven-digit numbers hitomi issues today.
 const MADE_UP = /^777000[0-9]{3}$/
@@ -48,8 +49,9 @@ test.each(components)('the placeholders in %s name no real-looking work number',
 })
 
 test('the check finds five digits and more and lets the made-up ones pass', () => {
-  expect(realLookingIds('like 00000, 0000000 or 777000999; 777000777; 1700; v0.6.22; #00000040')).toEqual([
+  expect(realLookingIds('like 00000, 0000000 or 777000999; #777000777; 1700; v0.6.22; #0000000')).toEqual([
     '00000',
+    '0000000',
     '0000000',
   ])
 })

@@ -11,7 +11,13 @@ import { expect, test } from 'vitest'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SCANNED_TREES = ['crates', join('mobile', 'src-tauri', 'src'), join('web', 'src')]
+/// The old plans and specs quote test code, and the mirror publishes them.
+const SCANNED_DOCS = join('docs', 'superpowers')
 const SKIPPED_DIRS = new Set(['target', 'node_modules', 'dist', 'gen'])
+
+/// A `#[cfg(test)]` on a single item (a helper, a hook) can sit well above
+/// the test module, so the test region starts at the one that opens a module.
+const TEST_MODULE_START = /#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+\w+\s*\{/
 
 const SHA256_HEX = /(?<![0-9A-Za-z_])[0-9a-f]{64}(?![0-9A-Za-z_])/g
 /// Digests of public test vectors that tests compare against on purpose.
@@ -44,23 +50,26 @@ function filesUnder(dir: string): string[] {
   })
 }
 
-/// The part of a file that is test data: all of a file under `tests/` or a
-/// web test, and in Rust sources what follows the first `#[cfg(test)]`,
-/// which is where this repository keeps its test modules.
+/// The part of a file that is test data: all of a file under `tests/`, a
+/// web test or an old plan or spec, and in Rust sources what follows the
+/// first `#[cfg(test)]` module, which is where this repository keeps its tests.
 function testText(path: string): string | null {
   const parts = relative(ROOT, path).split(sep)
   const text = () => readFileSync(path, 'utf8')
   if (parts.includes('tests') && /\.(rs|js|json|txt)$/.test(path)) return text()
   if (path.endsWith('.test.ts')) return text()
-  if (path.endsWith('.rs')) {
-    const source = text()
-    const at = source.indexOf('#[cfg(test)]')
-    return at < 0 ? null : source.slice(at)
-  }
+  if (path.endsWith('.md')) return text()
+  if (path.endsWith('.rs')) return testRegion(text())
   return null
 }
 
-const scanned = SCANNED_TREES.flatMap((tree) => filesUnder(join(ROOT, tree)))
+function testRegion(source: string): string | null {
+  const at = source.search(TEST_MODULE_START)
+  return at < 0 ? null : source.slice(at)
+}
+
+const scanned = [...SCANNED_TREES, SCANNED_DOCS]
+  .flatMap((tree) => filesUnder(join(ROOT, tree)))
   .map((path) => ({ file: relative(ROOT, path), text: testText(path) }))
   .filter((entry): entry is { file: string; text: string } => entry.text !== null)
 
@@ -68,6 +77,22 @@ test('the scan reaches the captured-format fixture and the Rust test modules', (
   const files = scanned.map((entry) => entry.file.split(sep).join('/'))
   expect(files).toContain('crates/tsuburu-hitomi/tests/fixtures/gallery.js')
   expect(files).toContain('crates/tsuburu/src/main.rs')
+  expect(files).toContain('docs/superpowers/plans/2026-09-05-search-core-and-viewer.md')
+})
+
+test('the Rust test region starts at the test module, not at an earlier test-only item', () => {
+  const source = [
+    'const PINNED: &str = "digest";',
+    '#[cfg(test)]',
+    'fn hook() {}',
+    'const MORE: &str = "digest";',
+    '#[cfg(test)]',
+    '#[allow(dead_code)]',
+    'mod tests {',
+    '}',
+  ].join('\n')
+  expect(testRegion(source)).toBe(['#[cfg(test)]', '#[allow(dead_code)]', 'mod tests {', '}'].join('\n'))
+  expect(testRegion('#[cfg(test)]\nmod outside;\nfn main() {}')).toBeNull()
 })
 
 test.each(scanned.map((entry) => [entry.file, entry.text]))(

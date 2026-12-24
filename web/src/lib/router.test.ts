@@ -19,6 +19,7 @@ describe('a query that names a gallery', () => {
     expect(galleryNamed('777000777')).toBe(777000777)
     expect(galleryNamed('  777000777  ')).toBe(777000777)
     expect(galleryNamed('#777000777')).toBe(777000777)
+    // Five digits is the shortest run read as a gallery, so this stays short.
     expect(galleryNamed('12345')).toBe(12345)
   })
 

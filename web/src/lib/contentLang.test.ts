@@ -19,7 +19,7 @@ import Keyword from '../routes/Keyword.svelte'
 import Terms from './Terms.svelte'
 import { contentTag, i18n, languageName, languageTag, t, tAround } from './i18n.svelte'
 
-const KOREAN = '친구에게 고백하는 이야기'
+const KOREAN = '자리표시 제목'
 const JAPANESE = 'プレースホルダーの題'
 const HAN = '東京'
 const LATIN = 'placeholder'

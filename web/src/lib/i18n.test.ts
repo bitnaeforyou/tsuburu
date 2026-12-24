@@ -206,8 +206,8 @@ describe('line breaking, as computed', () => {
       <span class="confirm whole-words">確認の文</span>
       <button>ボタンの名前</button>
       <label class="check"><input type="checkbox" />長い説明の文</label>
-      <h2 class="content-lang" lang="ko">친구에게 고백하는 이야기</h2>
-      <h2 class="content-lang" lang="ja">友達に告白する話</h2>
+      <h2 class="content-lang" lang="ko">자리표시 제목</h2>
+      <h2 class="content-lang" lang="ja">プレースホルダーの題</h2>
       <h2 class="content-lang" lang="en">A placeholder title</h2>
       <button><span class="content-lang" lang="ja">ボタンの中の題</span></button>
       <p class="detail" lang="en">실패한 폴더 이름</p>`
