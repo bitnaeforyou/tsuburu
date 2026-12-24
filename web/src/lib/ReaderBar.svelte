@@ -61,9 +61,9 @@
 
 <div class="bar" class:tucked>
   <div class="turn" class:rtl>
-    <button onclick={() => move(false)} disabled={current === 0}>
-      {rtl ? '→' : '←'}
-      {t('gallery.previous')}
+    <button onclick={() => move(false)} disabled={current === 0} title={t('gallery.previous')}>
+      <span aria-hidden="true">{rtl ? '→' : '←'}</span>
+      <span class="word">{t('gallery.previous')}</span>
     </button>
     <input
       class="scrub"
@@ -75,9 +75,9 @@
       aria-label={t('common.page', { n: current + 1 })}
       oninput={(event) => (current = Number(event.currentTarget.value))}
     />
-    <button onclick={() => move(true)} disabled={current >= count - 1}>
-      {t('gallery.next')}
-      {rtl ? '←' : '→'}
+    <button onclick={() => move(true)} disabled={current >= count - 1} title={t('gallery.next')}>
+      <span class="word">{t('gallery.next')}</span>
+      <span aria-hidden="true">{rtl ? '←' : '→'}</span>
     </button>
   </div>
 
@@ -310,6 +310,46 @@
     }
     .check {
       font-size: var(--text-md);
+    }
+    /* The owner's 44px rule for what a thumb presses. 2.75rem alone is
+       33px under a 12px default font. */
+    .turn button,
+    .group button,
+    .wide {
+      min-inline-size: max(2.75rem, 44px);
+      min-block-size: max(2.75rem, 44px);
+    }
+  }
+
+  /* An `em` in a media query is the reader's default font size, so this is
+     a row narrow for its text: 288px at 16px, 360px at 20px, 432px at 24px.
+     Both words and a scrubber no longer fit on one line there, so previous
+     and next say it by their arrows alone; ← and → have no emoji form, and
+     the words stay for screen readers and in the tooltip. */
+  @media (max-width: 18em) {
+    .turn .word {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .turn button {
+      min-inline-size: 44px;
+      padding-inline: 0.4rem;
+    }
+    /* The layout choices were 352px wide in Japanese at 24px; they share
+       the row instead, and a word that still does not fit breaks. */
+    .group {
+      flex: 1 1 100%;
+    }
+    .group button {
+      flex: 1 1 auto;
+      min-inline-size: 44px;
+      font-size: var(--text-sm);
+      padding-inline: 0.4rem;
     }
   }
 

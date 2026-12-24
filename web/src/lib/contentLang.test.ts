@@ -380,7 +380,8 @@ function compiledCss(file: string): string {
 }
 
 function rulesIn(css: string, selector: RegExp): string {
-  const rules = css.matchAll(new RegExp(`(?:^|[\\s{};,])${selector.source}\\s*\\{([^}]*)\\}`, 'g'))
+  // A selector may share its rule with others in a list (`a, b { ... }`).
+  const rules = css.matchAll(new RegExp(`(?:^|[\\s{};,])${selector.source}\\s*(?:,[^{}]*)?\\{([^}]*)\\}`, 'g'))
   return [...rules].map((rule) => rule[1]).join(';')
 }
 
@@ -426,11 +427,23 @@ test('the search count line can shrink to the row', () => {
 // the arrow and the star alone.
 test('the reader bar keeps its controls on one line', () => {
   const file = '../routes/Gallery.svelte'
-  const phone = '(max-width: 640px)'
+  const phone = '(max-width: 640px), (max-width: 40em)'
   expect(compiledRule(file, /\.counter(?:\.svelte-[\w-]+)?/)).toMatch(/flex-shrink:\s*0[\s\S]*white-space:\s*nowrap/)
   const word = /header\.reading(?:\.svelte-[\w-]+)? \.word(?::where\(\.svelte-[\w-]+\))?/
   expect(compiledRuleWithin(file, phone, word)).toMatch(/clip-path:\s*inset\(50%\)/)
   expect(compiledRule(file, word)).toBe(compiledRuleWithin(file, phone, word))
+})
+
+// At a 24px default font the desktop bar in Japanese, with a saved work and
+// `1000 / 1200`, was about 736px wide: the words and the language picker go
+// by the width in em as well as in px.
+test('the reader bar drops its words and the language picker by font size too', () => {
+  const file = '../routes/Gallery.svelte'
+  const narrow = '(max-width: 640px), (max-width: 40em)'
+  expect(compiledRuleWithin(file, narrow, /header(?:\.svelte-[\w-]+)? \.locale/)).toMatch(/display:\s*none/)
+  expect(compiledRule(file, /header(?:\.svelte-[\w-]+)? \.locale/)).toBe(
+    compiledRuleWithin(file, narrow, /header(?:\.svelte-[\w-]+)? \.locale/),
+  )
 })
 
 // The owner's rule: 44px targets at every width, a phone held sideways and
@@ -440,8 +453,8 @@ test('the reader bar buttons are 44px targets at every width', () => {
     '../routes/Gallery.svelte',
     /header\.reading(?:\.svelte-[\w-]+)? > button(?::where\(\.svelte-[\w-]+\))?/,
   )
-  expect(button).toMatch(/min-inline-size:\s*2\.75rem/)
-  expect(button).toMatch(/min-block-size:\s*2\.75rem/)
+  expect(button).toMatch(/min-inline-size:\s*max\(2\.75rem, 44px\)/)
+  expect(button).toMatch(/min-block-size:\s*max\(2\.75rem, 44px\)/)
 })
 
 // At a 24px default font, three 2.75rem buttons and `1000 / 1200` were wider
@@ -469,8 +482,38 @@ test('the reader bar info button gives way after the title', () => {
     /header(?:\.svelte-[\w-]+)? > button\.info(?::where\(\.svelte-[\w-]+\))?/,
   )
   expect(info).toMatch(/flex-shrink:\s*1/)
-  expect(info).toMatch(/min-inline-size:\s*2\.75rem/)
+  expect(info).toMatch(/min-inline-size:\s*max\(2\.75rem, 44px\)/)
   expect(info).toMatch(/text-overflow:\s*ellipsis/)
+})
+
+// At a 20 or 24px default font on a 320 or 360px phone, both words and the
+// scrubber's minimum were wider than the screen and the page scrolled
+// sideways. Where the row is narrow for its text the arrows speak alone.
+test('the page-turn row goes to its arrows before it overflows', () => {
+  const file = './ReaderBar.svelte'
+  const narrow = '(max-width: 18em)'
+  const word = /\.turn(?:\.svelte-[\w-]+)? \.word(?::where\(\.svelte-[\w-]+\))?/
+  expect(compiledRuleWithin(file, narrow, word)).toMatch(/clip-path:\s*inset\(50%\)/)
+  expect(compiledRule(file, word)).toBe(compiledRuleWithin(file, narrow, word))
+  const button = /\.turn(?:\.svelte-[\w-]+)? button(?::where\(\.svelte-[\w-]+\))?/
+  expect(compiledRuleWithin(file, narrow, button)).toMatch(/min-inline-size:\s*44px/)
+  const group = /\.group(?:\.svelte-[\w-]+)? button(?::where\(\.svelte-[\w-]+\))?/
+  expect(compiledRuleWithin(file, narrow, group)).toMatch(/min-inline-size:\s*44px/)
+})
+
+// The owner's rule: what a thumb presses in the reader is a 44px target.
+test('the page-turn and layout buttons are 44px targets on a phone', () => {
+  const file = './ReaderBar.svelte'
+  const phone = '(max-width: 640px)'
+  for (const selector of [
+    /\.turn(?:\.svelte-[\w-]+)? button(?::where\(\.svelte-[\w-]+\))?/,
+    /\.group(?:\.svelte-[\w-]+)? button(?::where\(\.svelte-[\w-]+\))?/,
+    /\.wide(?:\.svelte-[\w-]+)?/,
+  ]) {
+    const rule = compiledRuleWithin(file, phone, selector)
+    expect(rule).toMatch(/min-inline-size:\s*max\(2\.75rem, 44px\)/)
+    expect(rule).toMatch(/min-block-size:\s*max\(2\.75rem, 44px\)/)
+  }
 })
 
 test('a Settings tag chip and its text can shrink to the panel', () => {

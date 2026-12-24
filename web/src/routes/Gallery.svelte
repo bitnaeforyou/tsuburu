@@ -558,16 +558,17 @@
      is cut short next; its tooltip and its name keep the whole word. */
   header > button.info {
     flex-shrink: 1;
-    min-inline-size: 2.75rem;
+    min-inline-size: max(2.75rem, 44px);
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   /* Touch targets of at least 44px at every width: a phone held sideways
-     and a tablet are wider than the phone breakpoint and still touched. */
+     and a tablet are wider than the phone breakpoint and still touched.
+     2.75rem alone is 33px under a 12px default font. */
   header.reading > button {
-    min-inline-size: 2.75rem;
-    min-block-size: 2.75rem;
+    min-inline-size: max(2.75rem, 44px);
+    min-block-size: max(2.75rem, 44px);
   }
 
   .star.on {
@@ -825,18 +826,6 @@
       gap: 0.5rem;
       padding-inline: var(--gutter);
     }
-    /* Back, save, info and the page count were wider than a phone together
-       in Japanese and Korean, and in English at 320px. The arrow and the star
-       say back and save on their own; their words stay for screen readers. */
-    header.reading .word {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      margin: -1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
     header.reading {
       gap: 0.375rem;
     }
@@ -883,10 +872,6 @@
       padding-block: 0.7rem;
     }
 
-    /* Nobody changes the language of the program from inside a work. */
-    header :global(.locale) {
-      display: none;
-    }
     .title {
       font-size: var(--text-lg);
     }
@@ -897,6 +882,29 @@
     .keep button {
       font-size: var(--text-md);
       padding: 0.45rem 0.7rem;
+    }
+  }
+
+  /* A phone, or a bar narrow for its text: an `em` in a media query is the
+     reader's default font size, and everything on the bar is sized in rem,
+     so at a 24px default the words no longer fit below 960px. 40em is 640px
+     at 16px, so nothing changes at the default size. */
+  @media (max-width: 640px), (max-width: 40em) {
+    /* Back, save, info and the page count were wider than a phone together
+       in Japanese and Korean, and in English at 320px. The arrow and the star
+       say back and save on their own; their words stay for screen readers. */
+    header.reading .word {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    /* Nobody changes the language of the program from inside a work. */
+    header :global(.locale) {
+      display: none;
     }
   }
 

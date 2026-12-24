@@ -6,6 +6,7 @@ import { render } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import Harness from '../testing/ReaderBarHarness.svelte'
 import { DEFAULTS, reader, type ReaderSettings } from './reader.svelte'
+import { t } from './i18n.svelte'
 
 function settings(overrides: Partial<ReaderSettings> = {}) {
   reader.settings = { ...DEFAULTS, ...overrides }
@@ -36,6 +37,17 @@ describe('turning', () => {
     await tick()
     expect(at(screen)).toBe(3)
     expect(next).toBeDisabled()
+  })
+
+  // On a narrow row the words are hidden from sight only: the arrows are
+  // not part of the name, and the tooltip carries the word as well.
+  test('previous and next are named by their words, not their arrows', async () => {
+    const screen = render(Harness, { count: 4 })
+    await tick()
+    for (const name of [t('gallery.previous'), t('gallery.next')]) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toHaveAttribute('title', name)
+    }
   })
 
   test('a spread moves two pages at a time once past the cover', async () => {
