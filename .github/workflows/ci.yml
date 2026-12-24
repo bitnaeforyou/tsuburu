@@ -106,3 +106,36 @@ jobs:
       # Network tests are marked ignored and stay out of CI: they depend on
       # a third-party site being up and unchanged.
       - run: cargo test --workspace
+      # The tests never start the program itself, and on Windows nothing else
+      # here does before a release: this one start shows the built binary
+      # boots on a fresh data folder and serves its first page.
+      - name: Start the program and open its first page
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build -p tsuburu --bin tsuburu
+          $env:TSUBURU_DATA_DIR = Join-Path $env:RUNNER_TEMP 'tsuburu-data'
+          $out = Join-Path $env:RUNNER_TEMP 'tsuburu-stdout.txt'
+          $err = Join-Path $env:RUNNER_TEMP 'tsuburu-stderr.txt'
+          $proc = Start-Process -FilePath 'target\debug\tsuburu.exe' `
+            -ArgumentList 'serve', '--no-open' -NoNewWindow -PassThru `
+            -RedirectStandardOutput $out -RedirectStandardError $err
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            $url = $null
+            while (-not $url) {
+              if ($proc.HasExited) { throw "tsuburu exited with $($proc.ExitCode) before it was running" }
+              if ((Get-Date) -gt $deadline) { throw 'no "tsuburu is running at" line within 60 s' }
+              Start-Sleep -Milliseconds 500
+              $found = Get-Content -LiteralPath $out -ErrorAction SilentlyContinue |
+                Select-String -Pattern '^tsuburu is running at (\S+)' | Select-Object -First 1
+              if ($found) { $url = $found.Matches[0].Groups[1].Value }
+            }
+            $reply = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 20
+            if ($reply.StatusCode -ne 200) { throw "GET $url answered $($reply.StatusCode)" }
+            "GET $url answered 200"
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+            Get-Content -LiteralPath $out, $err -ErrorAction SilentlyContinue
+          }
