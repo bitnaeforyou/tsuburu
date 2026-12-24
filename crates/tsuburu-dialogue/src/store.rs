@@ -36,6 +36,21 @@ const CODES: TableDefinition<i32, &[u8]> = TableDefinition::new("codes");
 const VECTORS: TableDefinition<(i32, u16), &[u8]> = TableDefinition::new("vectors");
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
+/// Meta key set once the read-mark repair has run over this store, to how
+/// many works it marked.
+///
+/// Releases up to 0.6.18 filed a page the reader opened in a work the sweep
+/// had queued or failed on as swept, without the read mark, and a hunt the
+/// refill retried kept the sweep's priority up to 0.6.21. Nothing in such a
+/// record tells it from a real sweep, so every work holding text recognised
+/// here before this key was set is taken as the reader's.
+const READ_MARK_REPAIRED: &str = "read_mark_repaired";
+
+/// The source a record names for text whose origin no record could say: kept
+/// beside a record that would not parse, or with none at all. It may be an
+/// import or the reader's, so neither share passes it on as this machine's.
+const UNKNOWN_SOURCE: &str = "unknown";
+
 /// 2: LZ4 binary pages. 3: match codes beside the text. 4: codes in their
 /// own table. 5: codes cover scripts other than Hangul.
 const SCHEMA_VERSION: &str = "5";
@@ -145,8 +160,9 @@ pub struct JobRecord {
     #[serde(default)]
     pub source: Option<String>,
     /// True when the text was read off pages the user opened, rather than
-    /// swept in the background. Old records default to false, which is what
-    /// they were.
+    /// swept in the background. A record without it parses as false; the
+    /// repair on open (see [`READ_MARK_REPAIRED`]) marks the old ones with
+    /// text recognised here.
     #[serde(default)]
     pub from_reading: bool,
 }
@@ -301,8 +317,11 @@ fn parsed_job(raw: &str) -> Option<JobRecord> {
 enum FoundJob {
     Missing,
     /// There is a record but it will not parse, so nothing is known about the
-    /// work's priority or where its text came from.
-    Unreadable,
+    /// work's priority or whether it was read. `source` is the source it still
+    /// names, if its JSON holds one.
+    Unreadable {
+        source: Option<String>,
+    },
     Record(JobRecord),
 }
 
@@ -310,7 +329,7 @@ impl FoundJob {
     fn record(&self) -> Option<&JobRecord> {
         match self {
             Self::Record(job) => Some(job),
-            Self::Missing | Self::Unreadable => None,
+            Self::Missing | Self::Unreadable { .. } => None,
         }
     }
 
@@ -322,7 +341,7 @@ impl FoundJob {
     fn counts_as_read(&self) -> bool {
         match self {
             Self::Missing => false,
-            Self::Unreadable => true,
+            Self::Unreadable { .. } => true,
             Self::Record(job) => job.from_reading,
         }
     }
@@ -331,10 +350,32 @@ impl FoundJob {
     /// a write over it takes it as an unreadable record: the reader's.
     fn beside_text(self, has_text: bool) -> Self {
         match self {
-            Self::Missing if has_text => Self::Unreadable,
+            Self::Missing if has_text => Self::Unreadable { source: None },
             found => found,
         }
     }
+
+    /// The source a write that keeps the old text gives the record.
+    ///
+    /// Beside a record that would not parse it is the source that record still
+    /// names, and otherwise [`UNKNOWN_SOURCE`]: an import whose mark is lost
+    /// must not be shared as this machine's own reading.
+    fn kept_source(&self, has_text: bool) -> Option<String> {
+        match self {
+            Self::Missing => None,
+            Self::Unreadable { .. } if !has_text => None,
+            Self::Unreadable { source } => {
+                Some(source.clone().unwrap_or_else(|| UNKNOWN_SOURCE.to_string()))
+            }
+            Self::Record(job) => job.source.clone(),
+        }
+    }
+}
+
+/// The source a record that will not parse as a [`JobRecord`] still names.
+fn salvaged_source(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    value.get("source")?.as_str().map(str::to_string)
 }
 
 /// The job record for `id`, as a write that is about to replace it needs it.
@@ -354,6 +395,7 @@ fn readable_job(
         Err(err) => err,
     };
     tracing::warn!(id, %err, "replacing a job record that could not be read");
+    let source = salvaged_source(raw.value());
     let mut keys = Vec::new();
     for row in queue.iter().map_err(db_err)? {
         let (key, _) = row.map_err(db_err)?;
@@ -364,7 +406,33 @@ fn readable_job(
     for key in keys {
         queue.remove(key).map_err(db_err)?;
     }
-    Ok(FoundJob::Unreadable)
+    Ok(FoundJob::Unreadable { source })
+}
+
+/// Marks as read every work whose record names no source and has text beside
+/// it, and returns how many it marked. See [`READ_MARK_REPAIRED`].
+///
+/// A record that will not parse is left alone: every write and every reader
+/// of provenance already counts it as read.
+fn mark_local_text_as_read(
+    jobs: &mut redb::Table<'_, i32, &'static str>,
+    texts: &redb::Table<'_, i32, &'static [u8]>,
+) -> Result<usize, DialogueError> {
+    let mut marked = Vec::new();
+    for row in jobs.iter().map_err(db_err)? {
+        let (key, value) = row.map_err(db_err)?;
+        let id = key.value();
+        let Some(mut job) = parsed_job(value.value()) else { continue };
+        if job.from_reading || job.source.is_some() || texts.get(id).map_err(db_err)?.is_none() {
+            continue;
+        }
+        job.from_reading = true;
+        marked.push((id, serde_json::to_string(&job)?));
+    }
+    for (id, record) in &marked {
+        jobs.insert(*id, record.as_str()).map_err(db_err)?;
+    }
+    Ok(marked.len())
 }
 
 /// Every work "delete what I read" takes, with its record when it parses.
@@ -553,10 +621,10 @@ impl DialogueStore {
 
     fn init_schema(&self) -> Result<(), DialogueError> {
         let tx = begin_write(&self.db)?;
-        {
-            tx.open_table(JOBS).map_err(db_err)?;
+        let repaired = {
+            let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
             tx.open_table(QUEUE).map_err(db_err)?;
-            tx.open_table(TEXT).map_err(db_err)?;
+            let texts = tx.open_table(TEXT).map_err(db_err)?;
             tx.open_table(CODES).map_err(db_err)?;
             tx.open_table(VECTORS).map_err(db_err)?;
             let mut meta = tx.open_table(META).map_err(db_err)?;
@@ -576,8 +644,23 @@ impl DialogueStore {
                     });
                 }
             }
-        }
+            // In the same commit as its key, so a repair cut short leaves the
+            // store as it was and runs again on the next open.
+            if meta.get(READ_MARK_REPAIRED).map_err(db_err)?.is_none() {
+                let marked = mark_local_text_as_read(&mut jobs, &texts)?;
+                meta.insert(READ_MARK_REPAIRED, marked.to_string().as_str()).map_err(db_err)?;
+                Some(marked)
+            } else {
+                None
+            }
+        };
         tx.commit().map_err(db_err)?;
+        if let Some(marked) = repaired {
+            tracing::info!(
+                marked,
+                "filed text recognised here by an earlier version as the reader's"
+            );
+        }
         self.changed();
         Ok(())
     }
@@ -796,7 +879,7 @@ impl DialogueStore {
                     pages: kept.map_or(0, |job| job.pages),
                     lines: kept.map_or(0, |job| job.lines),
                     error: None,
-                    source: kept.and_then(|job| job.source.clone()),
+                    source: found.kept_source(has_text),
                     from_reading: found.counts_as_read(),
                 };
                 jobs.insert(id, serde_json::to_string(&record)?.as_str()).map_err(db_err)?;
@@ -909,10 +992,12 @@ impl DialogueStore {
             // keeps saying where it came from and how much of it there is.
             let (source, pages, lines) = match &text {
                 Some(new) => (source.map(str::to_string), new.pages, new.lines),
-                None => previous
-                    .record()
-                    .map(|j| (j.source.clone(), j.pages, j.lines))
-                    .unwrap_or_default(),
+                None => {
+                    let has_text = texts.get(id).map_err(db_err)?.is_some();
+                    let (pages, lines) =
+                        previous.record().map(|j| (j.pages, j.lines)).unwrap_or_default();
+                    (previous.kept_source(has_text), pages, lines)
+                }
             };
 
             let record = JobRecord {
@@ -1040,15 +1125,13 @@ impl DialogueStore {
                 merged.sort_unstable_by_key(|p| p.page);
 
                 let previous = readable_job(&jobs, &mut queue, id)?.beside_text(before > 0);
-                let source = previous.record().and_then(|j| j.source.clone());
-                // A work counts as collected by reading only when reading is
-                // why it has text at all. Adding a page to text that was
-                // imported or swept must not make the whole record something
-                // "delete what I read" would throw away; a record the sweep
-                // only queued or failed on holds no text, so it does not count.
-                // Text beside a record that would not parse, or beside none,
-                // is counted as the reader's by `finish_within`.
-                let collected_by_reading = from_reading && before == 0;
+                let source = previous.kept_source(before > 0);
+                // A page the reader opened makes the whole work theirs, even
+                // when the sweep or an import had already stored the rest:
+                // a share that held the work would show it gaining that one
+                // page, and only reading explains that. Text beside a record
+                // that would not parse, or beside none, is counted as the
+                // reader's by `finish_within` whoever adds the page.
                 let encoded = Encoded::from_pages(&merged);
                 let lines: usize = merged.iter().map(|p| p.lines.len()).sum();
                 Self::finish_within(
@@ -1067,7 +1150,7 @@ impl DialogueStore {
                         }),
                         error: None,
                         source: source.as_deref(),
-                        from_reading: collected_by_reading,
+                        from_reading,
                     },
                 )?;
             }
@@ -1906,19 +1989,71 @@ mod tests {
         assert!(store.job(7).unwrap().unwrap().from_reading);
     }
 
+    /// A share holding the work would show it gaining the one page, and
+    /// only reading explains that; so the whole work goes with the reader's.
     #[test]
-    fn reading_a_page_of_an_indexed_work_does_not_make_it_deletable_as_read() {
+    fn a_page_read_into_a_swept_work_makes_the_work_the_reader_s() {
         let (store, _dir) = store();
+        sweep(&store, 1, &[page(0, "배경 색인")]).unwrap();
         sweep(&store, 7, &[page(0, "배경 색인")]).unwrap();
         store.merge_pages(7, &[page(1, "읽으면서")], true).unwrap();
 
-        // The page is kept, but the work still belongs to the sweep: it was
-        // not collected by reading, so forgetting what reading collected
-        // must not take the swept text with it.
-        assert_eq!(store.text(7).unwrap().unwrap().len(), 2);
-        assert!(!store.job(7).unwrap().unwrap().from_reading);
-        assert_eq!(store.forget_read().unwrap(), 0);
-        assert!(store.text(7).unwrap().is_some());
+        let job = store.job(7).unwrap().unwrap();
+        assert!(job.from_reading, "{job:?}");
+        assert_eq!(
+            (job.priority, job.source.as_deref(), job.pages),
+            (Priority::Background, None, 2)
+        );
+        assert_eq!(shared_ids(&store), [1]);
+        assert_eq!(store.forget_read().unwrap(), 1);
+        assert!(store.text(7).unwrap().is_none());
+        assert!(store.text(1).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_page_read_into_an_imported_work_makes_the_work_the_reader_s() {
+        let (store, _dir) = store();
+        store.import_works(vec![(7, pages(&[&["남의 코퍼스"]]))], "corpus", 10, |_| {}).unwrap();
+        store.import_works(vec![(8, pages(&[&["남의 코퍼스"]]))], "corpus", 10, |_| {}).unwrap();
+        store.merge_pages(7, &[page(1, "읽으면서")], true).unwrap();
+
+        let job = store.job(7).unwrap().unwrap();
+        assert!(job.from_reading, "{job:?}");
+        assert_eq!(job.source.as_deref(), Some("corpus"), "the import keeps its source");
+        let published: Vec<i32> = store
+            .export_shards_with(1000, true, true)
+            .unwrap()
+            .iter()
+            .flat_map(|s| s.entries.iter().map(|e| e.gallery_id))
+            .collect();
+        assert_eq!(published, [8], "a read work went into the published corpus");
+        assert!(store.export_shards(1000, false).unwrap().is_empty());
+    }
+
+    /// A page read into a work the reader hunted or queued from history keeps
+    /// what they gave it, and where its text came from.
+    #[test]
+    fn a_page_read_into_a_chosen_work_keeps_its_priority_and_source() {
+        for (priority, imported) in
+            [(Priority::Hunt, false), (Priority::Imported, false), (Priority::Imported, true)]
+        {
+            let (store, _dir) = store();
+            store.enqueue(&[7], priority).unwrap();
+            if imported {
+                store
+                    .import_works(vec![(7, vec![page(0, "가져온 줄")])], "corpus", 10, |_| {})
+                    .unwrap();
+            } else {
+                store.complete(7, &[page(0, "찾은 줄")]).unwrap();
+            }
+            store.merge_pages(7, &[page(1, "읽은 쪽")], true).unwrap();
+
+            let job = store.job(7).unwrap().unwrap();
+            let want_source = imported.then_some("corpus");
+            assert_eq!((job.priority, job.source.as_deref()), (priority, want_source), "{job:?}");
+            assert!(job.from_reading, "{job:?}");
+            assert!(shared_ids(&store).is_empty(), "{priority:?} would be shared");
+        }
     }
 
     /// The sweep leaves a record behind for works it only queued or failed
@@ -2162,6 +2297,10 @@ mod tests {
     fn queueing_over_an_unreadable_record_keeps_its_text_the_reader_s() {
         let (store, _dir) = read_then_broken();
         store.enqueue(&[7], Priority::Background).unwrap();
+        assert!(
+            store.export_shards(1000, false).unwrap().is_empty(),
+            "text of unknown source was shared as this machine's"
+        );
         assert_kept_as_read(&store);
     }
 
@@ -2407,6 +2546,8 @@ mod tests {
 
         store.fail(7, "no page could be recognised").unwrap();
         assert_eq!(size(&store), (2, 2), "after a failure");
+        assert!(store.job(7).unwrap().unwrap().from_reading, "a failure cleared the read mark");
+        assert!(shared_ids(&store).is_empty(), "a failed read work would be shared");
     }
 
     /// Imported text stays imported while it waits to be recognised again,
@@ -2426,6 +2567,60 @@ mod tests {
         store.enqueue_with(&[2], Priority::Background, true).unwrap();
         sweep(&store, 2, &pages(&[&["여기서 읽은 것"]])).unwrap();
         assert_eq!(store.job(2).unwrap().unwrap().source, None, "the text is this machine's now");
+    }
+
+    /// Overwrites the job record of `id` with JSON that names a source but is
+    /// not a record.
+    fn damage_job_keeping_its_source(store: &DialogueStore, id: i32, source: &str) {
+        let raw = format!(r#"{{"status":"done","priority":7,"source":"{source}"}}"#);
+        let tx = store.db.begin_write().unwrap();
+        tx.open_table(JOBS).unwrap().insert(id, raw.as_str()).unwrap();
+        tx.commit().unwrap();
+    }
+
+    /// An imported work whose record was damaged: every write that keeps its
+    /// text keeps the source the record still names, and where none can be
+    /// read the text is not this machine's to pass on either.
+    #[test]
+    fn a_write_over_a_damaged_imported_record_never_shares_its_text() {
+        type Write = fn(&DialogueStore);
+        let writes: [(&str, Write); 4] = [
+            ("enqueue", |store| {
+                store.enqueue(&[7], Priority::Background).unwrap();
+            }),
+            ("forced enqueue", |store| {
+                store.enqueue_with(&[7], Priority::Background, true).unwrap();
+            }),
+            ("fail", |store| store.fail(7, "no page could be recognised").unwrap()),
+            ("merge_pages", |store| {
+                store.merge_pages(7, &[page(1, "읽은 쪽")], true).unwrap();
+            }),
+        ];
+        for (name, write) in writes {
+            for salvageable in [true, false] {
+                let (store, _dir) = store();
+                store
+                    .import_works(vec![(7, pages(&[&["남의 코퍼스"]]))], "corpus", 10, |_| {})
+                    .unwrap();
+                if salvageable {
+                    damage_job_keeping_its_source(&store, 7, "corpus");
+                } else {
+                    break_job(&store, 7);
+                }
+                write(&store);
+
+                let job = store.job(7).unwrap().unwrap();
+                let want = if salvageable { "corpus" } else { UNKNOWN_SOURCE };
+                assert_eq!(job.source.as_deref(), Some(want), "{name}, salvageable={salvageable}");
+                assert!(job.from_reading, "{name}, salvageable={salvageable}");
+                for background_only in [true, false] {
+                    assert!(
+                        store.export_shards(1000, background_only).unwrap().is_empty(),
+                        "{name}, salvageable={salvageable}, background_only={background_only}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -2900,7 +3095,8 @@ mod tests {
     }
 
     /// Reading files a work with no job behind it, so it takes the sweep's
-    /// priority. That priority is not what says it was swept.
+    /// priority. That priority is not what says it was swept, and a page read
+    /// into a swept work makes it the reader's too.
     #[test]
     fn background_only_export_keeps_what_reading_collected_out() {
         let (store, _d) = store();
@@ -2918,7 +3114,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(ids_of(false), [1, 2, 3]);
-        assert_eq!(ids_of(true), [1, 3], "a work the sweep read stays, read or not");
+        assert_eq!(ids_of(true), [1], "a swept work with a read page left the share");
     }
 
     #[test]
@@ -2987,12 +3183,97 @@ mod tests {
         assert!(matches!(DialogueStore::open(&path), Err(DialogueError::OlderSchema { .. })));
     }
 
-    /// Reading pages and the read mark shipped together, so a record from
-    /// before the mark was never the reader's.
+    /// A record with no read mark parses as unread; the repair on open is
+    /// what files the old ones as the reader's.
     #[test]
     fn a_record_written_before_the_read_mark_is_not_read() {
         let old = r#"{"status":"done","priority":"background","added_at":1}"#;
         let job: JobRecord = serde_json::from_str(old).unwrap();
         assert!(!job.from_reading);
+    }
+
+    /// Writes `id` as 0.6.18 left it: a record with no read mark, and its text.
+    fn put_as_0_6_18(store: &DialogueStore, id: i32, record: &str, text: Option<&[PageText]>) {
+        let tx = store.db.begin_write().unwrap();
+        tx.open_table(JOBS).unwrap().insert(id, record).unwrap();
+        if let Some(text) = text {
+            let encoded = Encoded::from_pages(text);
+            tx.open_table(TEXT).unwrap().insert(id, encoded.text.as_slice()).unwrap();
+            tx.open_table(CODES).unwrap().insert(id, encoded.codes.as_slice()).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+
+    fn raw_jobs(store: &DialogueStore) -> Vec<(i32, String)> {
+        let tx = store.db.begin_read().unwrap();
+        let jobs = tx.open_table(JOBS).unwrap();
+        jobs.iter()
+            .unwrap()
+            .map(|row| {
+                let (key, value) = row.unwrap();
+                (key.value(), value.value().to_string())
+            })
+            .collect()
+    }
+
+    /// Up to 0.6.18 a page read into a work the sweep had queued or failed on
+    /// was filed as swept, with no read mark. The first open by this version
+    /// takes every work with text recognised here as the reader's, once.
+    #[test]
+    fn the_first_open_files_text_recognised_by_an_earlier_version_as_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.redb");
+        {
+            let store = DialogueStore::open(&path).unwrap();
+            let tx = store.db.begin_write().unwrap();
+            tx.open_table(META).unwrap().remove(READ_MARK_REPAIRED).unwrap();
+            tx.commit().unwrap();
+            let done = r#"{"status":"done","priority":"background","added_at":1,"finished_at":2,"pages":1,"lines":1,"error":null,"source":null}"#;
+            put_as_0_6_18(&store, 1, done, Some(&[page(0, "배경 색인")]));
+            put_as_0_6_18(&store, 2, done, Some(&[page(4, "읽은 쪽")]));
+            put_as_0_6_18(
+                &store,
+                3,
+                r#"{"status":"done","priority":"background","added_at":1,"finished_at":2,"pages":1,"lines":1,"error":null,"source":"artifact"}"#,
+                Some(&[page(0, "남의 코퍼스")]),
+            );
+            put_as_0_6_18(
+                &store,
+                4,
+                r#"{"status":"pending","priority":"background","added_at":1,"finished_at":null,"pages":0,"lines":0,"error":null,"source":null}"#,
+                None,
+            );
+        }
+
+        let open = || DialogueStore::open(&path).unwrap();
+        let repaired = |store: &DialogueStore| store.setting(READ_MARK_REPAIRED).unwrap();
+
+        let store = open();
+        assert_eq!(repaired(&store).as_deref(), Some("2"), "the repair names its count");
+        for (id, read) in [(1, true), (2, true), (3, false), (4, false)] {
+            assert_eq!(store.job(id).unwrap().unwrap().from_reading, read, "{id}");
+        }
+        assert_eq!(store.job(3).unwrap().unwrap().source.as_deref(), Some("artifact"));
+        let before = raw_jobs(&store);
+        drop(store);
+
+        let store = open();
+        assert_eq!(repaired(&store).as_deref(), Some("2"), "the repair ran again");
+        assert_eq!(raw_jobs(&store), before, "the second open changed a record");
+        assert!(store.export_shards(1000, true).unwrap().is_empty());
+        let published: Vec<i32> = store
+            .export_shards_with(1000, true, true)
+            .unwrap()
+            .iter()
+            .flat_map(|s| s.entries.iter().map(|e| e.gallery_id))
+            .collect();
+        assert_eq!(published, [3], "only the imported text is left to share");
+
+        // What this version sweeps afterwards is the sweep's, and stays so.
+        sweep(&store, 5, &[page(0, "새로 색인")]).unwrap();
+        drop(store);
+        let store = open();
+        assert!(!store.job(5).unwrap().unwrap().from_reading);
+        assert_eq!(shared_ids(&store), [5]);
     }
 }
