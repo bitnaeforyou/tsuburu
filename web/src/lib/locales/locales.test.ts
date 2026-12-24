@@ -53,3 +53,27 @@ test('every key the interface asks for exists', () => {
   expect(asked.size).toBeGreaterThan(20)
   expect([...asked].filter((key) => !(key in en))).toEqual([])
 })
+
+// Each catalogue's own words for Settings and for the app, so a sentence can
+// be checked for pointing the reader somewhere without fixing its wording.
+const everyCatalogue = [
+  { name: 'en', catalogue: en, settings: 'Settings' },
+  { name: 'ko', catalogue: ko, settings: '설정' },
+  { name: 'ja', catalogue: ja, settings: '設定' },
+] as const
+
+describe.each(everyCatalogue)('$name', ({ catalogue, settings }) => {
+  // With every embedder failure coded, the uncoded fallback in a meaning
+  // search is shown only when tsuburu itself did not answer, so it may not
+  // put the blame on the embedding server alone.
+  test('a meaning search with no answer names tsuburu as well as the server', () => {
+    expect(catalogue['error.embedderNetwork']).toContain('tsuburu')
+    expect(catalogue['error.embedderNetwork']).toContain(settings)
+  })
+
+  // The Search screen has no field for the address, so the sentence says
+  // where it is fixed.
+  test('an unusable embedding server address says where to fix it', () => {
+    expect(catalogue['error.code.bad_embedder_url']).toContain(settings)
+  })
+})

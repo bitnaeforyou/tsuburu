@@ -76,7 +76,7 @@ export const ja: Messages = {
   'error.changed': 'hitomi の形式が変わりました',
   'error.generic': '問題が起きました',
   'error.network': 'hitomi に接続できませんでした。もう一度試すか、このコンピュータにすでにあるものから探してください。',
-  'error.embedderNetwork': '意味を照合する埋め込みサーバーから使える答えを得られませんでした。設定で確かめてから、もう一度試してください。',
+  'error.embedderNetwork': '意味検索の答えが返ってきませんでした。tsuburu が動いているか、設定の埋め込みサーバーを確かめてから、もう一度試してください。',
   'error.storage': 'ローカルのデータベースを読めず、お気に入り・履歴・ダウンロードが止まっています。たいていは tsuburu を開き直せば直ります。',
   'error.badRequest': 'tsuburu が答えられる要求ではありません。',
   'error.unsupported': 'ここでは使えない機能です。',
@@ -90,7 +90,7 @@ export const ja: Messages = {
     '保存した埋め込みサーバーが応答しません。サーバーが動いているか確かめるか、設定で別のサーバーを保存してください。',
   'error.code.saved_embedder_refused': '保存した埋め込みサーバーは応答しましたが、使えるベクトルを返しませんでした。設定でサーバーの URL とモデル名を確かめてください。',
   'error.code.no_embedder_url': '保存する前に埋め込みサーバーの URL を入力してください。',
-  'error.code.bad_embedder_url': '埋め込みサーバーの URL は http:// か https:// で始めてください。例: http://127.0.0.1:11434/v1/embeddings',
+  'error.code.bad_embedder_url': '設定で、埋め込みサーバーの URL を http:// か https:// で始まる形で入力してください。例: http://127.0.0.1:11434/v1/embeddings',
   'error.code.no_embeddings':
     'パックの確認に使う索引がまだ取り込まれていません。先に「コーパスを取り込む」で llm-search-index ディレクトリを取り込んでください。',
   'error.code.no_embedder':

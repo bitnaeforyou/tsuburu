@@ -76,7 +76,7 @@ export const ko: Messages = {
   'error.changed': 'hitomi가 바뀌었습니다',
   'error.generic': '문제가 생겼습니다',
   'error.network': 'hitomi에 연결하지 못했습니다. 다시 시도하거나, 이 컴퓨터에 이미 있는 것에서 찾아보세요.',
-  'error.embedderNetwork': '뜻을 맞추는 임베딩 서버에서 쓸 수 있는 답을 받지 못했습니다. 설정에서 살펴본 뒤 다시 시도하세요.',
+  'error.embedderNetwork': '의미 검색이 답을 받지 못했습니다. tsuburu가 켜져 있는지, 설정의 임베딩 서버가 맞는지 살펴본 뒤 다시 시도하세요.',
   'error.storage': '로컬 데이터베이스를 읽지 못해 즐겨찾기·기록·다운로드가 꺼져 있습니다. 대개 tsuburu를 다시 켜면 됩니다.',
   'error.badRequest': 'tsuburu가 답할 수 있는 요청이 아닙니다.',
   'error.unsupported': '여기서는 쓸 수 없는 기능입니다.',
@@ -90,7 +90,7 @@ export const ko: Messages = {
     '저장한 임베딩 서버가 응답하지 않습니다. 서버가 켜져 있는지 살펴보거나 설정에서 다른 서버를 저장하세요.',
   'error.code.saved_embedder_refused': '저장한 임베딩 서버가 응답했지만 쓸 수 있는 벡터를 주지 않았습니다. 설정에서 서버 주소와 모델 이름을 살펴보세요.',
   'error.code.no_embedder_url': '저장하기 전에 임베딩 서버 주소를 넣으세요.',
-  'error.code.bad_embedder_url': '임베딩 서버 주소는 http:// 또는 https://로 시작하게 넣으세요. 예: http://127.0.0.1:11434/v1/embeddings',
+  'error.code.bad_embedder_url': '임베딩 서버 주소는 http:// 또는 https://로 시작해야 합니다(예: http://127.0.0.1:11434/v1/embeddings). 설정에서 고치세요.',
   'error.code.no_embeddings':
     '팩을 확인하는 데 쓸 색인을 아직 가져오지 않았습니다. 먼저 ‘코퍼스 가져오기’에서 llm-search-index 디렉터리를 가져오세요.',
   'error.code.no_embedder':
@@ -372,7 +372,7 @@ export const ko: Messages = {
   'dialogue.off': '색인이 꺼져 있습니다. 시작하기 전에는 아무것도 받지 않습니다.',
   'dialogue.queued': '대기 {queue} · 실패 {failed}',
   'dialogue.lastProblem': '마지막 문제: {error}',
-  'dialogue.restartToIndex': '색인을 저장하지 못해 색인을 멈췄습니다. tsuburu를 다시 켜면 이어서 합니다.',
+  'dialogue.restartToIndex': '색인을 저장하지 못해 작업을 멈췄습니다. tsuburu를 다시 켜면 이어서 합니다.',
   'dialogue.types': '종류:',
   'dialogue.readIndexing': '내가 열어본 페이지 인식하기',
   'downloads.biggest': '용량 큰 순',
