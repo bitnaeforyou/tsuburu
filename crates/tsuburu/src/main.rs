@@ -360,18 +360,16 @@ async fn serve(
 
     let url = url_for(addr);
 
-    // A console window to close is what makes quitting from Settings safe
-    // to offer: nobody is left without a way to start it again.
-    if reach == tsuburu_server::guard::Reach::ThisMachine {
+    // A window on this machine is what makes quitting from Settings safe to
+    // offer: whoever closes the page can start tsuburu again from where the
+    // window came from. A service, `nohup` or a tunnelled headless box has
+    // none, and quitting there strands the reader.
+    let output = console::Output::of_stdout();
+    if console::in_a_window(output, reach) {
         state.quit.offer();
     }
 
-    let banner = console::banner(
-        console::Language::of_this_machine(),
-        &url,
-        console::Output::of_stdout(),
-        reach,
-    );
+    let banner = console::banner(console::Language::of_this_machine(), &url, output, reach);
     let _title = console::show(&banner);
     if reach == tsuburu_server::guard::Reach::Network {
         println!("listening on {addr} - anything that can reach this machine can open it");
@@ -396,39 +394,81 @@ async fn serve(
     Ok(())
 }
 
-/// Ctrl-C, TERM, or Quit pressed in Settings.
+/// A stop signal, or Quit pressed in Settings.
 async fn stop_asked(state: std::sync::Arc<tsuburu_server::AppState>) {
+    either_stop(&state.quit, stop_signal()).await;
+}
+
+/// Completes on whichever comes first: `signal`, or `quit` being asked.
+async fn either_stop(quit: &tsuburu_server::quit::Quit, signal: impl Future<Output = ()>) {
     tokio::select! {
-        () = stop_signal() => {}
-        () = state.quit.asked() => {}
+        () = signal => {}
+        () = quit.asked() => {}
     }
 }
 
-/// Ctrl-C, or the TERM a process manager sends.
+/// Ctrl-C, the TERM a process manager sends, or the window being closed.
 ///
-/// Both have to be caught: redb repairs a file that was not closed, and on a
-/// corpus this size that costs half a minute and two gigabytes of memory the
-/// next time the program starts. Waiting on Ctrl-C alone meant every `kill`
-/// left the databases dirty.
+/// All of them have to be caught: redb repairs a file that was not closed,
+/// and on a corpus this size that costs half a minute and two gigabytes of
+/// memory the next time the program starts. Waiting on Ctrl-C alone meant
+/// every `kill` left the databases dirty, and the window says closing it is
+/// how to quit.
 async fn stop_signal() {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = term.recv() => {}
-                }
-            }
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
-            }
+        use tokio::signal::unix::SignalKind;
+        // Closing a Terminal window hangs up the program in it.
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            () = received(SignalKind::terminate()) => {}
+            () = received(SignalKind::hangup()) => {}
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            () = window_closed() => {}
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Completes when `kind` arrives; never, when it cannot be listened for.
+#[cfg(unix)]
+async fn received(kind: tokio::signal::unix::SignalKind) {
+    match tokio::signal::unix::signal(kind) {
+        Ok(mut signal) => {
+            signal.recv().await;
+        }
+        Err(err) => {
+            tracing::warn!("cannot listen for signal {}: {err}", kind.as_raw_value());
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Completes when the console window is closed; never, when that cannot be
+/// listened for.
+///
+/// Windows ends the process as soon as the handler for a close returns, and
+/// at the latest about five seconds after the close. Tokio's handler does
+/// not return for a close, so the graceful shutdown runs until `main`
+/// returns or Windows runs out of patience.
+#[cfg(windows)]
+async fn window_closed() {
+    match tokio::signal::windows::ctrl_close() {
+        Ok(mut close) => {
+            close.recv().await;
+        }
+        Err(err) => {
+            tracing::warn!("cannot listen for the console window closing: {err}");
+            std::future::pending::<()>().await;
+        }
     }
 }
 
@@ -707,6 +747,26 @@ mod artifact_meta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn quit_pressed_in_settings_stops_the_server() {
+        let quit = tsuburu_server::quit::Quit::default();
+        quit.ask();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            either_stop(&quit, std::future::pending()),
+        )
+        .await
+        .expect("the server kept running after Quit was pressed");
+    }
+
+    #[tokio::test]
+    async fn a_stop_signal_stops_the_server() {
+        let quit = tsuburu_server::quit::Quit::default();
+        tokio::time::timeout(std::time::Duration::from_secs(2), either_stop(&quit, async {}))
+            .await
+            .expect("the server kept running after the signal");
+    }
     use std::net::SocketAddr;
     use tsuburu_server::guard::Reach;
 

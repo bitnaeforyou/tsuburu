@@ -37,21 +37,60 @@ impl Language {
 
     /// The language of this machine, as far as the console can show it.
     pub fn of_this_machine() -> Self {
-        let language = from_environment(|name| std::env::var(name).ok())
+        let locale = locale_from_environment(|name| std::env::var(name).ok());
+        let language = locale
+            .as_deref()
+            .and_then(Self::from_locale)
             .or_else(platform::user_language)
             .unwrap_or(Self::English);
-        if platform::console_can_show(language) { language } else { Self::English }
+        if platform::console_can_show(language, locale.as_deref()) {
+            language
+        } else {
+            Self::English
+        }
     }
 }
 
 /// The first locale variable that is set and not empty, in the order POSIX
-/// gives them precedence. `C` and `POSIX` are English.
-fn from_environment(var: impl Fn(&str) -> Option<String>) -> Option<Language> {
+/// gives them precedence.
+fn locale_from_environment(var: impl Fn(&str) -> Option<String>) -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .filter_map(var)
-        .find(|value| !value.trim().is_empty())
-        .and_then(|value| Language::from_locale(value.trim()))
+        .map(|value| value.trim().to_string())
+        .find(|value| !value.is_empty())
+}
+
+/// The language the locale variables name. `C` and `POSIX` are English.
+#[cfg(test)]
+fn from_environment(var: impl Fn(&str) -> Option<String>) -> Option<Language> {
+    locale_from_environment(var).and_then(|value| Language::from_locale(&value))
+}
+
+/// Whether a terminal on `locale` takes the UTF-8 the program writes.
+///
+/// A locale names its codeset after a dot (`ko_KR.eucKR`); one that names
+/// none is taken to be UTF-8, which every terminal tsuburu ships for uses.
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(dead_code, reason = "a Windows console is written to in UTF-16")
+)]
+fn codeset_is_utf8(locale: &str) -> bool {
+    let Some((_, codeset)) = locale.split_once('.') else { return true };
+    let codeset = codeset.split('@').next().unwrap_or_default();
+    codeset.is_empty()
+        || codeset.eq_ignore_ascii_case("utf-8")
+        || codeset.eq_ignore_ascii_case("utf8")
+}
+
+/// Whether a terminal with `TERM` set to `term` takes title sequences. A
+/// dumb one (an editor's shell, some IDE consoles) prints them as text.
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(dead_code, reason = "a Windows console title is set by a call, not a sequence")
+)]
+fn term_takes_titles(term: Option<&str>) -> bool {
+    term.is_some_and(|term| !term.trim().is_empty() && term.trim() != "dumb")
 }
 
 /// Whether a Windows console on `code_page` can show `language`.
@@ -104,34 +143,42 @@ impl Output {
 /// The lines for a server answering at `url`. Only a server on this machine
 /// says that closing its window quits it: one on a network, the container for
 /// one, is stopped by whoever runs it.
+///
+/// The first line is English in every language: scripts and checks read the
+/// address from it, and they run on machines of any locale.
 pub fn banner(language: Language, url: &str, output: Output, reach: Reach) -> Banner {
-    let (running, window, stop, title) = match language {
+    let running = format!("tsuburu is running at {url}");
+    let (window, stop, title) = match language {
         Language::English => (
-            format!("tsuburu is running at {url}"),
             "This window is tsuburu. Closing it quits tsuburu.",
             "press ctrl+c to stop",
             format!("tsuburu {url} - closing this window quits tsuburu"),
         ),
         Language::Korean => (
-            format!("tsuburu가 실행 중입니다. 브라우저 주소: {url}"),
             "이 창이 tsuburu입니다. 이 창을 닫으면 tsuburu가 꺼집니다.",
             "끄려면 ctrl+c를 누르세요.",
             format!("tsuburu {url} - 이 창을 닫으면 tsuburu가 꺼집니다"),
         ),
         Language::Japanese => (
-            format!("tsuburu を実行しています。ブラウザのアドレス: {url}"),
             "このウィンドウが tsuburu です。閉じると tsuburu は終了します。",
             "終了するには ctrl+c を押してください。",
             format!("tsuburu {url} - このウィンドウを閉じると tsuburu は終了します"),
         ),
     };
-    let in_a_window = output == Output::Window && reach == Reach::ThisMachine;
+    let in_a_window = in_a_window(output, reach);
     let mut lines = vec![running];
     if in_a_window {
         lines.push(window.to_string());
     }
     lines.push(stop.to_string());
     Banner { lines, title: in_a_window.then_some(title) }
+}
+
+/// Whether the program runs in a window on this machine that someone can
+/// close, and start it from again. Only then does it say "this window", and
+/// only then may Settings offer to quit it.
+pub fn in_a_window(output: Output, reach: Reach) -> bool {
+    output == Output::Window && reach == Reach::ThisMachine
 }
 
 /// A window title set while the program runs, put back when this is dropped.
@@ -175,7 +222,7 @@ mod platform {
         })
     }
 
-    pub fn console_can_show(language: Language) -> bool {
+    pub fn console_can_show(language: Language, _locale: Option<&str>) -> bool {
         // SAFETY: takes no arguments; answers 0 when there is no console.
         let code_page = unsafe { GetConsoleOutputCP() };
         code_page_shows(code_page, language)
@@ -213,7 +260,7 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::Language;
+    use super::{Language, codeset_is_utf8, term_takes_titles};
     use std::io::Write;
 
     /// The locale variables are all there is to ask outside Windows.
@@ -221,24 +268,37 @@ mod platform {
         None
     }
 
-    /// A terminal here takes UTF-8.
-    pub fn console_can_show(_: Language) -> bool {
-        true
+    /// A terminal here shows what its locale's codeset can: the UTF-8 the
+    /// program writes garbles on any other.
+    pub fn console_can_show(language: Language, locale: Option<&str>) -> bool {
+        language == Language::English || locale.is_none_or(codeset_is_utf8)
     }
 
-    /// The title is kept on the terminal's own stack, not here.
-    pub struct Previous;
+    /// Whether a title was set. The old one is kept on the terminal's own
+    /// stack, not here.
+    pub enum Previous {
+        Saved,
+        Untouched,
+    }
 
     /// Saves the title on the terminal's own stack, then sets it. A terminal
     /// that keeps no stack ignores the first sequence.
     pub fn set_title(title: &str) -> Previous {
+        if !term_takes_titles(std::env::var("TERM").ok().as_deref()) {
+            return Previous::Untouched;
+        }
         let title: String = title.chars().filter(|c| !c.is_control()).collect();
         write(&format!("\x1b[22;0t\x1b]0;{title}\x07"));
-        Previous
+        Previous::Saved
     }
 
-    pub fn restore_title(_: &Previous) {
-        write("\x1b[23;0t");
+    /// Clears the title before popping the saved one, so a terminal with no
+    /// stack is not left saying that closing it quits a program that has
+    /// already quit.
+    pub fn restore_title(previous: &Previous) {
+        if let Previous::Saved = previous {
+            write("\x1b]0;\x07\x1b[23;0t");
+        }
     }
 
     fn write(sequence: &str) {
@@ -295,6 +355,34 @@ mod tests {
     }
 
     #[test]
+    fn a_locale_on_another_codeset_is_not_written_utf8() {
+        assert!(codeset_is_utf8("ko_KR.UTF-8"));
+        assert!(codeset_is_utf8("ja_JP.utf8"));
+        assert!(codeset_is_utf8("ko_KR"));
+        assert!(codeset_is_utf8("ko_KR.UTF-8@euro"));
+        assert!(!codeset_is_utf8("ko_KR.eucKR"));
+        assert!(!codeset_is_utf8("ja_JP.eucJP"));
+        assert!(!codeset_is_utf8("ja_JP.SJIS@cjk"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_terminal_on_another_codeset_is_written_to_in_english() {
+        assert!(!platform::console_can_show(Language::Korean, Some("ko_KR.eucKR")));
+        assert!(!platform::console_can_show(Language::Japanese, Some("ja_JP.eucJP")));
+        assert!(platform::console_can_show(Language::Korean, Some("ko_KR.UTF-8")));
+        assert!(platform::console_can_show(Language::English, Some("en_US.ISO8859-1")));
+    }
+
+    #[test]
+    fn a_dumb_terminal_gets_no_title() {
+        assert!(term_takes_titles(Some("xterm-256color")));
+        assert!(!term_takes_titles(Some("dumb")));
+        assert!(!term_takes_titles(Some("")));
+        assert!(!term_takes_titles(None));
+    }
+
+    #[test]
     fn a_console_that_cannot_draw_the_script_is_written_to_in_english() {
         assert!(code_page_shows(437, Language::English));
         assert!(code_page_shows(949, Language::Korean));
@@ -314,7 +402,7 @@ mod tests {
         assert_eq!(
             shown.lines,
             [
-                "tsuburu가 실행 중입니다. 브라우저 주소: http://127.0.0.1:8421/",
+                "tsuburu is running at http://127.0.0.1:8421/",
                 "이 창이 tsuburu입니다. 이 창을 닫으면 tsuburu가 꺼집니다.",
                 "끄려면 ctrl+c를 누르세요.",
             ]
@@ -335,10 +423,21 @@ mod tests {
     fn every_language_names_the_address_and_the_window() {
         for language in [Language::English, Language::Korean, Language::Japanese] {
             let shown = banner(language, URL, Output::Window, Reach::ThisMachine);
-            assert!(shown.lines[0].contains(URL), "{language:?}");
+            assert_eq!(
+                shown.lines[0], "tsuburu is running at http://127.0.0.1:8421/",
+                "{language:?}: scripts read the address from this line"
+            );
             assert_eq!(shown.lines.len(), 3, "{language:?}");
             assert!(shown.title.is_some_and(|t| t.contains(URL)), "{language:?}");
         }
+    }
+
+    #[test]
+    fn only_a_window_on_this_machine_counts_as_one() {
+        assert!(in_a_window(Output::Window, Reach::ThisMachine));
+        assert!(!in_a_window(Output::Elsewhere, Reach::ThisMachine));
+        assert!(!in_a_window(Output::Window, Reach::Network));
+        assert!(!in_a_window(Output::Elsewhere, Reach::Network));
     }
 
     #[test]
