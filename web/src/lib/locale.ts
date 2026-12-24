@@ -7,7 +7,7 @@ export type Locale = keyof typeof LOCALES
 export const STORED_LOCALE = 'tsuburu.locale'
 
 export function isLocale(value: string): value is Locale {
-  return value in LOCALES
+  return Object.hasOwn(LOCALES, value)
 }
 
 /// The saved choice, else the first of the browser's languages we speak.
