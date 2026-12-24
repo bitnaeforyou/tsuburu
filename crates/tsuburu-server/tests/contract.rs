@@ -15,7 +15,7 @@ use axum::Router;
 use axum::http::{Method, StatusCode, header};
 use serde_json::{Value, json};
 use support::{Fixture, app, send};
-use tsuburu_dialogue::PageText;
+use tsuburu_dialogue::{PageText, Priority};
 use tsuburu_store::Summary;
 
 async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
@@ -243,6 +243,7 @@ async fn the_library_answers_with_what_was_put_in_it() {
 async fn the_dialogue_index_answers_with_what_was_put_in_it() {
     let fixture = Fixture::new().await;
     let dialogue = fixture.dialogue();
+    dialogue.enqueue(&[5], Priority::Background).unwrap();
     dialogue
         .complete(
             5,

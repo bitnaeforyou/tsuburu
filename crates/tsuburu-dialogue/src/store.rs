@@ -164,6 +164,21 @@ pub struct Stored {
     pub imported: bool,
 }
 
+impl Stored {
+    /// The row for `job`, before its size is looked up.
+    fn of(id: i32, job: &JobRecord) -> Self {
+        Self {
+            id,
+            pages: job.pages,
+            lines: job.lines,
+            bytes: 0,
+            finished_at: job.finished_at,
+            from_reading: job.from_reading,
+            imported: job.source.is_some(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageText {
     pub page: u16,
@@ -292,8 +307,17 @@ impl FoundJob {
         }
     }
 
-    fn is_unreadable(&self) -> bool {
-        matches!(self, Self::Unreadable)
+    /// Whether a write over this keeps the work the reader's.
+    ///
+    /// A record that will not parse may have held the reader's mark or a
+    /// priority they gave it (a hunt, a work queued from history), and
+    /// nothing proves it did not, so it counts as theirs.
+    fn counts_as_read(&self) -> bool {
+        match self {
+            Self::Missing => false,
+            Self::Unreadable => true,
+            Self::Record(job) => job.from_reading,
+        }
     }
 }
 
@@ -325,6 +349,29 @@ fn readable_job(
         queue.remove(key).map_err(db_err)?;
     }
     Ok(FoundJob::Unreadable)
+}
+
+/// Every work "delete what I read" takes, with its record when it parses.
+///
+/// That is every work marked as read, whatever its status (one queued again
+/// still holds the text reading kept), and every work with text whose record
+/// will not parse: nothing says it was not read.
+fn read_works(
+    jobs: &redb::ReadOnlyTable<i32, &'static str>,
+    texts: &redb::ReadOnlyTable<i32, &'static [u8]>,
+) -> Result<Vec<(i32, Option<JobRecord>)>, DialogueError> {
+    let mut works = Vec::new();
+    for entry in jobs.iter().map_err(db_err)? {
+        let (key, value) = entry.map_err(db_err)?;
+        let id = key.value();
+        match parsed_job(value.value()) {
+            Some(job) if job.from_reading => works.push((id, Some(job))),
+            Some(_) => {}
+            None if texts.get(id).map_err(db_err)?.is_some() => works.push((id, None)),
+            None => {}
+        }
+    }
+    Ok(works)
 }
 
 /// What one hit costs to hold: its own fields, and the lines it quotes.
@@ -697,7 +744,6 @@ impl DialogueStore {
         {
             let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
             let mut queue = tx.open_table(QUEUE).map_err(db_err)?;
-            let texts = tx.open_table(TEXT).map_err(db_err)?;
             for &id in ids {
                 let found = readable_job(&jobs, &mut queue, id)?;
                 match found.record() {
@@ -713,14 +759,9 @@ impl DialogueStore {
                     }
                     None => {}
                 }
-                // The share export and "delete what I read" go by this flag,
-                // and the text stays while the work waits. Text beside a
-                // record that will not parse may be the reader's, so unknown
-                // counts as theirs.
-                let from_reading = match found.record() {
-                    Some(job) => job.from_reading,
-                    None => found.is_unreadable() && texts.get(id).map_err(db_err)?.is_some(),
-                };
+                // The share export and "delete what I read" go by these, and
+                // the text stays while the work waits, so it keeps saying
+                // where it came from until a new pass replaces it.
                 let record = JobRecord {
                     status: Status::Pending,
                     priority,
@@ -729,8 +770,8 @@ impl DialogueStore {
                     pages: 0,
                     lines: 0,
                     error: None,
-                    source: None,
-                    from_reading,
+                    source: found.record().and_then(|job| job.source.clone()),
+                    from_reading: found.counts_as_read(),
                 };
                 jobs.insert(id, serde_json::to_string(&record)?.as_str()).map_err(db_err)?;
                 queue.insert((priority.key(), now, id), ()).map_err(db_err)?;
@@ -761,6 +802,9 @@ impl DialogueStore {
     }
 
     /// Stores the recognised text and marks the job done in one commit.
+    ///
+    /// A result for a job that is no longer recorded is dropped: the work was
+    /// deleted while it was being read, and storing it would bring it back.
     pub fn complete(&self, id: i32, pages: &[PageText]) -> Result<(), DialogueError> {
         let encoded = Encoded::from_pages(pages);
         let lines: usize = pages.iter().map(|p| p.lines.len()).sum();
@@ -778,6 +822,8 @@ impl DialogueStore {
         )
     }
 
+    /// Marks the job failed, keeping any text it already had. Dropped, like
+    /// `complete`, when the job is no longer recorded.
     pub fn fail(&self, id: i32, error: &str) -> Result<(), DialogueError> {
         self.finish(
             id,
@@ -801,6 +847,10 @@ impl DialogueStore {
             let mut texts = tx.open_table(TEXT).map_err(db_err)?;
             let mut codes = tx.open_table(CODES).map_err(db_err)?;
             let previous = readable_job(&jobs, &mut queue, id)?;
+            if matches!(previous, FoundJob::Missing) {
+                tracing::debug!(id, "dropping the result for a work deleted while it was read");
+                return Ok(());
+            }
             Self::finish_within(
                 &mut jobs, &mut queue, &mut texts, &mut codes, id, &previous, outcome,
             )?;
@@ -826,12 +876,15 @@ impl DialogueStore {
                 .map(|j| (j.priority, j.added_at))
                 .unwrap_or((Priority::Background, now_millis()));
             queue.remove((priority.key(), added_at, id)).map_err(db_err)?;
-            // Text stored beside a record that would not parse may be the
-            // reader's, and nothing proves it is not, so the work stays
-            // theirs whatever this writes: a work the reader read must never
-            // reach the background-only share export.
-            let held_unknown_text =
-                previous.is_unreadable() && texts.get(id).map_err(db_err)?.is_some();
+            // A work the reader chose or read must never reach the
+            // background-only share export, whatever this writes.
+            let from_reading = from_reading || previous.counts_as_read();
+            // With no new text, what stays is the old text, and the source
+            // says where that came from.
+            let source = match text {
+                Some(_) => source.map(str::to_string),
+                None => previous.record().and_then(|j| j.source.clone()),
+            };
 
             let record = JobRecord {
                 status,
@@ -841,10 +894,8 @@ impl DialogueStore {
                 pages,
                 lines,
                 error: error.map(str::to_string),
-                source: source.map(str::to_string),
-                from_reading: from_reading
-                    || held_unknown_text
-                    || previous.record().is_some_and(|j| j.from_reading),
+                source,
+                from_reading,
             };
             jobs.insert(id, serde_json::to_string(&record)?.as_str()).map_err(db_err)?;
             if let Some(encoded) = text {
@@ -1074,11 +1125,8 @@ impl DialogueStore {
         Ok(existed)
     }
 
-    /// Forgets every gallery whose text was read off pages the user opened.
-    ///
-    /// That is every work marked as read, whatever its status (one queued
-    /// again still holds the text reading kept), and every work with text
-    /// whose record will not parse: nothing says it was not read.
+    /// Forgets every gallery whose text was read off pages the user opened,
+    /// as `read_works` counts them.
     pub fn forget_read(&self) -> Result<usize, DialogueError> {
         let ids = self.read_ids()?;
         let mut gone = 0;
@@ -1094,26 +1142,15 @@ impl DialogueStore {
         let tx = self.db.begin_read().map_err(db_err)?;
         let jobs = tx.open_table(JOBS).map_err(db_err)?;
         let texts = tx.open_table(TEXT).map_err(db_err)?;
-        let mut ids = Vec::new();
-        for entry in jobs.iter().map_err(db_err)? {
-            let (key, value) = entry.map_err(db_err)?;
-            let id = key.value();
-            let read = match parsed_job(value.value()) {
-                Some(job) => job.from_reading,
-                None => texts.get(id).map_err(db_err)?.is_some(),
-            };
-            if read {
-                ids.push(id);
-            }
-        }
-        Ok(ids)
+        Ok(read_works(&jobs, &texts)?.into_iter().map(|(id, _)| id).collect())
     }
 
     /// What this machine is keeping, newest first.
     ///
     /// `reading_only` narrows it to what was picked up from pages the user
     /// opened, which is the part worth offering to delete: the rest is either
-    /// an import or a sweep the user asked for.
+    /// an import or a sweep the user asked for. It lists exactly what
+    /// `forget_read` removes, queued or damaged works included.
     pub fn stored(&self, reading_only: bool, limit: usize) -> Result<Vec<Stored>, DialogueError> {
         let tx = self.db.begin_read().map_err(db_err)?;
         let jobs = tx.open_table(JOBS).map_err(db_err)?;
@@ -1121,21 +1158,31 @@ impl DialogueStore {
         let codes = tx.open_table(CODES).map_err(db_err)?;
 
         let mut out = Vec::new();
-        for entry in jobs.iter().map_err(db_err)? {
-            let (key, value) = entry.map_err(db_err)?;
-            let Some(job) = parsed_job(value.value()) else { continue };
-            if job.status != Status::Done || (reading_only && !job.from_reading) {
-                continue;
+        if reading_only {
+            // The same works "delete what I read" takes, so the list, its
+            // count and its size show all that the delete would remove.
+            for (id, job) in read_works(&jobs, &texts)? {
+                out.push(match job {
+                    Some(job) => Stored::of(id, &job),
+                    None => Stored {
+                        id,
+                        pages: 0,
+                        lines: 0,
+                        bytes: 0,
+                        finished_at: None,
+                        from_reading: true,
+                        imported: false,
+                    },
+                });
             }
-            out.push(Stored {
-                id: key.value(),
-                pages: job.pages,
-                lines: job.lines,
-                bytes: 0,
-                finished_at: job.finished_at,
-                from_reading: job.from_reading,
-                imported: job.source.is_some(),
-            });
+        } else {
+            for entry in jobs.iter().map_err(db_err)? {
+                let (key, value) = entry.map_err(db_err)?;
+                let Some(job) = parsed_job(value.value()) else { continue };
+                if job.status == Status::Done {
+                    out.push(Stored::of(key.value(), &job));
+                }
+            }
         }
         out.sort_unstable_by(|a, b| b.finished_at.cmp(&a.finished_at).then(b.id.cmp(&a.id)));
         out.truncate(limit);
@@ -1286,23 +1333,24 @@ impl DialogueStore {
         for row in texts.iter().map_err(db_err)? {
             let (key, value) = row.map_err(db_err)?;
             let id = key.value();
-            let job: Option<JobRecord> = jobs
-                .get(id)
-                .map_err(db_err)?
-                .map(|v| serde_json::from_str(v.value()))
-                .transpose()?;
+            // A work whose record is missing or will not parse may be an
+            // import or the reader's, so it is left out of every export rather
+            // than guessed at; the rest is still exported.
+            let Some(raw) = jobs.get(id).map_err(db_err)? else {
+                tracing::warn!(id, "leaving text with no job record out of the export");
+                continue;
+            };
+            let Some(job) = parsed_job(raw.value()) else { continue };
             // Text that came from someone else's corpus is not passed on by
             // a reader sharing their own reading: a shard says "this machine
             // read these pages", and forwarding an import would be handing on
             // work that is not theirs to hand on.
-            if !include_imported && job.as_ref().is_some_and(|j| j.source.is_some()) {
+            if !include_imported && job.source.is_some() {
                 continue;
             }
             // Reading files a work that never had a job, so it carries the
             // sweep's priority; only `from_reading` tells the two apart.
-            if background_only
-                && job.is_some_and(|j| j.priority != Priority::Background || j.from_reading)
-            {
+            if background_only && (job.priority != Priority::Background || job.from_reading) {
                 continue;
             }
             let pages = decode_pages(&decompress(value.value())?)?;
@@ -1763,7 +1811,7 @@ mod tests {
         const KILL_AFTER_WRITING: &str = "TSUBURU_TEST_KILL_AFTER_WRITING";
         if let Some(path) = std::env::var_os(KILL_AFTER_WRITING) {
             let store = DialogueStore::open(&path).unwrap();
-            store.complete(7, &[page(0, "죽기 전에 쓴 줄")]).unwrap();
+            sweep(&store, 7, &[page(0, "죽기 전에 쓴 줄")]).unwrap();
             std::process::exit(0);
         }
 
@@ -1832,7 +1880,7 @@ mod tests {
     #[test]
     fn reading_a_page_of_an_indexed_work_does_not_make_it_deletable_as_read() {
         let (store, _dir) = store();
-        store.complete(7, &[page(0, "배경 색인")]).unwrap();
+        sweep(&store, 7, &[page(0, "배경 색인")]).unwrap();
         store.merge_pages(7, &[page(1, "읽으면서")], true).unwrap();
 
         // The page is kept, but the work still belongs to the sweep: it was
@@ -1850,7 +1898,7 @@ mod tests {
     fn reading_a_work_the_sweep_only_queued_or_failed_files_it_as_read() {
         let (store, _dir) = store();
         store.enqueue(&[7, 8], Priority::Background).unwrap();
-        store.fail(8, "decode").unwrap();
+        sweep_failed(&store, 8, "decode").unwrap();
         store.merge_pages(7, &[page(0, "읽은 것")], true).unwrap();
         store.merge_pages(8, &[page(0, "읽은 것")], true).unwrap();
 
@@ -1873,7 +1921,7 @@ mod tests {
         let local = [page(0, "여기서 읽은 것")];
         let works = (1..=2).map(|id| {
             if id == 2 {
-                store.complete(2, &local).unwrap();
+                sweep(&store, 2, &local).unwrap();
             }
             (id, pages(&[&["남의 코퍼스"]]))
         });
@@ -1919,7 +1967,7 @@ mod tests {
     #[test]
     fn an_imported_corpus_is_never_exported() {
         let (store, _dir) = store();
-        store.complete(1, &[page(0, "이 기계가 읽은 것")]).unwrap();
+        sweep(&store, 1, &[page(0, "이 기계가 읽은 것")]).unwrap();
         store.import_works(vec![(2, pages(&[&["남의 코퍼스"]]))], "artifact", 10, |_| {}).unwrap();
 
         for background_only in [true, false] {
@@ -1947,7 +1995,7 @@ mod tests {
     #[test]
     fn only_what_reading_produced_is_offered_for_deletion() {
         let (store, _dir) = store();
-        store.complete(1, &[page(0, "배경")]).unwrap();
+        sweep(&store, 1, &[page(0, "배경")]).unwrap();
         store.merge_pages(2, &[page(0, "읽은 것")], true).unwrap();
         store.merge_pages(3, &[page(0, "읽은 것")], true).unwrap();
 
@@ -1974,6 +2022,24 @@ mod tests {
         let tx = store.db.begin_write().unwrap();
         tx.open_table(JOBS).unwrap().insert(id, "{not a record").unwrap();
         tx.commit().unwrap();
+    }
+
+    /// Finishes `id` as the sweep would, queueing it first if nothing has:
+    /// the sweep only reads queued works, and drops a result whose job is
+    /// gone.
+    fn sweep(store: &DialogueStore, id: i32, pages: &[PageText]) -> Result<(), DialogueError> {
+        if store.job(id)?.is_none() {
+            store.enqueue(&[id], Priority::Background)?;
+        }
+        store.complete(id, pages)
+    }
+
+    /// As `sweep`, for a work the sweep could not read.
+    fn sweep_failed(store: &DialogueStore, id: i32, error: &str) -> Result<(), DialogueError> {
+        if store.job(id)?.is_none() {
+            store.enqueue(&[id], Priority::Background)?;
+        }
+        store.fail(id, error)
     }
 
     fn queued(store: &DialogueStore) -> Vec<i32> {
@@ -2094,7 +2160,8 @@ mod tests {
     }
 
     /// An import skips a work that already has text, so the damaged record
-    /// stays; the export refuses rather than guess, and deleting still works.
+    /// stays; the export leaves it out rather than guess, and deleting still
+    /// works.
     #[test]
     fn an_import_over_an_unreadable_record_leaves_it_to_be_deleted_as_read() {
         let (store, _dir) = read_then_broken();
@@ -2104,7 +2171,7 @@ mod tests {
             entries: vec![ShardEntry { gallery_id: 7, pages: vec![page(0, "가져온 줄")] }],
         };
         assert_eq!(store.import_shard(shard).unwrap().added, 0);
-        assert!(store.export_shards(1000, true).is_err(), "a damaged record was shared");
+        assert!(shared_ids(&store).is_empty(), "a damaged record was shared");
         assert_eq!(store.forget_read().unwrap(), 1);
         assert!(store.text(7).unwrap().is_none());
     }
@@ -2112,7 +2179,7 @@ mod tests {
     #[test]
     fn an_unreadable_record_left_alone_is_never_shared_and_is_deleted_as_read() {
         let (store, _dir) = read_then_broken();
-        assert!(store.export_shards(1000, true).is_err(), "a damaged record was shared");
+        assert!(shared_ids(&store).is_empty(), "a damaged record was shared");
         assert_eq!(store.forget_read().unwrap(), 1);
         assert!(store.text(7).unwrap().is_none());
         assert!(store.job(7).unwrap().is_none());
@@ -2132,19 +2199,131 @@ mod tests {
         let (store, _dir) = store();
         store.merge_pages(7, &[page(0, "읽은 쪽")], true).unwrap();
         store.enqueue_with(&[7], Priority::Background, true).unwrap();
-        store.complete(7, &[page(0, "다시 색인")]).unwrap();
+        sweep(&store, 7, &[page(0, "다시 색인")]).unwrap();
         assert_kept_as_read(&store);
     }
 
-    /// A damaged record with no text beside it holds nothing anyone read.
+    /// A damaged record with no text beside it may still have held a priority
+    /// the reader gave it (a hunt, a work queued from history), and that is
+    /// provenance as much as reading is.
     #[test]
-    fn a_sweep_finishing_over_an_unreadable_record_with_no_text_owns_it() {
+    fn a_sweep_finishing_over_an_unreadable_record_with_no_text_keeps_it_the_reader_s() {
+        for priority in [Priority::Background, Priority::Hunt, Priority::Imported] {
+            let (store, _dir) = store();
+            store.enqueue(&[7], priority).unwrap();
+            break_job(&store, 7);
+            store.complete(7, &[page(0, "배경 색인")]).unwrap();
+            assert!(store.job(7).unwrap().unwrap().from_reading, "{priority:?}");
+            assert!(shared_ids(&store).is_empty(), "{priority:?} would be shared");
+        }
+    }
+
+    #[test]
+    fn queueing_over_an_unreadable_record_with_no_text_keeps_it_the_reader_s() {
+        for force in [false, true] {
+            let (store, _dir) = store();
+            store.enqueue(&[7], Priority::Hunt).unwrap();
+            break_job(&store, 7);
+            store.enqueue_with(&[7], Priority::Background, force).unwrap();
+            store.complete(7, &[page(0, "배경 색인")]).unwrap();
+            assert!(store.job(7).unwrap().unwrap().from_reading, "force={force}");
+            assert!(shared_ids(&store).is_empty(), "force={force}");
+        }
+    }
+
+    #[test]
+    fn an_import_over_an_unreadable_record_with_no_text_keeps_it_the_reader_s() {
         let (store, _dir) = store();
-        store.enqueue(&[7], Priority::Background).unwrap();
+        store.enqueue(&[7], Priority::Hunt).unwrap();
         break_job(&store, 7);
-        store.complete(7, &[page(0, "배경 색인")]).unwrap();
-        assert!(!store.job(7).unwrap().unwrap().from_reading);
-        assert_eq!(shared_ids(&store), [7]);
+        store.import_works(vec![(7, vec![page(0, "가져온 줄")])], "corpus", 10, |_| {}).unwrap();
+        assert!(store.job(7).unwrap().unwrap().from_reading);
+        let published = store.export_shards_with(1000, true, true).unwrap();
+        assert!(published.is_empty(), "a hunted work went into the published corpus");
+    }
+
+    /// "Delete all of it" may take a work the sweep is reading at that
+    /// moment. Its result must not bring the work back as the sweep's own.
+    #[test]
+    fn a_result_for_a_work_deleted_while_it_was_read_is_dropped() {
+        let (store, _dir) = store();
+        store.merge_pages(7, &[page(0, "읽은 쪽")], true).unwrap();
+        store.merge_pages(8, &[page(0, "읽은 쪽")], true).unwrap();
+        store.enqueue_with(&[7, 8], Priority::Hunt, true).unwrap();
+        assert_eq!(store.forget_read().unwrap(), 2);
+
+        store.complete(7, &[page(0, "다시 색인")]).unwrap();
+        store.fail(8, "no page could be recognised").unwrap();
+
+        for id in [7, 8] {
+            assert!(store.text(id).unwrap().is_none(), "{id} came back");
+            assert!(store.job(id).unwrap().is_none(), "{id} came back");
+        }
+        assert!(store.export_shards(1000, false).unwrap().is_empty());
+        assert!(queued(&store).is_empty());
+    }
+
+    /// The list offers what "Delete all of it" removes, so it has to show
+    /// the same works: one queued again, and one whose record is damaged.
+    #[test]
+    fn the_read_list_shows_every_work_the_delete_would_remove() {
+        let (store, _dir) = read_then_broken();
+        store.merge_pages(8, &[page(0, "읽은 쪽")], true).unwrap();
+        store.enqueue_with(&[8], Priority::Background, true).unwrap();
+        sweep(&store, 9, &[page(0, "배경")]).unwrap();
+
+        let mut listed: Vec<i32> = store.stored(true, 10).unwrap().iter().map(|s| s.id).collect();
+        listed.sort_unstable();
+        assert_eq!(listed, [7, 8]);
+        assert!(store.stored(true, 10).unwrap().iter().all(|s| s.bytes > 0));
+        assert_eq!(store.forget_read().unwrap(), listed.len());
+        assert!(store.stored(true, 10).unwrap().is_empty());
+    }
+
+    /// Writes text for `id` with no job record beside it.
+    fn orphan_text(store: &DialogueStore, id: i32) {
+        let encoded = Encoded::from_pages(&[page(0, "기록 없는 줄")]);
+        let tx = store.db.begin_write().unwrap();
+        tx.open_table(TEXT).unwrap().insert(id, encoded.text.as_slice()).unwrap();
+        tx.open_table(CODES).unwrap().insert(id, encoded.codes.as_slice()).unwrap();
+        tx.commit().unwrap();
+    }
+
+    /// A work whose provenance cannot be read is left out of every export,
+    /// and the rest is still exported.
+    #[test]
+    fn a_work_of_unknown_provenance_is_left_out_of_the_export() {
+        let (store, _dir) = read_then_broken();
+        orphan_text(&store, 8);
+        sweep(&store, 9, &[page(0, "배경")]).unwrap();
+        for background_only in [true, false] {
+            let ids: Vec<i32> = store
+                .export_shards(1000, background_only)
+                .unwrap()
+                .iter()
+                .flat_map(|s| s.entries.iter().map(|e| e.gallery_id))
+                .collect();
+            assert_eq!(ids, [9], "background_only={background_only}");
+        }
+    }
+
+    /// Imported text stays imported while it waits to be recognised again,
+    /// and after a failed attempt left it in place.
+    #[test]
+    fn imported_text_queued_again_is_never_exported_as_this_machine_s() {
+        let (store, _dir) = store();
+        store.import_works(vec![(2, pages(&[&["남의 코퍼스"]]))], "artifact", 10, |_| {}).unwrap();
+        store.enqueue_with(&[2], Priority::Background, true).unwrap();
+        assert_eq!(store.job(2).unwrap().unwrap().source.as_deref(), Some("artifact"));
+        assert!(store.export_shards(1000, false).unwrap().is_empty(), "while it waits");
+
+        sweep_failed(&store, 2, "no page could be recognised").unwrap();
+        assert_eq!(store.job(2).unwrap().unwrap().source.as_deref(), Some("artifact"));
+        assert!(store.export_shards(1000, false).unwrap().is_empty(), "after a failure");
+
+        store.enqueue_with(&[2], Priority::Background, true).unwrap();
+        sweep(&store, 2, &pages(&[&["여기서 읽은 것"]])).unwrap();
+        assert_eq!(store.job(2).unwrap().unwrap().source, None, "the text is this machine's now");
     }
 
     #[test]
@@ -2173,13 +2352,13 @@ mod tests {
         store.enqueue(&[30], Priority::Imported).unwrap();
 
         assert_eq!(store.next_pending().unwrap(), Some(30));
-        store.fail(30, "x").unwrap();
+        sweep_failed(&store, 30, "x").unwrap();
         assert_eq!(store.next_pending().unwrap(), Some(20));
-        store.complete(20, &pages(&[&["a"]])).unwrap();
+        sweep(&store, 20, &pages(&[&["a"]])).unwrap();
         assert_eq!(store.next_pending().unwrap(), Some(10));
-        store.complete(10, &pages(&[&["a"]])).unwrap();
+        sweep(&store, 10, &pages(&[&["a"]])).unwrap();
         assert_eq!(store.next_pending().unwrap(), Some(11));
-        store.complete(11, &pages(&[&["a"]])).unwrap();
+        sweep(&store, 11, &pages(&[&["a"]])).unwrap();
         assert_eq!(store.next_pending().unwrap(), None);
     }
 
@@ -2193,7 +2372,7 @@ mod tests {
         assert_eq!(store.enqueue(&[1], Priority::Imported).unwrap(), 1);
         assert_eq!(store.job(1).unwrap().unwrap().priority, Priority::Imported);
 
-        store.complete(1, &pages(&[&["a"]])).unwrap();
+        sweep(&store, 1, &pages(&[&["a"]])).unwrap();
         assert_eq!(store.enqueue(&[1], Priority::Imported).unwrap(), 0, "done stays done");
         assert_eq!(store.next_pending().unwrap(), None);
     }
@@ -2202,14 +2381,14 @@ mod tests {
     fn forcing_requeues_a_done_gallery_but_keeps_its_text() {
         let (store, _d) = store();
         store.enqueue(&[9], Priority::Background).unwrap();
-        store.complete(9, &pages(&[&["원래 텍스트"]])).unwrap();
+        sweep(&store, 9, &pages(&[&["원래 텍스트"]])).unwrap();
 
         assert_eq!(store.enqueue(&[9], Priority::Hunt).unwrap(), 0);
         assert_eq!(store.enqueue_with(&[9], Priority::Hunt, true).unwrap(), 1);
         assert_eq!(store.next_pending().unwrap(), Some(9));
         assert_eq!(store.text(9).unwrap().unwrap()[0].lines, vec!["원래 텍스트"]);
 
-        store.complete(9, &pages(&[&["다시 읽은 텍스트"]])).unwrap();
+        sweep(&store, 9, &pages(&[&["다시 읽은 텍스트"]])).unwrap();
         assert_eq!(store.text(9).unwrap().unwrap()[0].lines, vec!["다시 읽은 텍스트"]);
     }
 
@@ -2217,7 +2396,7 @@ mod tests {
     fn locally_indexed_excludes_imported_text() {
         let (store, _d) = store();
         store.enqueue(&[1], Priority::Background).unwrap();
-        store.complete(1, &pages(&[&["mine"]])).unwrap();
+        sweep(&store, 1, &pages(&[&["mine"]])).unwrap();
         store.import_works(vec![(2, pages(&[&["theirs"]]))], "artifact", 10, |_| {}).unwrap();
         assert_eq!(store.locally_indexed_ids().unwrap(), [1].into_iter().collect());
         assert_eq!(store.done_ids().unwrap().len(), 2);
@@ -2227,7 +2406,7 @@ mod tests {
     fn a_failed_job_can_be_requeued() {
         let (store, _d) = store();
         store.enqueue(&[5], Priority::Background).unwrap();
-        store.fail(5, "network").unwrap();
+        sweep_failed(&store, 5, "network").unwrap();
         assert_eq!(store.job(5).unwrap().unwrap().status, Status::Failed);
         assert_eq!(store.enqueue(&[5], Priority::Background).unwrap(), 1);
         assert_eq!(store.next_pending().unwrap(), Some(5));
@@ -2238,7 +2417,7 @@ mod tests {
         let (store, _d) = store();
         let p = pages(&[&["그럼", "자전거라도"], &["낫겠어요"]]);
         store.enqueue(&[7], Priority::Background).unwrap();
-        store.complete(7, &p).unwrap();
+        sweep(&store, 7, &p).unwrap();
         assert_eq!(store.text(7).unwrap().unwrap(), p);
         let job = store.job(7).unwrap().unwrap();
         assert_eq!((job.pages, job.lines), (2, 3));
@@ -2248,10 +2427,9 @@ mod tests {
     fn search_finds_exact_and_fuzzy_hits_and_ranks_exact_first() {
         let (store, _d) = store();
         store.enqueue(&[1, 2, 3], Priority::Background).unwrap();
-        store.complete(1, &pages(&[&["주말엔 집에서", "푹 쉬어요"]])).unwrap();
-        store.complete(2, &pages(&[&["그럼", "자전거라도", "빌리눈 게", "낫겠어요"]])).unwrap();
-        store
-            .complete(3, &pages(&[&["정말로?"], &["그럼 자전거라도", "빌리는 게 낫겠어요."]]))
+        sweep(&store, 1, &pages(&[&["주말엔 집에서", "푹 쉬어요"]])).unwrap();
+        sweep(&store, 2, &pages(&[&["그럼", "자전거라도", "빌리눈 게", "낫겠어요"]])).unwrap();
+        sweep(&store, 3, &pages(&[&["정말로?"], &["그럼 자전거라도", "빌리는 게 낫겠어요."]]))
             .unwrap();
 
         let hits = store.search("자전거라도 빌리는 게 낫겠어요", 10).unwrap();
@@ -2268,9 +2446,9 @@ mod tests {
         // hitomi carries the same work under several ids; every copy matches.
         store.enqueue(&[100, 101, 200], Priority::Background).unwrap();
         for id in [100, 101] {
-            store.complete(id, &pages(&[&["자전거라도", "빌리는 게 낫겠어요"]])).unwrap();
+            sweep(&store, id, &pages(&[&["자전거라도", "빌리는 게 낫겠어요"]])).unwrap();
         }
-        store.complete(200, &pages(&[&["다른 작품", "자전거라도 빌리는 게 낫겠어요"]])).unwrap();
+        sweep(&store, 200, &pages(&[&["다른 작품", "자전거라도 빌리는 게 낫겠어요"]])).unwrap();
 
         let hits = store.search("자전거라도 빌리는 게", 10).unwrap();
         assert_eq!(hits.len(), 2, "two distinct works, not three rows");
@@ -2285,7 +2463,7 @@ mod tests {
     fn greeted(store: &DialogueStore, ids: &[i32]) {
         // Distinct around the phrase, or they would fold together as copies.
         for &id in ids {
-            store.complete(id, &[page(0, &format!("반갑습니다 {id}번 고객님"))]).unwrap();
+            sweep(store, id, &[page(0, &format!("반갑습니다 {id}번 고객님"))]).unwrap();
         }
     }
 
@@ -2318,13 +2496,12 @@ mod tests {
     #[test]
     fn lowest_number_first_keeps_exact_matches_ahead_of_near_ones() {
         let (store, _d) = store();
-        store
-            .complete(30, &pages(&[&["정말로?"], &["그럼 자전거라도", "빌리는 게 낫겠어요."]]))
+        sweep(&store, 30, &pages(&[&["정말로?"], &["그럼 자전거라도", "빌리는 게 낫겠어요."]]))
             .unwrap();
-        store.complete(10, &pages(&[&["자전거라도 빌리는 게 낫겠어요", "빨리"]])).unwrap();
-        store.complete(2, &pages(&[&["그럼", "자전거라도", "빌리눈 게", "낫겠어요"]])).unwrap();
+        sweep(&store, 10, &pages(&[&["자전거라도 빌리는 게 낫겠어요", "빨리"]])).unwrap();
+        sweep(&store, 2, &pages(&[&["그럼", "자전거라도", "빌리눈 게", "낫겠어요"]])).unwrap();
         // On another page, so it is not folded into 2 as a copy of it.
-        store.complete(20, &pages(&[&["표지"], &["자전거라도", "빌리눈 게", "낫겠어요"]])).unwrap();
+        sweep(&store, 20, &pages(&[&["표지"], &["자전거라도", "빌리눈 게", "낫겠어요"]])).unwrap();
 
         let found = store
             .search_page(
@@ -2344,7 +2521,7 @@ mod tests {
     fn lowest_number_first_shows_a_group_of_copies_by_its_smallest_number() {
         let (store, _d) = store();
         for id in [101, 100, 102] {
-            store.complete(id, &pages(&[&["자전거라도", "빌리는 게 낫겠어요"]])).unwrap();
+            sweep(&store, id, &pages(&[&["자전거라도", "빌리는 게 낫겠어요"]])).unwrap();
         }
         let found = store
             .search_page("자전거라도 빌리는 게", 0, 10, Among::default(), HitOrder::LowestIdFirst)
@@ -2373,8 +2550,8 @@ mod tests {
     fn copies_collapse_through_ocr_noise_in_punctuation() {
         let (store, _d) = store();
         store.enqueue(&[300, 301], Priority::Background).unwrap();
-        store.complete(300, &pages(&[&["데리러 왔니 …?", "자전거라도 빌릴까요~?"]])).unwrap();
-        store.complete(301, &pages(&[&["데리러 왔니 ?", "자전거라도 빌릴까요~?"]])).unwrap();
+        sweep(&store, 300, &pages(&[&["데리러 왔니 …?", "자전거라도 빌릴까요~?"]])).unwrap();
+        sweep(&store, 301, &pages(&[&["데리러 왔니 ?", "자전거라도 빌릴까요~?"]])).unwrap();
 
         let hits = store.search("자전거라도 빌릴까요", 10).unwrap();
         assert_eq!(hits.len(), 1);
@@ -2386,7 +2563,7 @@ mod tests {
     fn the_same_question_is_not_asked_of_the_disk_twice() {
         let dir = tempfile::tempdir().unwrap();
         let store = DialogueStore::open(dir.path().join("d.redb")).unwrap();
-        store.complete(1, &[page(0, "자전거라도 빌리는 게 낫겠어요")]).unwrap();
+        sweep(&store, 1, &[page(0, "자전거라도 빌리는 게 낫겠어요")]).unwrap();
 
         let first = store.search("자전거", 5).unwrap();
         assert_eq!(first.len(), 1);
@@ -2434,7 +2611,7 @@ mod tests {
         // of one another - which is what a wall of re-uploads deserves, and
         // not what is being counted here.
         for id in 1..=7 {
-            store.complete(id, &[page(0, &format!("반갑습니다 {id}번 고객님"))]).unwrap();
+            sweep(&store, id, &[page(0, &format!("반갑습니다 {id}번 고객님"))]).unwrap();
         }
         let first =
             store.search_page("반갑습니다", 0, 3, Among::default(), HitOrder::BestMatch).unwrap();
@@ -2478,7 +2655,7 @@ mod tests {
         for (id, said) in
             [(1, "안녕 반장"), (2, "반장 왔어요"), (3, "어서 와 반장"), (4, "반장 미워")]
         {
-            store.complete(id, &[page(0, said)]).unwrap();
+            sweep(&store, id, &[page(0, said)]).unwrap();
         }
         let read: std::collections::HashSet<i32> = [1, 2, 3].into();
         let hidden: std::collections::HashSet<i32> = [2].into();
@@ -2506,17 +2683,17 @@ mod tests {
     #[test]
     fn a_phrase_said_on_several_pages_names_the_others() {
         let (store, _dir) = store();
-        store
-            .complete(
-                7,
-                &[
-                    page(0, "주말엔 눈이 온다"),
-                    page(1, "다음에 보자"),
-                    page(2, "주말 밤에"),
-                    page(5, "주말에도 수고했어"),
-                ],
-            )
-            .unwrap();
+        sweep(
+            &store,
+            7,
+            &[
+                page(0, "주말엔 눈이 온다"),
+                page(1, "다음에 보자"),
+                page(2, "주말 밤에"),
+                page(5, "주말에도 수고했어"),
+            ],
+        )
+        .unwrap();
         let hits = store.search("주말", 10).unwrap();
         assert_eq!(hits.len(), 1, "one row for the work");
         assert_eq!(hits[0].page, 0, "the earliest page is the one shown");
@@ -2528,7 +2705,7 @@ mod tests {
     fn what_was_kept_does_not_survive_a_write() {
         let dir = tempfile::tempdir().unwrap();
         let store = DialogueStore::open(dir.path().join("d.redb")).unwrap();
-        store.complete(1, &[page(0, "자전거라도 빌리는 게 낫겠어요")]).unwrap();
+        sweep(&store, 1, &[page(0, "자전거라도 빌리는 게 낫겠어요")]).unwrap();
         assert_eq!(store.search("자전거", 5).unwrap().len(), 1);
         assert!(
             store
@@ -2538,7 +2715,7 @@ mod tests {
         let keys = store.search_keys().unwrap();
         assert_eq!(keys.len(), 1);
 
-        store.complete(2, &[page(0, "자전거를 빌렸다")]).unwrap();
+        sweep(&store, 2, &[page(0, "자전거를 빌렸다")]).unwrap();
         assert!(
             store
                 .remembered("자전거", Among::default().key(), HitOrder::BestMatch, 0, 10)
@@ -2553,8 +2730,8 @@ mod tests {
     fn search_respects_the_limit_and_empty_query() {
         let (store, _d) = store();
         store.enqueue(&[1, 2], Priority::Background).unwrap();
-        store.complete(1, &pages(&[&["반갑습니다"]])).unwrap();
-        store.complete(2, &pages(&[&["반갑습니다"]])).unwrap();
+        sweep(&store, 1, &pages(&[&["반갑습니다"]])).unwrap();
+        sweep(&store, 2, &pages(&[&["반갑습니다"]])).unwrap();
         assert_eq!(store.search("반갑습니다", 1).unwrap().len(), 1);
         assert!(store.search("", 10).unwrap().is_empty());
     }
@@ -2563,8 +2740,8 @@ mod tests {
     fn counts_and_done_ids() {
         let (store, _d) = store();
         store.enqueue(&[1, 2, 3], Priority::Background).unwrap();
-        store.complete(1, &pages(&[&["a"]])).unwrap();
-        store.fail(2, "x").unwrap();
+        sweep(&store, 1, &pages(&[&["a"]])).unwrap();
+        sweep_failed(&store, 2, "x").unwrap();
         let c = store.counts().unwrap();
         assert_eq!((c.pending, c.done, c.failed), (1, 1, 1));
         assert_eq!(store.done_ids().unwrap(), [1].into_iter().collect());
@@ -2574,9 +2751,9 @@ mod tests {
     fn export_groups_by_id_range_and_import_merges_without_overwriting() {
         let (a, _da) = store();
         a.enqueue(&[5, 150_007, 150_008], Priority::Background).unwrap();
-        a.complete(5, &pages(&[&["첫째"]])).unwrap();
-        a.complete(150_007, &pages(&[&["둘째"]])).unwrap();
-        a.complete(150_008, &pages(&[&["셋째"]])).unwrap();
+        sweep(&a, 5, &pages(&[&["첫째"]])).unwrap();
+        sweep(&a, 150_007, &pages(&[&["둘째"]])).unwrap();
+        sweep(&a, 150_008, &pages(&[&["셋째"]])).unwrap();
 
         let mut shards = a.export_shards(100_000, false).unwrap();
         assert_eq!(shards.len(), 2);
@@ -2586,7 +2763,7 @@ mod tests {
 
         let (b, _db) = store();
         b.enqueue(&[150_007], Priority::Background).unwrap();
-        b.complete(150_007, &pages(&[&["내 것"]])).unwrap();
+        sweep(&b, 150_007, &pages(&[&["내 것"]])).unwrap();
         b.enqueue(&[150_008], Priority::Hunt).unwrap();
 
         let summary = b.import_shard(shards.swap_remove(1)).unwrap();
@@ -2606,7 +2783,7 @@ mod tests {
         store.enqueue(&[2], Priority::Imported).unwrap();
         store.enqueue(&[3], Priority::Hunt).unwrap();
         for id in [1, 2, 3] {
-            store.complete(id, &pages(&[&["x"]])).unwrap();
+            sweep(&store, id, &pages(&[&["x"]])).unwrap();
         }
         let all: usize =
             store.export_shards(1_000, false).unwrap().iter().map(|s| s.entries.len()).sum();
@@ -2625,9 +2802,9 @@ mod tests {
     #[test]
     fn background_only_export_keeps_what_reading_collected_out() {
         let (store, _d) = store();
-        store.complete(1, &pages(&[&["배경 색인"]])).unwrap();
+        sweep(&store, 1, &pages(&[&["배경 색인"]])).unwrap();
         store.merge_pages(2, &[page(0, "읽은 작품")], true).unwrap();
-        store.complete(3, &pages(&[&["배경 색인"]])).unwrap();
+        sweep(&store, 3, &pages(&[&["배경 색인"]])).unwrap();
         store.merge_pages(3, &[page(1, "읽으면서")], true).unwrap();
 
         let ids_of = |background_only| -> Vec<i32> {
@@ -2661,7 +2838,7 @@ mod tests {
     fn bulk_import_batches_and_skips_existing() {
         let (store, _d) = store();
         store.enqueue(&[2], Priority::Background).unwrap();
-        store.complete(2, &pages(&[&["already here"]])).unwrap();
+        sweep(&store, 2, &pages(&[&["already here"]])).unwrap();
         let works = (1..=5).map(|id| (id, pages(&[&["대사"]])));
         let mut calls = 0;
         let summary = store.import_works(works, "artifact", 2, |_| calls += 1).unwrap();

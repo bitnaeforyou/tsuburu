@@ -118,6 +118,7 @@ async fn status_reports_unsupported_without_an_index() {
 async fn a_platform_without_recognition_still_searches_what_is_in_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    store.enqueue(&[7], Priority::Background).unwrap();
     store
         .complete(
             7,
@@ -231,6 +232,7 @@ async fn search_api_returns_hits_with_counts() {
 async fn dialogue_search_lists_lowest_number_first_when_asked() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    store.enqueue(&[12, 40, 3], Priority::Background).unwrap();
     for id in [12, 40, 3] {
         // Distinct around the phrase, or they fold together as copies.
         let line = format!("반갑습니다 {id}번 고객님");
