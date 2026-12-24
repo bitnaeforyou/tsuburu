@@ -8,7 +8,7 @@ import { cleanup, fireEvent, render } from '@testing-library/svelte'
 import { t } from '../lib/i18n.svelte'
 import History from './History.svelte'
 
-const clearing = vi.hoisted(() => ({ fails: false, held: null as Promise<void> | null }))
+const clearing = vi.hoisted(() => ({ fails: false, held: null as Promise<void> | null, calls: 0 }))
 
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Card.svelte', () => ({ default: () => {} }))
@@ -34,6 +34,7 @@ vi.mock('../lib/api', async (original) => ({
     ],
   }),
   clearHistory: async () => {
+    clearing.calls += 1
     if (clearing.held) await clearing.held
     if (clearing.fails) throw new Error('placeholder failure')
   },
@@ -42,6 +43,7 @@ vi.mock('../lib/api', async (original) => ({
 beforeEach(() => {
   clearing.fails = false
   clearing.held = null
+  clearing.calls = 0
   vi.stubGlobal('scrollTo', vi.fn())
 })
 
@@ -125,6 +127,29 @@ describe('the clear confirm', () => {
     answer()
     await settle()
     expect(screen.queryByRole('button', { name: t('history.clear') })).toBeNull()
+    expect(document.activeElement).toBe(screen.container.querySelector('main'))
+  })
+
+  test('sends one clear however often it is pressed, and Cancel waits for it', async () => {
+    let answer: () => void = () => {}
+    clearing.held = new Promise<void>((resolve) => (answer = resolve))
+    const screen = await asked()
+    const yes = screen.getByRole('button', { name: t('history.confirmYes') })
+    const cancel = screen.getByRole('button', { name: t('common.cancel') })
+    yes.focus()
+    await fireEvent.click(yes)
+    await settle()
+    expect(yes).toHaveAttribute('aria-disabled', 'true')
+    expect(cancel).toHaveAttribute('aria-disabled', 'true')
+    await fireEvent.click(yes)
+    await fireEvent.click(cancel)
+    await settle()
+    expect(clearing.calls).toBe(1)
+    expect(screen.getByRole('group', { name: t('history.confirm') })).toBeInTheDocument()
+    expect(document.activeElement).toBe(yes)
+    answer()
+    await settle()
+    expect(clearing.calls).toBe(1)
     expect(document.activeElement).toBe(screen.container.querySelector('main'))
   })
 

@@ -16,9 +16,9 @@
   let clearButton = $state<HTMLButtonElement>()
   let cancelButton = $state<HTMLButtonElement>()
   let confirmGroup = $state<HTMLElement>()
-  /// Set once "Yes, clear" is pressed: the answer is given, and Escape can
-  /// no longer take it back.
-  let clearing = false
+  /// Set once "Yes, clear" is pressed: the answer is given, and neither
+  /// Escape, Cancel nor a second press can change it until the clear ends.
+  let clearing = $state(false)
   // A clear can answer after the screen is gone; focus then belongs to
   // whatever screen took its place.
   let destroyed = false
@@ -31,9 +31,9 @@
     const group = confirmGroup
     if (!group) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || clearing) return
+      if (event.key !== 'Escape') return
       event.preventDefault()
-      void settle()
+      cancel()
     }
     group.addEventListener('keydown', onKey)
     return () => group.removeEventListener('keydown', onKey)
@@ -67,6 +67,11 @@
     cancelButton?.focus()
   }
 
+  function cancel() {
+    if (clearing) return
+    void settle()
+  }
+
   /// Back to the button that asked, or, once the list is cleared and that
   /// button is gone, to the page as the header's skip link does.
   async function settle() {
@@ -80,6 +85,7 @@
   }
 
   async function clear() {
+    if (clearing) return
     clearing = true
     try {
       await api.clearHistory()
@@ -107,8 +113,12 @@
         >
           <span id="history-confirm-question">{t('history.confirm')}</span>
           <span class="choices">
-            <button onclick={clear}>{t('history.confirmYes')}</button>
-            <button bind:this={cancelButton} onclick={settle}>{t('common.cancel')}</button>
+            <!-- `aria-disabled` rather than `disabled`: a disabled button
+                 drops focus to the page while the clear runs. -->
+            <button aria-disabled={clearing || undefined} onclick={clear}>{t('history.confirmYes')}</button>
+            <button bind:this={cancelButton} aria-disabled={clearing || undefined} onclick={cancel}>
+              {t('common.cancel')}
+            </button>
           </span>
         </span>
       {:else}
@@ -160,6 +170,11 @@
     display: flex;
     gap: 0.5rem;
     align-items: center;
+  }
+  /* Looks like the app's `button:disabled`. */
+  .choices [aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: default;
   }
   main {
     max-width: var(--page);
