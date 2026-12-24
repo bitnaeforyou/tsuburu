@@ -1158,7 +1158,10 @@ impl tsuburu_ocr::Ocr for CountingReader {
 }
 
 /// A store that cannot record a gallery's result is asked again only after
-/// a pause, so the same gallery is not downloaded over and over. The engine
+/// a pause, so the same gallery is not downloaded over and over. This covers
+/// the wait only, not recovery: redb refuses every write after an I/O error
+/// until the database is reopened, so freeing the disk would not let the
+/// next round succeed on the same handle. The engine
 /// is asked twice per gallery taken (once by the sweep, once for the
 /// gallery) and once more each time round, so its count shows how often the
 /// sweep went round.
@@ -1239,6 +1242,30 @@ async fn a_saved_server_that_does_not_answer_is_named_apart_from_the_model() {
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["code"], "saved_embedder_unreachable", "{body}");
+}
+
+/// A saved server that answers with a refusal is running, so it is not
+/// called silent: the pack form's own sentence about the URL and model name
+/// stands.
+#[tokio::test]
+async fn a_saved_server_that_refuses_is_not_called_silent() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_a_vector(&dir);
+    let saved = serde_json::json!({ "url": server.uri(), "model": "Qwen3-Embedding-4B" });
+    store.set_embedder(&saved.to_string()).unwrap();
+    let app = app_with_model(store, offering(tsuburu_embed::runner::Runner::new(None)));
+
+    let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body["code"].is_null(), "{body}");
+    server.verify().await;
 }
 
 /// The model this program runs not answering keeps its own code, which says

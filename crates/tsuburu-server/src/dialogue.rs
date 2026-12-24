@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tsuburu_dialogue::{Counts, DialogueStore, Hit, ImportSummary, Priority, Shard};
 use tsuburu_embed::embedder::INDEX_MODEL;
 use tsuburu_embed::runner::Progress;
+use tsuburu_hitomi::FetchError;
 
 use crate::error::{ApiError, ErrorKind};
 use crate::grinder::{
@@ -533,7 +534,18 @@ fn stored_embedder(store: &DialogueStore) -> Result<Option<EmbedderSettings>, Ap
     })
 }
 
+/// Where to turn a phrase into a vector, and whose server that is.
+#[derive(Debug, Clone)]
+struct ResolvedEmbedder {
+    settings: EmbedderSettings,
+    whose: Embedder,
+}
+
 /// Where to turn a phrase into a vector, or why there is nowhere.
+///
+/// Whose server it is comes with the address: the model can stop while the
+/// index loads, and asking the model again afterwards would then take its
+/// address for one the reader saved.
 ///
 /// The model this program runs answers on a port it picks at the time, so it
 /// is asked for its address rather than assumed. While it is coming up there
@@ -547,7 +559,7 @@ fn stored_embedder(store: &DialogueStore) -> Result<Option<EmbedderSettings>, Ap
 fn embedder_settings(
     state: &AppState,
     store: &DialogueStore,
-) -> Result<EmbedderSettings, ApiError> {
+) -> Result<ResolvedEmbedder, ApiError> {
     if !state.model.meaning_search_offered() {
         return Err(ApiError {
             error: ErrorKind::Unsupported,
@@ -558,7 +570,10 @@ fn embedder_settings(
     let stored = stored_embedder(store)?;
     if let Some(url) = state.model.url() {
         let model = stored.map_or_else(|| INDEX_MODEL.to_string(), |saved| saved.model);
-        return Ok(EmbedderSettings { url, model });
+        return Ok(ResolvedEmbedder {
+            settings: EmbedderSettings { url, model },
+            whose: Embedder::RunningModel,
+        });
     }
     if state.model.wanted() {
         return Err(match state.model.progress() {
@@ -579,13 +594,14 @@ fn embedder_settings(
             },
         });
     }
-    stored.ok_or_else(|| ApiError {
+    let saved = stored.ok_or_else(|| ApiError {
         error: ErrorKind::Unsupported,
         message: "there is no model to match meanings with: switch the model on or save an \
                   embedding server"
             .into(),
         code: Some("no_embedder"),
-    })
+    })?;
+    Ok(ResolvedEmbedder { settings: saved, whose: Embedder::Saved })
 }
 
 pub async fn get_embedder(
@@ -615,29 +631,22 @@ pub async fn set_embedder(
 /// Asks the user's embedding server for a vector.
 async fn embed(
     state: &AppState,
-    settings: &EmbedderSettings,
+    embedder: &ResolvedEmbedder,
     text: &str,
     dims: usize,
 ) -> Result<Vec<f32>, ApiError> {
     let config = tsuburu_embed::embedder::EmbedderConfig {
-        url: settings.url.clone(),
-        model: settings.model.clone(),
+        url: embedder.settings.url.clone(),
+        model: embedder.settings.model.clone(),
         dims,
     };
     let body = tsuburu_embed::embedder::request_body(&config, text);
     let key = state.model.key_for(&config.url);
-    // Decided before asking: a model that stops meanwhile is still the one
-    // that did not answer.
-    let whose = if state.model.url().as_deref() == Some(config.url.as_str()) {
-        Embedder::RunningModel
-    } else {
-        Embedder::Saved
-    };
     let reply = state
         .fetcher
         .post_json(&config.url, &body, key.as_deref())
         .await
-        .map_err(|err| unreachable_embedder(whose, &config.url, &err))?;
+        .map_err(|err| embedder_failure(embedder.whose, &config.url, &err))?;
     tsuburu_embed::embedder::parse_embedding(&reply, dims).map_err(|e| ApiError {
         error: ErrorKind::Network,
         message: e.to_string(),
@@ -654,12 +663,14 @@ enum Embedder {
     Saved,
 }
 
-/// Why `url` did not answer, told apart by whose server it is: the model
+/// Why `url` gave no vector, told apart by whose server it is: the model
 /// this program runs is fixed by turning it off and on, a saved server only
-/// by whoever runs it.
-fn unreachable_embedder(whose: Embedder, url: &str, err: &dyn std::fmt::Display) -> ApiError {
-    match whose {
-        Embedder::RunningModel => ApiError {
+/// by whoever runs it. A saved server that answered with a refusal is
+/// running, so it gets the pack form's own sentence about its URL and model
+/// name rather than being called silent.
+fn embedder_failure(whose: Embedder, url: &str, err: &FetchError) -> ApiError {
+    match (whose, err) {
+        (Embedder::RunningModel, _) => ApiError {
             error: ErrorKind::Network,
             message: format!(
                 "could not reach the model at {url} ({err}). Turn \"say it in your own words\" \
@@ -667,13 +678,21 @@ fn unreachable_embedder(whose: Embedder, url: &str, err: &dyn std::fmt::Display)
             ),
             code: Some("embedder_unreachable"),
         },
-        Embedder::Saved => ApiError {
+        (Embedder::Saved, FetchError::Network(_)) => ApiError {
             error: ErrorKind::Network,
             message: format!(
                 "could not reach the saved embedding server at {url} ({err}). Check that it is \
                  running, or save another one."
             ),
             code: Some("saved_embedder_unreachable"),
+        },
+        (Embedder::Saved, FetchError::Status(_) | FetchError::TooLarge(_)) => ApiError {
+            error: ErrorKind::Network,
+            message: format!(
+                "the saved embedding server at {url} answered but gave no vector ({err}). Check \
+                 its URL and model name."
+            ),
+            code: None,
         },
     }
 }
@@ -762,7 +781,7 @@ pub async fn phrase(
         return Err(ApiError::bad_request("give a phrase to look for"));
     }
     let dir = imported_index(&store);
-    let settings = embedder_settings(&state, &store)?;
+    let embedder = embedder_settings(&state, &store)?;
     let limit = params.limit.clamp(1, MAX_RESULTS);
 
     // Nothing to search at all is worth saying plainly: a reader who has just
@@ -801,7 +820,7 @@ pub async fn phrase(
         // What the model is asked for, which is what the stored vectors are.
         None => tsuburu_embed::embedder::INDEX_DIMS,
     };
-    let query = embed(&state, &settings, &params.q, dims).await?;
+    let query = embed(&state, &embedder, &params.q, dims).await?;
     let (home, hidden) = (state.home().await, state.hidden().await);
 
     let hits = tokio::task::spawn_blocking(move || -> Result<Vec<SimilarHit>, String> {
@@ -985,7 +1004,7 @@ pub async fn disable_model(State(state): State<Arc<AppState>>) -> Json<ModelStat
 pub async fn check_pack(State(state): State<Arc<AppState>>) -> Result<Json<PackCheck>, ApiError> {
     let store = Arc::clone(dialogue(&state)?);
     let dir = similarity_dir(&store)?;
-    let settings = embedder_settings(&state, &store)?;
+    let embedder = embedder_settings(&state, &store)?;
 
     // Any indexed gallery will do; take the first one the corpus has.
     let sample = store.done_ids()?.into_iter().min().ok_or_else(|| {
@@ -1011,7 +1030,7 @@ pub async fn check_pack(State(state): State<Arc<AppState>>) -> Result<Json<PackC
     };
     let stored = stored.ok_or_else(|| ApiError::bad_request("that passage is not in the index"))?;
 
-    let fresh = embed(&state, &settings, &text, dims).await?;
+    let fresh = embed(&state, &embedder, &text, dims).await?;
     let cosine = tsuburu_embed::embedder::cosine(&fresh, &stored);
     let ok = cosine > 0.9;
     Ok(Json(PackCheck {
@@ -1031,7 +1050,12 @@ pub async fn check_pack(State(state): State<Arc<AppState>>) -> Result<Json<PackC
 
 #[cfg(test)]
 mod tests {
-    use super::EmbedderSettings;
+    use super::{DialogueStore, EmbedderSettings, embed, embedder_settings};
+    use crate::state::AppState;
+    use std::sync::Arc;
+    use tsuburu_embed::runner::Runner;
+    use tsuburu_fetch::{FetchConfig, HttpFetcher};
+    use tsuburu_hitomi::Config;
 
     /// A saved embedding server as the dialogue index's `meta` table holds it.
     const SAVED: &str = r#"{"url":"http://127.0.0.1:8080","model":"Qwen3-Embedding-4B"}"#;
@@ -1050,5 +1074,24 @@ mod tests {
         let read: EmbedderSettings = serde_json::from_str(SAVED).unwrap();
         let want = saved();
         assert_eq!((read.url, read.model), (want.url, want.model));
+    }
+
+    /// The model was chosen while it was up; it stops before the phrase is
+    /// sent (here, while the index would be loading). The reader saved no
+    /// server, so being told to check one would point at nothing.
+    #[tokio::test]
+    async fn a_model_that_stops_after_it_was_chosen_is_still_the_one_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DialogueStore::open(dir.path().join("dialogue.redb")).unwrap();
+        let runner = Runner::serving_at(9, "fake-key");
+        runner.set_meaning_search_offered(true);
+        let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+        let state = AppState::new(fetcher, Config::default()).with_model(Arc::clone(&runner));
+
+        let embedder = embedder_settings(&state, &store).unwrap();
+        runner.disable();
+        let err = embed(&state, &embedder, "hello", 4).await.unwrap_err();
+
+        assert_eq!(err.code, Some("embedder_unreachable"), "{}", err.message);
     }
 }
