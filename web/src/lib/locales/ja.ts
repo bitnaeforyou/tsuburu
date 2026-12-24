@@ -108,6 +108,7 @@ export const ja: Messages = {
     '公開されたコーパスは更新中です。何も取得していません。しばらくしてからやり直してください。',
   'error.code.no_handoff': 'システムがファイルを表示または共有できませんでした。移動または削除した場合は、もう一度書き出してください。',
   'error.code.no_dialogue': 'セリフの索引を開けないため、検索も変更もできません。たいていは tsuburu を開き直せば直ります。',
+  'error.code.index_storage': '索引を読み込めないか、保存できませんでした。たいていは tsuburu を開き直せば直ります。',
   'error.code.unpublished': 'ダウンロードしたものではなくビルドしたものなので、コーパスを取得する先がありません。',
   'error.changedHint': 'tsuburu が更新されるまで、やり直しても直りません。',
   'error.details': '詳細',

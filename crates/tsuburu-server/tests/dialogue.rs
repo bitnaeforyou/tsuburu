@@ -1363,6 +1363,8 @@ async fn a_settings_change_the_store_refused_is_not_kept() {
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(body["error"], "storage", "{body}");
+    // Not the main store's sentence: favorites, history and downloads are fine.
+    assert_eq!(body["code"], "index_storage", "{body}");
     assert_eq!(grinder.settings().await, before, "the refused change is in use");
     assert!(grinder.status().await.needs_restart, "Settings is not told to restart");
 }

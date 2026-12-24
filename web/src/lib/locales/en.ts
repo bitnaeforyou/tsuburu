@@ -109,6 +109,7 @@ export const en = {
     'The published corpus is being updated. Nothing was fetched; try again later.',
   'error.code.no_handoff': 'The system could not show or share the files. If they were moved or deleted, export them again.',
   'error.code.no_dialogue': 'The dialogue index could not be opened, so it cannot be searched or changed. Starting tsuburu again usually fixes it.',
+  'error.code.index_storage': 'The index could not be read or saved. Starting tsuburu again usually fixes it.',
   'error.code.unpublished': 'This copy was built rather than downloaded, so there is nowhere to fetch the corpus from.',
   'error.changedHint': 'Retrying will not help until tsuburu is updated.',
   'error.details': 'Details',

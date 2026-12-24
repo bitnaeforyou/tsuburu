@@ -123,12 +123,14 @@ impl From<tsuburu_downloads::DownloadError> for ApiError {
     }
 }
 
+/// The dialogue index is its own database: when it fails, favorites, history
+/// and downloads still work, so it is named apart from the main store.
 impl From<tsuburu_dialogue::DialogueError> for ApiError {
     fn from(err: tsuburu_dialogue::DialogueError) -> Self {
         Self {
             error: ErrorKind::Storage,
             message: describe(ErrorKind::Storage, &err.to_string()),
-            code: None,
+            code: Some("index_storage"),
         }
     }
 }
