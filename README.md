@@ -136,6 +136,10 @@ directory and run `docker compose pull && docker compose up -d`, then open
 `http://127.0.0.1:8420/` yourself — nothing opens a browser for you. The
 image carries tesseract and ffmpeg, which is what dialogue recognition needs
 on Linux and what a desktop would otherwise ask you to install.
+Its recognition data covers Korean, Japanese, English and Chinese only; pages
+of a work in another language are not indexed, and the dialogue settings and
+`docker compose logs` say that recognition data for that language is not
+installed.
 
 It listens on the loopback address only. The `ports` line says so, and
 changing it lets the rest of your network in — to the whole of hitomi, behind
