@@ -47,9 +47,11 @@ jobs:
           MIRROR_REPO: ${{ secrets.MIRROR_REPO }}
         run: |
           # The release is made if it is not there, and its assets replaced if
-          # it is, so running this twice is not two corpora.
+          # it is, so running this twice is not two corpora. Never `latest`:
+          # the updater and the AltStore source resolve releases/latest, and
+          # a corpus made after the newest app release would otherwise win.
           gh release view corpus --repo "$MIRROR_REPO" >/dev/null 2>&1 || \
-            gh release create corpus --repo "$MIRROR_REPO" \
+            gh release create corpus --repo "$MIRROR_REPO" --latest=false \
               --title "Dialogue corpus" \
               --notes "Recognised dialogue for 108,349 works, as .tsd shards.
 

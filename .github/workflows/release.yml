@@ -329,6 +329,27 @@ jobs:
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
 
+      # The AltStore / SideStore source for the iPhone package, written from
+      # the package itself: AltStore refuses an app whose version, build or
+      # permissions differ from what its source says. Readers add the
+      # releases/latest/download address once. It stays out of SHA256SUMS,
+      # because the program never fetches it and tools/publish-release.sh
+      # signs only the files it knows a release to hold.
+      - name: Write the AltStore source
+        run: |
+          shopt -s nullglob
+          ipas=(dist/*.ipa)
+          if [ "${#ipas[@]}" -ne 1 ]; then
+            echo "::error::expected one .ipa for the AltStore source, found ${#ipas[@]}"
+            exit 1
+          fi
+          python3 -I tools/testdata/test_altstore_source.py
+          python3 -I tools/altstore-source.py --ipa "${ipas[0]}" \
+            --tag "$GITHUB_REF_NAME" --repository "$GITHUB_REPOSITORY" \
+            --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --output dist/altstore-source.json
+          cat dist/altstore-source.json
+
       - name: Write the notes
         run: |
           # The whole message, not the body: git calls the first paragraph the
@@ -515,5 +536,10 @@ jobs:
             dist/*.tar.gz
             dist/*.ipa
             dist/compose.yaml
+            dist/altstore-source.json
           body_path: notes.md
           generate_release_notes: true
+          # Said rather than left to GitHub's default: the updater, the
+          # AltStore source address and anything else under releases/latest
+          # must land on the app release, never on the `corpus` one.
+          make_latest: true
