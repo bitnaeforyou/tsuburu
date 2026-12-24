@@ -612,3 +612,22 @@ describe('the work being indexed', () => {
     }
   })
 })
+
+// A tag the reader typed in, shown back in its chip, carries the `lang` of
+// its script, so Hangul keeps whole words under the Japanese interface.
+describe('the chosen tag chips', () => {
+  test.each([
+    { tag: '여성:자리표시자', lang: 'ko' },
+    { tag: 'female:glasses', lang: null },
+  ])('mark $tag by its script', async ({ tag, lang }) => {
+    stored.tags = [tag]
+    const screen = render(Settings)
+    await settle()
+    const chip = [...screen.container.querySelectorAll('.chips span')].find(
+      (span) => span.textContent === tag,
+    )
+    expect(chip?.classList.contains('content-lang')).toBe(true)
+    expect(chip?.getAttribute('lang')).toBe(lang)
+    stored.tags = []
+  })
+})

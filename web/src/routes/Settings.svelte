@@ -1051,7 +1051,7 @@
       <ul class="chips">
         {#each home as tag (tag)}
           <li>
-            <span>{tag}</span>
+            <span class="content-lang" lang={contentTag(tag)}>{tag}</span>
             <button
               class="drop"
               disabled={homeBusy}
@@ -1080,7 +1080,7 @@
       <ul class="chips">
         {#each hidden as tag (tag)}
           <li>
-            <span>{tag}</span>
+            <span class="content-lang" lang={contentTag(tag)}>{tag}</span>
             <button
               class="drop"
               disabled={hiddenBusy}

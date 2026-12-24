@@ -6,6 +6,7 @@
   import Card from './Card.svelte'
   import DialogueHitList from './DialogueHitList.svelte'
   import Grid from './Grid.svelte'
+  import TypedText from './TypedText.svelte'
   import NothingFound, { unpickedSaid } from './NothingFound.svelte'
 
   // 한 검색어를 세 곳에 동시에 던지고, 도착하는 대로 구획을 채운다. 태그
@@ -134,16 +135,8 @@
   /// Only a tag search that answered can say what it was narrowed by: one
   /// that failed searched nothing.
   const searchedTags = $derived(tags.state === 'done')
-  const emptyLine = $derived(
-    empty
-      ? [
-          t('search.noResultsFor', { query: params.query }),
-          searchedTags ? unpickedSaid(params) : '',
-        ]
-          .filter(Boolean)
-          .join(' ')
-      : '',
-  )
+  /// What follows "no results for <query>" in the empty line.
+  const unpicked = $derived(empty && searchedTags ? unpickedSaid(params) : '')
 </script>
 
 {#snippet heading(
@@ -198,7 +191,9 @@
 </section>
 
 <!-- In the page before its text changes, so the empty result is read out. -->
-<p class="muted" class:quiet={!emptyLine} role="status">{emptyLine}</p>
+<p class="muted" class:quiet={!empty} role="status">
+  {#if empty}<TypedText key="search.noResultsFor" name="query" text={params.query} />{#if unpicked}{' '}{unpicked}{/if}{/if}
+</p>
 {#if empty && searchedTags}
   <NothingFound {params} {terms} />
 {/if}

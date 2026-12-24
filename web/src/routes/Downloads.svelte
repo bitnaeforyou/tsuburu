@@ -9,6 +9,7 @@
   import { copy } from '../lib/clipboard'
   import { galleriesNamed } from '../lib/router'
   import Grid from '../lib/Grid.svelte'
+  import TypedText from '../lib/TypedText.svelte'
   import ErrorNote from '../lib/ErrorNote.svelte'
   import { keepScroll } from '../lib/keepScroll.svelte'
   import ViewToggle from '../lib/ViewToggle.svelte'
@@ -250,12 +251,15 @@
   let asking = $state(false)
   /// What the last list of numbers came to, said under the box.
   let started = $state('')
+  /// What in that list was not a work number, said after the rest as typed.
+  let notNumbers = $state('')
 
   /// Starts every work a pasted list names, one after another, and says how
   /// that went: started, already here, or refused and why.
   async function downloadNumbers(event: SubmitEvent) {
     event.preventDefault()
     const { ids, unknown } = galleriesNamed(asked)
+    notNumbers = ''
     if (ids.length === 0) {
       started = t('downloads.queuedNone')
       return
@@ -282,8 +286,8 @@
     const running = ids.filter((id) => busy.has(id)).length
     if (running) said.push(t('downloads.queuedBusy', { n: running }))
     if (failed.length) said.push(t('downloads.queuedFailed', { list: failed.join(', ') }))
-    if (unknown.length) said.push(t('downloads.queuedUnknown', { list: unknown.join(', ') }))
     started = said.join(' · ')
+    notNumbers = unknown.join(', ')
     if (begun) asked = ''
     asking = false
     await load()
@@ -313,7 +317,9 @@
     />
     <button type="submit" disabled={asking || !asked.trim()}>{t('downloads.byNumberButton')}</button>
   </form>
-  <p class="muted started" class:quiet={!started} role="status">{started}</p>
+  <p class="muted started" class:quiet={!started && !notNumbers} role="status">
+    {started}{#if notNumbers}{started ? ' · ' : ''}<TypedText key="downloads.queuedUnknown" name="list" text={notNumbers} />{/if}
+  </p>
   <!-- Out here rather than with the list: deleting the last of them takes
        the list away, and the screen still has to say what happened. -->
   <p class="muted deleted" class:quiet={!deleted} role="status">{deleted}</p>

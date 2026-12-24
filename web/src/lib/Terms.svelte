@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Term } from './api'
-  import { t } from './i18n.svelte'
+  import { contentTag, t } from './i18n.svelte'
 
   let {
     terms,
@@ -27,7 +27,7 @@
     {#each terms as term (term.input)}
       <span class="chip" class:untranslated={!term.translated}>
         {#if term.excluded}<span class="minus">−</span>{/if}
-        {term.input}
+        <span class="content-lang" lang={contentTag(term.input)}>{term.input}</span>
         {#if term.translated}
           <span class="arrow">→</span>{term.used}
           {#if term.alternatives.length}
@@ -68,6 +68,9 @@
     margin: 0 0 1rem;
   }
   .chip {
+    /* A flex item is otherwise as wide as its longest unbreakable run, and
+       a long Hangul word keeps whole under keep-all. */
+    min-width: 0;
     font-size: var(--text-sm);
     background: var(--surface);
     border: 1px solid var(--edge);

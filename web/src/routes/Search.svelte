@@ -31,6 +31,7 @@
   import SearchBar from '../lib/SearchBar.svelte'
   import Terms from '../lib/Terms.svelte'
   import AllResults from '../lib/AllResults.svelte'
+  import TypedText from '../lib/TypedText.svelte'
   import NothingFound, { unpickedSaid } from '../lib/NothingFound.svelte'
   import DialogueHitList from '../lib/DialogueHitList.svelte'
   import CorpusOffer from '../lib/CorpusOffer.svelte'
@@ -505,29 +506,31 @@
     params.language !== defaultSearch.language || params.kind !== defaultSearch.kind,
   )
   /// What the results add up to, as one sentence - which is also what is
-  /// read out when they change.
-  const counted = $derived.by(() => {
+  /// read out when they change. A search that found nothing starts with the
+  /// query it names, kept apart so it is marked up as typed text; `said` is
+  /// the rest of the sentence.
+  const counted = $derived.by((): { query?: string; said: string } => {
     // Said by the heading below as well; this is what is read out.
-    if (dialogueEmpty) return t('search.dialogueEmptyTitle')
+    if (dialogueEmpty) return { said: t('search.dialogueEmptyTitle') }
     if (total > 0) {
       const said = [t('search.results', { n: number(total) })]
       if (params.scope === 'local') said.push(t('search.fromSnapshot'))
       if (narrowed) said.push(t('search.narrowed'))
       else if (!params.query && !filtering) said.push(t('search.browsingAll'))
-      return said.join(' · ')
+      return { said: said.join(' · ') }
     }
-    if (loading || error) return ''
-    const nothing = params.query
-      ? t('search.noResultsFor', { query: params.query })
-      : t('search.noResults')
+    if (loading || error) return { said: '' }
+    const query = params.query || undefined
+    const nothing = query ? '' : t('search.noResults')
     // The dialogue is only as big as what has been read, and a reader who has
     // read forty works is not looking at a broken search.
     if (params.scope === 'dialogue') {
-      return [nothing, t('search.readSoFar', { n: number(readSoFar) })].join(' · ')
+      return { query, said: [nothing, t('search.readSoFar', { n: number(readSoFar) })].join(' · ') }
     }
     // Said here rather than beside its link, so a filter the reader never set
     // is read out with the empty result it caused.
-    return [nothing, unpickedSaid(params)].filter(Boolean).join(' ')
+    const unpicked = unpickedSaid(params)
+    return { query, said: unpicked ? `${nothing} ${unpicked}` : nothing }
   })
 
   let main = $state<HTMLElement>()
@@ -622,7 +625,9 @@
        before its text changes, or the change is not announced. Submitting a
        search swapped the whole grid in silence. -->
   <div class="above">
-    <p class="count" class:quiet={!counted} class:sr-only={dialogueEmpty} role="status">{counted}</p>
+    <p class="count" class:quiet={!counted.query && !counted.said} class:sr-only={dialogueEmpty} role="status">
+      {#if counted.query}<TypedText key="search.noResultsFor" name="query" text={counted.query} />{/if}{counted.said}
+    </p>
     {#if !dialogueEmpty}{@render orderControl()}{/if}
   </div>
 

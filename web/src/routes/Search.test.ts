@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render, waitFor } from '@testing-library/svelte'
-import { number, t } from '../lib/i18n.svelte'
+import { i18n, number, t } from '../lib/i18n.svelte'
 import { pickedThisVisit, preferred, remember } from '../lib/preferences'
 import { forget } from '../lib/results.svelte'
 import { defaultSearch, parse, type SearchState } from '../lib/router'
@@ -326,7 +326,7 @@ describe('a search that found nothing under a filter the reader did not set', ()
     const screen = opened({ scope: 'all', query: 'glasses', language: 'korean' })
     await waitFor(() => expect(wayOut(screen)).toBeInTheDocument())
     const line = `${t('search.noResultsFor', { query: 'glasses' })} ${t('search.onlyLanguage', { language: t('lang.korean') })}`
-    expect(screen.getByText(line)).toHaveAttribute('role', 'status')
+    expect(screen.getByRole('status').textContent?.trim()).toBe(line)
   })
 
   test('is not said by an everywhere search whose tag search failed', async () => {
@@ -335,9 +335,8 @@ describe('a search that found nothing under a filter the reader did not set', ()
     })
     const screen = opened({ scope: 'all', query: 'glasses', language: 'korean' })
     await waitFor(() =>
-      expect(screen.getByText(t('search.noResultsFor', { query: 'glasses' }))).toHaveAttribute(
-        'role',
-        'status',
+      expect(screen.getByRole('status').textContent?.trim()).toBe(
+        t('search.noResultsFor', { query: 'glasses' }),
       ),
     )
     expect(wayOut(screen)).toBeNull()
@@ -636,5 +635,50 @@ describe('the first run', () => {
     opened({ scope: 'hitomi', query: '' })
     await waitFor(() => expect(asked.search).toHaveBeenCalled())
     expect(localStorage.getItem(FIRST_RUN_OVER)).toBeNull()
+  })
+})
+
+// What the reader typed is theirs, not the interface's: marked with the
+// `lang` of its script, a Hangul query under the Japanese interface keeps
+// whole words instead of breaking between syllables. Placeholder text only.
+describe.each(['en', 'ko', 'ja'] as const)('a query said back under the %s interface', (locale) => {
+  const KOREAN = '아주긴한국어검색어자리표시자'
+  const nothing = { ids: [], terms: [], total: 0, narrowed: false }
+  beforeEach(() => i18n.set(locale))
+  afterEach(() => i18n.set('en'))
+
+  const typedIn = (status: HTMLElement) => status.querySelector('.content-lang')
+
+  test.each(['hitomi', 'all'] as const)('in the %s empty line', async (scope) => {
+    asked.search.mockReturnValue(nothing)
+    const screen = opened({ scope, query: KOREAN, order: 'default' })
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(t('search.noResultsFor', { query: KOREAN })),
+    )
+    const status = screen.getByRole('status')
+    expect(status.textContent?.trim()).toBe(t('search.noResultsFor', { query: KOREAN }))
+    expect(typedIn(status)?.textContent).toBe(KOREAN)
+    expect(typedIn(status)?.getAttribute('lang')).toBe('ko')
+  })
+
+  test('in the dialogue empty line, before what has been read', async () => {
+    const screen = opened({ scope: 'dialogue', query: KOREAN, order: 'default' })
+    const line = [
+      t('search.noResultsFor', { query: KOREAN }),
+      t('search.readSoFar', { n: number(index.done) }),
+    ].join(' · ')
+    await waitFor(() => expect(screen.getByRole('status').textContent?.trim()).toBe(line))
+    expect(typedIn(screen.getByRole('status'))?.getAttribute('lang')).toBe('ko')
+  })
+
+  test('with no tag for a Latin query', async () => {
+    asked.search.mockReturnValue(nothing)
+    const screen = opened({ scope: 'hitomi', query: 'glasses', order: 'default' })
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent?.trim()).toBe(
+        t('search.noResultsFor', { query: 'glasses' }),
+      ),
+    )
+    expect(typedIn(screen.getByRole('status'))?.hasAttribute('lang')).toBe(false)
   })
 })

@@ -33,7 +33,8 @@
         ? `/tn/${preset.wide ? 'wide/' : ''}${preset.thumbnail_hash}.avif`
         : null),
   )
-  const title = $derived(card?.title ?? preset?.title ?? `#${id}`)
+  const named = $derived(card?.title ?? preset?.title ?? null)
+  const title = $derived(named ?? `#${id}`)
   const pages = $derived(card?.pages ?? preset?.pages ?? 0)
   const language = $derived(card?.language ?? preset?.language ?? null)
   /// Whoever the work names. hitomi gives most works an artist; the ones it
@@ -132,7 +133,7 @@
     <!-- What the work is, as one block: a row puts it beside the cover, and
          a cover puts it underneath. -->
     <div class="said">
-    <svelte:element this={`h${level}`} class="title content-lang" title={title} lang={contentTag(title, language)}>{title}</svelte:element>
+    <svelte:element this={`h${level}`} class="title content-lang" title={title} lang={contentTag(named, language)}>{title}</svelte:element>
     <p class="meta whole-words">
       <span class="id">#{id}</span>
       &middot; {t('common.pages', { n: pages })}{said ? ` · ${said}` : ''}

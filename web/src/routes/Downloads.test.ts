@@ -4,7 +4,7 @@ import { tick } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render } from '@testing-library/svelte'
 import type { DownloadItem, DownloadsFound } from '../lib/api'
-import { t } from '../lib/i18n.svelte'
+import { i18n, t } from '../lib/i18n.svelte'
 import Downloads from './Downloads.svelte'
 
 const item = (id: number, title: string, running = false): DownloadItem => ({
@@ -259,5 +259,29 @@ describe('the downloads list', () => {
     await pass(TYPING_PAUSE)
     expect(screen.getByText(t('downloads.noMatch'))).toBeInTheDocument()
     expect(shown()).toBe(0)
+  })
+})
+
+// Placeholder text only. A typed piece that is not a work number is said
+// back as typed, in the `lang` of its script, so a Hangul one under the
+// Japanese interface keeps whole words.
+describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s interface', (locale) => {
+  const KOREAN = '번호가아닌한국어자리표시자'
+  beforeEach(() => i18n.set(locale))
+  afterEach(() => i18n.set('en'))
+
+  test('says back what was not a number as typed', async () => {
+    const { screen } = await opened()
+    const box = screen.getByLabelText(t('downloads.byNumber'))
+    await fireEvent.input(box, { target: { value: `4200001 ${KOREAN}` } })
+    await fireEvent.submit(box.closest('form')!)
+    await pass()
+    const status = screen.container.querySelector('.started')!
+    expect(status.textContent?.trim()).toBe(
+      `${t('downloads.queuedHad', { n: 1 })} · ${t('downloads.queuedUnknown', { list: KOREAN })}`,
+    )
+    const typed = status.querySelector('.content-lang')
+    expect(typed?.textContent).toBe(KOREAN)
+    expect(typed?.getAttribute('lang')).toBe('ko')
   })
 })

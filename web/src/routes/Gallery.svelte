@@ -743,7 +743,11 @@
     border-radius: 999px;
     padding: 0.1rem 0.55rem;
     /* A chip is a flex item whose minimum width is its longest unbreakable
-       run; a long Hangul word under keep-all would widen the row. */
+       run; a long Hangul word under keep-all would widen the row. `anywhere`
+       lowers that minimum where WebKit has it (Safari 15.4); `min-width: 0`
+       lets the chip shrink on older ones too, where the inherited
+       `break-word` then breaks the word inside it. */
+    min-width: 0;
     overflow-wrap: anywhere;
   }
 

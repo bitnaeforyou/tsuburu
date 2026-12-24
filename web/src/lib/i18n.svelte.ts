@@ -100,10 +100,30 @@ function counted(key: Key, values: Record<string, string | number>): Key {
 
 export function t(key: Key, values?: Record<string, string | number>): string {
   if (!values) return CATALOGUE[i18n.locale][key]
-  const message: string = CATALOGUE[i18n.locale][counted(key, values)]
+  return filled(CATALOGUE[i18n.locale][counted(key, values)], values)
+}
+
+function filled(message: string, values: Record<string, string | number>): string {
   return message.replace(/\{(\w+)\}/g, (whole, name: string) =>
     name in values ? String(values[name]) : whole,
   )
+}
+
+/// A message as the text before and after one of its values, so that value
+/// can be marked up on its own inside the sentence: what the reader typed
+/// carries the `lang` of its script, not the interface's.
+export function tAround(
+  key: Key,
+  name: string,
+  values: Record<string, string | number>,
+): [before: string, after: string] {
+  const message: string = CATALOGUE[i18n.locale][counted(key, values)]
+  const at = message.indexOf(`{${name}}`)
+  if (at < 0) return [filled(message, values), '']
+  return [
+    filled(message.slice(0, at), values),
+    filled(message.slice(at + name.length + 2), values),
+  ]
 }
 
 /// A kind of work in the interface language. hitomi can add a kind this
@@ -214,13 +234,15 @@ const KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u
 /// Japanese title and a second title in Hangul. Hangul and kana each belong
 /// to one language, so they decide; Han and Latin say nothing on their own,
 /// so the work's language does. Nothing when neither says, and the text then
-/// inherits the interface language.
+/// inherits the interface language. Nothing for missing text either: what
+/// stands in for it (`#12`) is the interface's, not the work's.
 export function contentTag(
   text: string | null | undefined,
   language?: string | null,
 ): string | undefined {
-  if (text && HANGUL.test(text)) return 'ko'
-  if (text && KANA.test(text)) return 'ja'
+  if (!text) return undefined
+  if (HANGUL.test(text)) return 'ko'
+  if (KANA.test(text)) return 'ja'
   return languageTag(language)
 }
 

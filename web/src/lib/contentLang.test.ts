@@ -5,7 +5,6 @@
 /// reaches the network.
 
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { tick } from 'svelte'
 import { compile } from 'svelte/compiler'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -15,7 +14,8 @@ import Card from './Card.svelte'
 import DialogueHitList from './DialogueHitList.svelte'
 import Gallery from '../routes/Gallery.svelte'
 import Keyword from '../routes/Keyword.svelte'
-import { contentTag, i18n, languageName, languageTag } from './i18n.svelte'
+import Terms from './Terms.svelte'
+import { contentTag, i18n, languageName, languageTag, t, tAround } from './i18n.svelte'
 
 const KOREAN = '친구에게 고백하는 이야기'
 const JAPANESE = 'プレースホルダーの題'
@@ -45,6 +45,8 @@ const CASES: {
 ]
 /// A work whose card cannot be looked up, as one hitomi no longer lists.
 const UNLISTED = 7
+/// A Korean work hitomi lists with no title yet, shown as `#8`.
+const UNTITLED = 8
 const caseOf = (id: number) => CASES.find((entry) => entry.id === id)
 
 vi.mock('./library.svelte', () => ({
@@ -55,12 +57,12 @@ vi.mock('./library.svelte', () => ({
 vi.mock('./cards.svelte', () => ({
   card: async (id: number) => {
     const work = caseOf(id)
-    if (!work) throw new Error('not listed')
+    if (!work && id !== UNTITLED) throw new Error('not listed')
     return {
       id,
-      title: work.title,
+      title: work?.title ?? null,
       kind: null,
-      language: work.language,
+      language: work ? work.language : 'korean',
       pages: 1,
       artists: [],
       groups: [],
@@ -79,7 +81,7 @@ vi.mock('./api', async (importOriginal) => {
       title: caseOf(id)?.title ?? null,
       japanese_title: caseOf(id)?.japaneseTitle ?? null,
       kind: null,
-      language: caseOf(id)?.language ?? null,
+      language: id === UNTITLED ? 'korean' : (caseOf(id)?.language ?? null),
       date: null,
       tags: [],
       artists: [],
@@ -183,6 +185,26 @@ describe('contentTag', () => {
     expect(contentTag(null, undefined)).toBeUndefined()
     expect(contentTag('', 'klingon')).toBeUndefined()
   })
+
+  test('says nothing for missing text, whatever the work language', () => {
+    expect(contentTag(null, 'korean')).toBeUndefined()
+    expect(contentTag(undefined, 'japanese')).toBeUndefined()
+    expect(contentTag('', 'korean')).toBeUndefined()
+  })
+})
+
+describe.each(['en', 'ko', 'ja'] as const)('tAround under the %s interface', (locale) => {
+  beforeEach(() => i18n.set(locale))
+
+  test('splits a message around one value and fills the rest', () => {
+    const [before, after] = tAround('search.noResultsFor', 'query', { query: KOREAN })
+    expect(`${before}${KOREAN}${after}`).toBe(t('search.noResultsFor', { query: KOREAN }))
+    expect(before + after).not.toContain('{')
+  })
+
+  test('keeps the whole message before a value it does not have', () => {
+    expect(tAround('search.noResults', 'query', { query: KOREAN })).toEqual([t('search.noResults'), ''])
+  })
 })
 
 const contentLangOf = (element: Element | null) => {
@@ -216,6 +238,59 @@ describe.each(['en', 'ko', 'ja'] as const)('under the %s interface', (locale) =>
     })
     await settle()
     expect(contentLangOf(screen.container.querySelector('q'))).toBe('ko')
+  })
+
+  // `#8` stands in for a title; it is the interface's, not the work's.
+  test('the placeholder title of a work with no title yet', async () => {
+    const card = render(Card, {
+      id: UNTITLED,
+      preset: { id: UNTITLED, title: null, language: 'korean', kind: null, pages: 1, thumbnail_hash: 'placeholder' },
+    })
+    await settle()
+    expect(card.container.querySelector('.title')?.textContent).toBe(`#${UNTITLED}`)
+    expect(contentLangOf(card.container.querySelector('.title'))).toBeNull()
+    cleanup()
+
+    const hit = render(DialogueHitList, {
+      hits: [{ gallery_id: UNTITLED, page: 0, score: 1, exact: true, snippet: [LATIN] }],
+    })
+    await settle()
+    expect(contentLangOf(hit.container.querySelector('.title'))).toBeNull()
+    cleanup()
+
+    const page = render(Gallery, { id: UNTITLED })
+    await settle()
+    expect(page.container.querySelector('h1.title')?.textContent).toBe(`#${UNTITLED}`)
+    expect(contentLangOf(page.container.querySelector('h1.title'))).toBeNull()
+    cleanup()
+
+    const reading = render(Gallery, { id: UNTITLED, startPage: 0 })
+    await settle()
+    expect(contentLangOf(reading.container.querySelector('header h1'))).toBeNull()
+  })
+
+  // As the card says it: in the interface language, not as hitomi names it.
+  test('the language in a dialogue hit meta line', async () => {
+    const screen = render(DialogueHitList, {
+      hits: [{ gallery_id: 1, page: 0, score: 1, exact: true, snippet: [LATIN] }],
+    })
+    await settle()
+    const meta = screen.container.querySelector('.meta')?.textContent ?? ''
+    expect(meta).toContain(languageName('korean'))
+    if (locale !== 'en') expect(meta).not.toContain('korean')
+  })
+
+  test('what was typed in a search term chip', () => {
+    const screen = render(Terms, {
+      terms: [
+        { input: KOREAN, used: 'female:placeholder', alternatives: [], translated: true, excluded: false },
+        { input: LATIN, used: LATIN, alternatives: [], translated: true, excluded: false },
+      ],
+      onpick: () => {},
+    })
+    const typed = [...screen.container.querySelectorAll('.chip > .content-lang')]
+    expect(typed.map((element) => element.textContent)).toEqual([KOREAN, LATIN])
+    expect(typed.map(langOf)).toEqual(['ko', null])
   })
 
   test('a Korean line of a work whose card cannot be looked up', async () => {
@@ -255,7 +330,6 @@ describe.each(['en', 'ko', 'ja'] as const)('under the %s interface', (locale) =>
     expect(lines.map(contentLangOf)).toEqual(shared)
   })
 
-
   test.each([
     { word: KOREAN, tag: 'ko' },
     { word: JAPANESE, tag: 'ja' },
@@ -267,12 +341,26 @@ describe.each(['en', 'ko', 'ja'] as const)('under the %s interface', (locale) =>
   })
 })
 
+/// The compiled declarations of one rule in a component's stylesheet.
+function compiledRule(file: string, selector: RegExp): string | undefined {
+  const source = readFileSync(new URL(file, import.meta.url), 'utf8')
+  const { css } = compile(source, { filename: file, css: 'external' })
+  return css?.code.match(new RegExp(`${selector.source}\\s*\\{([^}]*)\\}`))?.[1]
+}
+
 // jsdom lays nothing out, so the rule itself is read from the compiled
 // component: without it a long Hangul chip under keep-all is as wide as
-// the whole word and can push the row past a phone's width.
+// the whole word and can push the row past a phone's width. `anywhere`
+// needs Safari 15.4; `min-width: 0` lets the chip shrink before that.
 test('a keyword chip can break anywhere', () => {
-  const source = readFileSync(join(process.cwd(), 'src', 'routes', 'Gallery.svelte'), 'utf8')
-  const { css } = compile(source, { filename: 'Gallery.svelte', css: 'external' })
-  const chip = css?.code.match(/\.keywords(?:\.svelte-[\w-]+)? a(?::where\(\.svelte-[\w-]+\))?\s*\{([^}]*)\}/)
-  expect(chip?.[1]).toMatch(/overflow-wrap:\s*anywhere/)
+  const chip = compiledRule(
+    '../routes/Gallery.svelte',
+    /\.keywords(?:\.svelte-[\w-]+)? a(?::where\(\.svelte-[\w-]+\))?/,
+  )
+  expect(chip).toMatch(/overflow-wrap:\s*anywhere/)
+  expect(chip).toMatch(/min-width:\s*0/)
+})
+
+test('a search term chip can shrink to the row', () => {
+  expect(compiledRule('./Terms.svelte', /\.chip(?:\.svelte-[\w-]+)?/)).toMatch(/min-width:\s*0/)
 })
