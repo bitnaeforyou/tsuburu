@@ -14,7 +14,7 @@ set -euo pipefail
 export LC_ALL=C
 
 here="$(cd "$(dirname "$0")" && pwd)"
-tools="$(dirname "$here")"
+real_tools="$(dirname "$here")"
 root="$(mktemp -d)"
 trap 'rm -rf "$root"' EXIT
 
@@ -24,6 +24,16 @@ export GH_HOST=stub.invalid
 export TSUBURU_SIGNING_DIR="$root/keys"
 export STUB="$root/stub"
 mkdir -p "$HOME" "$TSUBURU_SIGNING_DIR" "$root/bin" "$root/fixtures"
+
+# Every case runs from a copy of the checkout, so nothing a case writes lands
+# in the checkout itself.
+copy_checkout() {
+  mkdir -p "$1/crates/tsuburu-update/src"
+  cp -R "$real_tools" "$1/tools"
+  cp "$real_tools/../crates/tsuburu-update/src/signed.rs" "$1/crates/tsuburu-update/src/signed.rs"
+}
+copy_checkout "$root/repo"
+tools="$root/repo/tools"
 
 openssl genpkey -algorithm ed25519 -out "$TSUBURU_SIGNING_DIR/releases.key" 2> /dev/null
 openssl pkey -in "$TSUBURU_SIGNING_DIR/releases.key" -pubout -out "$TSUBURU_SIGNING_DIR/releases.pub"
@@ -490,8 +500,7 @@ case_run "the test key inside the publish gate: refused" 1 \
 # It refuses the test key, so it runs from a copy of the checkout whose
 # signed.rs carries the throwaway key as PUBLISHER, with the test key unset.
 checkout="$root/checkout"
-mkdir -p "$checkout/crates/tsuburu-update/src"
-cp -R "$tools" "$checkout/tools"
+copy_checkout "$checkout"
 {
   echo 'pub(crate) const PUBLISHER: [u8; 32] = ['
   openssl pkey -pubin -in "$TSUBURU_SIGNING_DIR/releases.pub" -outform DER | tail -c 32 | od -An -tx1 \
