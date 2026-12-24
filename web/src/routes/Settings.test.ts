@@ -46,6 +46,9 @@ const handingOver = vi.hoisted(() => vi.fn((_names: string[]): Promise<unknown> 
 const shardFiles = vi.hoisted(() => ({ names: [] as string[] }))
 /// Stands in for `GET /api/dialogue/status`; `null` leaves it unanswered.
 const indexing = vi.hoisted(() => ({ status: null as Record<string, unknown> | null }))
+/// Stand in for `DELETE /api/dialogue/stored/{id}` and `DELETE /api/dialogue/stored`.
+const forgettingOne = vi.hoisted(() => vi.fn((_id: number): Promise<unknown> => new Promise(() => {})))
+const forgettingRead = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
 /// Stands in for `PUT /api/dialogue/settings`.
 const grinding = vi.hoisted(() => vi.fn((_settings: unknown): Promise<unknown> => new Promise(() => {})))
 
@@ -102,6 +105,8 @@ vi.mock('../lib/api', async (original) => {
     handOverShards: (names: string[]) => handingOver(names),
     dialogueStatus: () => (indexing.status ? Promise.resolve(indexing.status) : new Promise(() => {})),
     updateGrinder: (settings: unknown) => grinding(settings),
+    forget: (id: number) => forgettingOne(id),
+    forgetRead: () => forgettingRead(),
   }
 })
 
@@ -689,5 +694,49 @@ describe('the chosen tag chips', () => {
     expect(chip?.classList.contains('content-lang')).toBe(true)
     expect(chip?.getAttribute('lang')).toBe(lang)
     stored.tags = []
+  })
+})
+
+// Deleting is the reader's own call, so a refusal is said where they made it
+// rather than leaving the list as it was without a word.
+describe('deleting what reading kept', () => {
+  const works = {
+    items: [{ id: 1, pages: 2, lines: 4, bytes: 2048, finished_at: 1, from_reading: true, imported: false }],
+    total: 1,
+    bytes: 2048,
+    vectors: 0,
+  }
+
+  test('a refused delete of one work says it is still kept', async () => {
+    kept.works = works as never
+    forgettingOne.mockClear()
+    forgettingOne.mockRejectedValueOnce(new Error('Failed to fetch'))
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forget') }))
+      await settle()
+      expect(forgettingOne).toHaveBeenCalledWith(1)
+      expect(screen.getByRole('alert').textContent).toBe(t('settings.failed.forget'))
+    } finally {
+      kept.works = null
+    }
+  })
+
+  test('a store that refuses to delete everything says what failed', async () => {
+    kept.works = works as never
+    forgettingRead.mockClear()
+    forgettingRead.mockRejectedValueOnce(new ApiError('storage', 'disk full'))
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+      await settle()
+      expect(forgettingRead).toHaveBeenCalled()
+      expect(screen.getByRole('alert').textContent).toBe(t('error.storage'))
+    } finally {
+      kept.works = null
+    }
   })
 })

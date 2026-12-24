@@ -33,6 +33,7 @@ export const en = {
   'settings.failed.model': 'The switch did not go through. Try again in a moment.',
   'settings.failed.pack': 'The pack could not be saved or checked. Check the server URL and model name, then try again.',
   'settings.failed.handoff': 'The files could not be shown or shared. Try again.',
+  'settings.failed.forget': 'The lines could not be deleted, so they are still kept. Try again.',
 
   'quit.title': 'Quit tsuburu',
   'quit.note': 'The same as closing its window. Start tsuburu again to come back.',

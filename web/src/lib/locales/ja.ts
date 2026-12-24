@@ -33,6 +33,7 @@ export const ja: Messages = {
   'settings.failed.model': '切り替えできませんでした。少し待ってからやり直してください。',
   'settings.failed.pack': 'パックを保存または確認できませんでした。サーバーの URL とモデル名を確かめて、やり直してください。',
   'settings.failed.handoff': 'ファイルを表示または共有できませんでした。やり直してください。',
+  'settings.failed.forget': 'セリフを消せなかったため、そのまま残っています。やり直してください。',
 
   'quit.title': 'tsuburu を終了',
   'quit.note': 'tsuburu のウィンドウを閉じるのと同じです。また使うときは tsuburu をもう一度起動してください。',

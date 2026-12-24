@@ -33,6 +33,7 @@ export const ko: Messages = {
   'settings.failed.model': '설정을 바꾸지 못했습니다. 잠시 뒤 다시 시도하세요.',
   'settings.failed.pack': '팩을 저장하거나 확인하지 못했습니다. 서버 주소와 모델 이름을 살펴보고 다시 시도하세요.',
   'settings.failed.handoff': '파일을 보여 주거나 공유하지 못했습니다. 다시 시도하세요.',
+  'settings.failed.forget': '대사를 지우지 못해 그대로 남아 있습니다. 다시 시도하세요.',
 
   'quit.title': 'tsuburu 끄기',
   'quit.note': 'tsuburu 창을 닫는 것과 같습니다. 다시 쓰려면 tsuburu를 다시 실행하세요.',

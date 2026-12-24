@@ -48,6 +48,7 @@
     vectors: number
   } | null>(null)
   let cacheBusy = $state(false)
+  let cacheError = $state<unknown>(null)
   let forgetting = $state(false)
   let pack = $state<api.EmbedderSettings | null>(null)
   let packCheck = $state<api.PackCheck | null>(null)
@@ -219,9 +220,12 @@
 
   async function forgetOne(id: number) {
     cacheBusy = true
+    cacheError = null
     try {
       await api.forget(id)
       await loadCache()
+    } catch (cause) {
+      cacheError = cause
     } finally {
       cacheBusy = false
     }
@@ -229,10 +233,13 @@
 
   async function forgetEverything() {
     cacheBusy = true
+    cacheError = null
     try {
       await api.forgetRead()
       await loadCache()
       forgetting = false
+    } catch (cause) {
+      cacheError = cause
     } finally {
       cacheBusy = false
     }
@@ -906,6 +913,7 @@
         {:else}
           <p class="muted small">{t('dialogue.cacheEmpty')}</p>
         {/if}
+        {#if cacheError}{@render failure('cache-failure', cacheError, 'settings.failed.forget')}{/if}
       </div>
 
     </section>
