@@ -342,6 +342,8 @@ anchor_committed() {
 
 # Inside publish-release.sh: stops unless the anchor is there and committed.
 check_anchor_for_gate() {
+  in_git_checkout \
+    || die "$root is not the top of a git checkout; run publish-release.sh from a git checkout that carries the tag."
   if [ "$has_anchor" -eq 0 ]; then
     echo "no signed list is recorded in tools/corpus of $root, and a release needs one." >&2
     echo "If the corpus was never signed, run tools/sign-corpus.sh sign $repo --first-signing first." >&2

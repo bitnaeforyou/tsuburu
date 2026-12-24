@@ -883,6 +883,22 @@ commit_checkout_anchor
 case_run "publish-release.sh with a committed anchor that differs from the release list: stops" 1 \
   'grep -q "release list and the repository anchor in tools/corpus disagree" "$root/out" && gate_stopped' publish
 
+# The same checkout, anchor and all, but not a git repository.
+plain="$root/plain"
+copy_checkout "$plain"
+cp "$checkout/crates/tsuburu-update/src/signed.rs" "$plain/crates/tsuburu-update/src/signed.rs"
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+anchor_release_list "$plain"
+publish_from_plain() {
+  (cd "$root" && env -u TSUBURU_TEST_PUBLISHER_PEM ANDROID_HOME="$root/no-sdk" "$plain/tools/publish-release.sh" v9.9.9 stub/corpus)
+}
+case_run "publish-release.sh outside a git checkout: stops first, no gh call" 1 \
+  'no_gh_calls && grep -qF "$plain is not the top of a git checkout; run publish-release.sh from a git checkout that carries the tag" "$root/out" && ! grep -q "not committed" "$root/out" && gate_stopped' \
+  publish_from_plain
+rm -rf "$plain"
+
 # --- an anchor in git history that the working tree lacks ---
 rm -rf "$checkout/tools/corpus"
 : > "$STUB/calls.log"
