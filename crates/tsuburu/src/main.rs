@@ -658,7 +658,11 @@ struct BestEffort<W>(W);
 
 impl<W: std::io::Write> std::io::Write for BestEffort<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        Ok(self.0.write(buf).unwrap_or(buf.len()))
+        match self.0.write(buf) {
+            // `write_all` retries an interrupted write; the terminal is fine.
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => Err(err),
+            written => Ok(written.unwrap_or(buf.len())),
+        }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -901,7 +905,34 @@ mod tests {
     }
 
     #[test]
-    fn a_log_event_with_nowhere_to_go_does_not_stop_the_program() {
+    fn an_interrupted_log_write_is_reported_so_it_is_retried() {
+        use std::io::Write;
+        let mut log = BestEffort(Interrupted { left: 1, written: Vec::new() });
+        log.write_all(b"kept\n").expect("the retried write failed");
+        assert_eq!(log.0.written, b"kept\n");
+    }
+
+    /// Interrupts the first `left` writes, as a signal can, then accepts.
+    struct Interrupted {
+        left: usize,
+        written: Vec<u8>,
+    }
+
+    impl std::io::Write for Interrupted {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.left > 0 {
+                self.left -= 1;
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            self.written.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_log_event_through_a_failing_writer_does_not_panic() {
         use tracing_subscriber::layer::SubscriberExt;
         let subscriber = tracing_subscriber::registry().with(log_layer(|| BestEffort(Gone)));
         tracing::subscriber::with_default(subscriber, || {
