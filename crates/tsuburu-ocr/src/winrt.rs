@@ -5,6 +5,7 @@
 //! one gap: WIC only decodes it once the AV1 Video Extension is installed,
 //! which is why a decode failure says so instead of blaming the page.
 
+use crate::windows_languages::{Reach, choose_engine};
 use crate::{Line, Ocr, OcrError, OcrOptions};
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{
@@ -25,26 +26,69 @@ impl WindowsOcr {
         Self { options }
     }
 
-    /// The requested language if Windows has its model, else whatever the
-    /// user's own languages give. Recognition is worse in the wrong
-    /// language, but silence would be worse still.
-    fn engine(&self) -> Result<OcrEngine, OcrError> {
-        for tag in &self.options.languages {
-            let Ok(language) = Language::CreateLanguage(&HSTRING::from(tag.as_str())) else {
-                continue;
-            };
-            if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&language) {
-                return Ok(engine);
+    /// A recognizer for a requested language, or with [`Reach::OrProfile`]
+    /// one for the user's own languages when Windows has none.
+    fn engine(&self, reach: Reach) -> Result<OcrEngine, OcrError> {
+        let requested = &self.options.languages;
+        choose_engine(
+            requested,
+            reach,
+            |tag| {
+                let language = Language::CreateLanguage(&HSTRING::from(tag)).ok()?;
+                OcrEngine::TryCreateFromLanguage(&language).ok()
+            },
+            || {
+                OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
+                    tracing::debug!(detail = %e, "no recognizer for the profile languages");
+                    OcrError::MissingLanguage(requested.clone())
+                })
+            },
+        )
+    }
+
+    fn recognize_with(&self, encoded: &[u8], reach: Reach) -> Result<Vec<Line>, OcrError> {
+        let bitmap = self.decode(encoded)?;
+        let engine = self.engine(reach)?;
+        let recognize = |bitmap: &SoftwareBitmap| -> windows::core::Result<Vec<Line>> {
+            let (width, height) = (bitmap.PixelWidth()? as f32, bitmap.PixelHeight()? as f32);
+            let result = engine.RecognizeAsync(bitmap)?.join()?;
+            let mut lines = Vec::new();
+            for line in result.Lines()? {
+                let text = line.Text()?.to_string_lossy();
+                if text.trim().is_empty() {
+                    continue;
+                }
+                // A line knows its words' boxes but not its own.
+                let mut bounds: Option<(f32, f32, f32, f32)> = None;
+                for word in line.Words()? {
+                    let rect = word.BoundingRect()?;
+                    let (left, top) = (rect.X, rect.Y);
+                    let (right, bottom) = (rect.X + rect.Width, rect.Y + rect.Height);
+                    bounds = Some(match bounds {
+                        None => (left, top, right, bottom),
+                        Some((l, t, r, b)) => {
+                            (l.min(left), t.min(top), r.max(right), b.max(bottom))
+                        }
+                    });
+                }
+                let Some((left, top, right, bottom)) = bounds else { continue };
+                if width <= 0.0 || height <= 0.0 {
+                    continue;
+                }
+                lines.push(Line {
+                    text,
+                    // Windows reports no confidence, and the pipeline only
+                    // ever compares it against a floor.
+                    confidence: 1.0,
+                    x: left / width,
+                    y: top / height,
+                    width: (right - left) / width,
+                    height: (bottom - top) / height,
+                });
             }
-        }
-        OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
-            self.unreadable().unwrap_or_else(|| {
-                OcrError::Recognize(format!(
-                    "Windows has no text recognition installed for {} ({e})",
-                    self.options.languages.join(", ")
-                ))
-            })
-        })
+            Ok(lines)
+        };
+        recognize(&bitmap).map_err(|e| OcrError::Recognize(e.to_string()))
     }
 
     /// hitomi serves AVIF for almost every page, and WIC only reads one once
@@ -125,73 +169,20 @@ impl WindowsOcr {
 
 impl Ocr for WindowsOcr {
     fn recognize(&self, encoded: &[u8]) -> Result<Vec<Line>, OcrError> {
-        let bitmap = self.decode(encoded)?;
-        let engine = self.engine()?;
-        let recognize = |bitmap: &SoftwareBitmap| -> windows::core::Result<Vec<Line>> {
-            let (width, height) = (bitmap.PixelWidth()? as f32, bitmap.PixelHeight()? as f32);
-            let result = engine.RecognizeAsync(bitmap)?.join()?;
-            let mut lines = Vec::new();
-            for line in result.Lines()? {
-                let text = line.Text()?.to_string_lossy();
-                if text.trim().is_empty() {
-                    continue;
-                }
-                // A line knows its words' boxes but not its own.
-                let mut bounds: Option<(f32, f32, f32, f32)> = None;
-                for word in line.Words()? {
-                    let rect = word.BoundingRect()?;
-                    let (left, top) = (rect.X, rect.Y);
-                    let (right, bottom) = (rect.X + rect.Width, rect.Y + rect.Height);
-                    bounds = Some(match bounds {
-                        None => (left, top, right, bottom),
-                        Some((l, t, r, b)) => {
-                            (l.min(left), t.min(top), r.max(right), b.max(bottom))
-                        }
-                    });
-                }
-                let Some((left, top, right, bottom)) = bounds else { continue };
-                if width <= 0.0 || height <= 0.0 {
-                    continue;
-                }
-                lines.push(Line {
-                    text,
-                    // Windows reports no confidence, and the pipeline only
-                    // ever compares it against a floor.
-                    confidence: 1.0,
-                    x: left / width,
-                    y: top / height,
-                    width: (right - left) / width,
-                    height: (bottom - top) / height,
-                });
-            }
-            Ok(lines)
-        };
-        recognize(&bitmap).map_err(|e| OcrError::Recognize(e.to_string()))
+        self.recognize_with(encoded, Reach::OrProfile)
     }
 
-    /// Asks Windows which OCR languages it has, without reading a page. A
-    /// list Windows cannot give refuses nothing.
+    fn recognize_exact(&self, encoded: &[u8]) -> Result<Vec<Line>, OcrError> {
+        self.recognize_with(encoded, Reach::Requested)
+    }
+
+    /// Asks Windows for a recognizer the sweep may use, without reading a
+    /// page: the same one [`Ocr::recognize_exact`] would read with.
     fn unreadable(&self) -> Option<OcrError> {
-        match installed_languages() {
-            Ok(installed) => {
-                crate::windows_languages::missing_languages(&self.options.languages, &installed)
-            }
-            Err(e) => {
-                tracing::debug!(detail = %e, "the OCR languages could not be listed");
-                None
-            }
-        }
+        self.engine(Reach::Requested).err()
     }
 
     fn name(&self) -> &'static str {
         "windows"
     }
-}
-
-/// The languages Windows has OCR data for.
-fn installed_languages() -> windows::core::Result<Vec<String>> {
-    OcrEngine::AvailableRecognizerLanguages()?
-        .into_iter()
-        .map(|language| language.LanguageTag().map(|tag| tag.to_string_lossy()))
-        .collect()
 }

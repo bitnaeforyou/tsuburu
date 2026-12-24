@@ -96,6 +96,18 @@ pub trait Ocr: Send + Sync {
     /// Recognise text in an encoded image (AVIF, WebP, PNG, JPEG...).
     fn recognize(&self, encoded: &[u8]) -> Result<Vec<Line>, OcrError>;
 
+    /// Like [`Ocr::recognize`], but only with a model for one of the
+    /// requested languages.
+    ///
+    /// The sweep stores what this returns as the text of a work in those
+    /// languages, so an engine that would read with another language's model
+    /// when the requested one is missing returns
+    /// [`OcrError::MissingLanguage`] here instead. Pages the reader opens go
+    /// through [`Ocr::recognize`] and keep any such fallback.
+    fn recognize_exact(&self, encoded: &[u8]) -> Result<Vec<Line>, OcrError> {
+        self.recognize(encoded)
+    }
+
     /// Why no page can be read in this engine's languages, found without
     /// reading one.
     ///
@@ -124,8 +136,8 @@ pub use vision::VisionOcr;
 
 #[cfg(windows)]
 mod winrt;
-// Built for tests everywhere, so the rule Windows is asked by is tested off
-// Windows too.
+// Built for tests everywhere, so the rule the Windows engine is chosen by is
+// tested off Windows too.
 #[cfg(any(windows, test))]
 mod windows_languages;
 #[cfg(windows)]
