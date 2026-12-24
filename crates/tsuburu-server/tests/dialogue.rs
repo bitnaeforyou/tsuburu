@@ -1096,7 +1096,9 @@ async fn an_unreadable_saved_server_is_a_storage_error() {
         let (status, body) = call(app, "GET", uri, None).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {body}");
         assert_eq!(body["error"], "storage", "{uri}: {body}");
-        assert_ne!(body["code"], "no_embedder", "{uri}: {body}");
+        // The dialogue store's own sentence, not the main store's, which
+        // would say favorites, history and downloads are off.
+        assert_eq!(body["code"], "index_storage", "{uri}: {body}");
     }
 }
 
@@ -1304,6 +1306,70 @@ async fn the_sweep_stops_after_the_store_refused_a_refill() {
     grinder.shutdown();
     sweep.abort();
     drop(store);
+}
+
+/// The refill queues works again at the sweep's priority: one that failed,
+/// and with "re-index imported" one whose text came from a corpus. A work
+/// the reader hunted stays theirs through both, so the share leaves it out.
+#[tokio::test]
+async fn the_refill_keeps_a_reader_priority_on_what_it_queues_again() {
+    for reindex_imported in [false, true] {
+        let server = wiremock::MockServer::start().await;
+        let ids: Vec<u8> = 501i32.to_be_bytes().to_vec();
+        for list in [
+            "/popular/year-korean.nozomi",
+            "/type/doujinshi-korean.nozomi",
+            "/type/manga-korean.nozomi",
+        ] {
+            wiremock::Mock::given(wiremock::matchers::path(list))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(ids.clone()))
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+        store.enqueue(&[501], Priority::Hunt).unwrap();
+        if reindex_imported {
+            let pages =
+                vec![tsuburu_dialogue::PageText { page: 0, lines: vec!["가져온 줄".into()] }];
+            store.import_works(vec![(501, pages)], "corpus", 10, |_| {}).unwrap();
+        } else {
+            store.fail(501, "the network went away").unwrap();
+        }
+        let before = store.job(501).unwrap().unwrap().added_at;
+
+        let host = server.uri().trim_start_matches("http://").to_string();
+        let cfg = Config { scheme: "http".into(), ltn_domain: host, ..Config::default() };
+        let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+        let grinder =
+            Arc::new(Grinder::new(fetcher, cfg, Arc::clone(&store), Arc::new(Reads::default())));
+        let on = tsuburu_server::grinder::GrinderSettings {
+            enabled: true,
+            reindex_imported,
+            ..grinder.settings().await
+        };
+        grinder.update_settings(on).await.unwrap();
+        // `added_at` is when the work was last queued, so a new one says the
+        // refill took it.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let sweep = tokio::spawn(Arc::clone(&grinder).run());
+
+        let real = std::time::Instant::now();
+        let job = loop {
+            let job = store.job(501).unwrap().unwrap();
+            if job.added_at != before {
+                break job;
+            }
+            assert!(
+                real.elapsed().as_secs() < 20,
+                "reindex={reindex_imported}: never queued again"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        assert_eq!(job.priority, Priority::Hunt, "reindex={reindex_imported}: {job:?}");
+        grinder.shutdown();
+        sweep.abort();
+    }
 }
 
 /// A store that refuses reads cannot take a refill either, so asking hitomi

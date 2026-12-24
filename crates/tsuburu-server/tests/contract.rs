@@ -119,6 +119,7 @@ async fn without_a_shard_directory_its_routes_say_so() {
     let no_directory = json!({
         "error": "storage",
         "message": "no directory is configured for dialogue shards",
+        "code": "index_storage",
     });
     for uri in ["/api/dialogue/shards".to_string(), format!("/api/dialogue/shards/{SHARD}")] {
         assert_get(&app, &uri, StatusCode::INTERNAL_SERVER_ERROR, no_directory.clone()).await;

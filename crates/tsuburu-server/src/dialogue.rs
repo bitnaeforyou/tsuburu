@@ -209,11 +209,7 @@ pub async fn search(
         scanning.search_page(&query, offset, limit, among, order)
     })
     .await
-    .map_err(|e| ApiError {
-        error: ErrorKind::Storage,
-        message: e.to_string(),
-        code: None,
-    })??;
+    .map_err(|e| storage_error(&e))??;
     Ok(Json(SearchResponse {
         hits: found.hits,
         total: found.total,
@@ -323,11 +319,10 @@ pub async fn hunt(
 // user's business.
 
 fn shards_dir(state: &AppState) -> Result<&PathBuf, ApiError> {
-    state.shards_dir.as_ref().ok_or_else(|| ApiError {
-        error: ErrorKind::Storage,
-        message: "no directory is configured for dialogue shards".into(),
-        code: None,
-    })
+    state
+        .shards_dir
+        .as_ref()
+        .ok_or_else(|| storage_error(&"no directory is configured for dialogue shards"))
 }
 
 fn is_shard_name(name: &str) -> bool {
@@ -501,8 +496,11 @@ pub async fn import(
     Ok(Json(summary))
 }
 
+/// A failure of the dialogue index or what it keeps beside it (shards,
+/// vectors, its saved settings). Named apart from the main store, whose
+/// sentence says favorites, history and downloads are off.
 fn storage_error(err: &dyn std::fmt::Display) -> ApiError {
-    ApiError { error: ErrorKind::Storage, message: err.to_string(), code: None }
+    ApiError { error: ErrorKind::Storage, message: err.to_string(), code: Some("index_storage") }
 }
 
 // --- what a phrase search hands back ---
@@ -858,7 +856,7 @@ pub async fn phrase(
             tokio::task::spawn_blocking(move || state.similarity.get(&dir).map(|s| s.dims()))
                 .await
                 .map_err(|e| storage_error(&e))?
-                .map_err(|message| ApiError { error: ErrorKind::Storage, message, code: None })?
+                .map_err(|message| storage_error(&message))?
         }
         // What the model is asked for, which is what the stored vectors are.
         None => tsuburu_embed::embedder::INDEX_DIMS,
@@ -913,7 +911,7 @@ pub async fn phrase(
     })
     .await
     .map_err(|e| storage_error(&e))?
-    .map_err(|message| ApiError { error: ErrorKind::Storage, message, code: None })?;
+    .map_err(|message| storage_error(&message))?;
 
     Ok(Json(hits))
 }
@@ -1069,7 +1067,7 @@ pub async fn check_pack(State(state): State<Arc<AppState>>) -> Result<Json<PackC
         })
         .await
         .map_err(|e| storage_error(&e))?
-        .map_err(|message| ApiError { error: ErrorKind::Storage, message, code: None })?
+        .map_err(|message| storage_error(&message))?
     };
     let stored = stored.ok_or_else(|| ApiError::bad_request("that passage is not in the index"))?;
 
