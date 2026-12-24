@@ -98,14 +98,14 @@
   async function readDialogueStatus() {
     try {
       const s = await api.dialogueStatus()
-      const wasEmpty = readSoFar === 0
+      const before = readSoFar
       readSoFar = s.counts?.done ?? 0
       dialogueSupported = s.supported
       dialogueAvailable = s.supported && readSoFar > 0
       recognition = s.recognition
       readsPages = s.recognition && (s.settings?.read_indexing ?? false)
       dialogueKnown = true
-      if (wasEmpty && readSoFar > 0) searchAgainOverFilledIndex()
+      if (readSoFar > before) searchAgainOverFilledIndex()
     } catch {
       // Without the status the dialogue scope stays hidden, and a dialogue
       // search reached by its address is asked anyway.
@@ -114,11 +114,12 @@
     }
   }
 
-  /// A line searched while the index was empty found nothing because there
-  /// was nothing to look in. Once dialogue has come in - the corpus fetched
-  /// from the offer under it - that answer is wrong rather than old, and the
-  /// count beside it would say the line is not in works it was never looked
-  /// for in. A list that found something is left alone, as is one on its way.
+  /// A line that found nothing was looked for only in what was in the index
+  /// then. The corpus comes in shard by shard, and the offer under it says so
+  /// when the first works arrive and again when the fetch ends, so each time
+  /// more has come in the line is looked for again: otherwise the count beside
+  /// it would say the line is not in works it was never looked for in. A list
+  /// that found something is left alone, as is one on its way.
   function searchAgainOverFilledIndex() {
     if (params.scope !== 'dialogue' || !params.query.trim() || total > 0 || loading) return
     void load(0)

@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render, waitFor } from '@testing-library/svelte'
-import { t } from '../lib/i18n.svelte'
+import { number, t } from '../lib/i18n.svelte'
 import { preferred, remember } from '../lib/preferences'
 import { forget } from '../lib/results.svelte'
 import { defaultSearch, parse, type SearchState } from '../lib/router'
@@ -65,7 +65,7 @@ beforeEach(() => {
   localStorage.clear()
   forget()
   asked.search.mockClear()
-  asked.dialogue.mockClear()
+  asked.dialogue.mockReset()
   asked.local.mockClear()
   // The reader has picked lowest number first; each case says whether it applies.
   remember({ language: 'all', kind: 'all', order: 'asc' })
@@ -327,6 +327,24 @@ describe('the dialogue with nothing in it', () => {
     expect(asked.dialogue.mock.lastCall?.[0]).toBe('좋아')
   })
 
+  test('searches the line again each time more dialogue has come in, so the count is the last search\'s', async () => {
+    const coveredBy: number[] = []
+    asked.dialogue.mockImplementation(() => coveredBy.push(index.done))
+    index.done = 0
+    const screen = opened({ scope: 'dialogue', query: '좋아' })
+    await screen.findByRole('heading', { name: t('search.dialogueEmptyTitle') })
+    // The offer says so twice: once the first works are in, and once the fetch ends.
+    index.done = 1400
+    await fireEvent.click(screen.getByRole('button', { name: 'stub: corpus ready' }))
+    await waitFor(() => expect(coveredBy).toEqual([0, 1400]))
+    index.done = 110000
+    await fireEvent.click(screen.getByRole('button', { name: 'stub: corpus ready' }))
+    await waitFor(() => expect(coveredBy).toEqual([0, 1400, 110000]))
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(t('search.readSoFar', { n: number(110000) })),
+    )
+  })
+
   test('does not search a line again when the status only confirms what was there', async () => {
     const screen = opened({ scope: 'dialogue', query: '좋아' })
     await waitFor(() => expect(asked.dialogue).toHaveBeenCalledTimes(1))
@@ -410,7 +428,6 @@ describe('the first run', () => {
     await waitFor(() => expect(document.activeElement).toBe(main))
     expect(input).not.toHaveFocus()
   })
-
 
   test('ends with a first search', async () => {
     opened({ scope: 'hitomi', query: 'glasses' })

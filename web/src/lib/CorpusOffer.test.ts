@@ -206,4 +206,18 @@ describe('the asked offer', () => {
     // One look takes 2.5 s; ticks that land while one is out are skipped.
     expect(answer.looked).toBeLessThanOrEqual(3)
   })
+
+  test('a slow answer that crosses the end of a fetch says each event once', async () => {
+    vi.useFakeTimers()
+    answer.state = fetching(10)
+    slow.ms = 2500
+    const onready = vi.fn()
+    render(CorpusOffer, { onready })
+    await vi.advanceTimersByTimeAsync(3200)
+    // The first look came back with works in; the second is out when the fetch ends.
+    expect(onready).toHaveBeenCalledTimes(1)
+    answer.state = { available: true, state: 'ready', works: 110000, taken: 3 }
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(onready).toHaveBeenCalledTimes(2)
+  })
 })
