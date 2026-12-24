@@ -296,6 +296,12 @@ prints_commit_steps() {
     && grep -qF "git -C $root/repo commit -m \"chore(corpus): record the signed corpus list\" -- tools/corpus/SHA256SUMS tools/corpus/SHA256SUMS.sig" "$root/out"
 }
 
+# The adoption commands, for the copy at $root/repo.
+takes_release_pair() {
+  grep -qF -- "-D $root/repo/tools/corpus --clobber" "$root/out" \
+    && grep -q "sign-corpus.sh verify stub/corpus" "$root/out" && prints_commit_steps
+}
+
 no_gh_calls() {
   [ ! -s "$STUB/calls.log" ]
 }
@@ -597,7 +603,7 @@ anchor_release_list
 printf 'changed\n' >> "$anchor/SHA256SUMS"
 : > "$STUB/calls.log"
 case_run "anchor that does not verify: stops before anything is fetched" 1 \
-  '[ ! -s "$STUB/calls.log" ] && grep -q "anchor in tools/corpus does not verify" "$root/out" && grep -q "openssl: " "$root/out"' sign
+  '[ ! -s "$STUB/calls.log" ] && grep -q "anchor in tools/corpus does not verify" "$root/out" && grep -q "openssl: " "$root/out" && takes_release_pair' sign
 
 release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
@@ -606,7 +612,7 @@ anchor_release_list
 rm "$anchor/SHA256SUMS.sig"
 : > "$STUB/calls.log"
 case_run "anchor with the list but no signature: stops before anything is fetched" 1 \
-  '[ ! -s "$STUB/calls.log" ] && grep -q "tools/corpus holds only one of" "$root/out"' sign
+  '[ ! -s "$STUB/calls.log" ] && grep -q "tools/corpus holds only one of" "$root/out" && takes_release_pair && ! grep -q "say how" "$root/out"' sign
 
 release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
@@ -615,7 +621,7 @@ put_signed_anchor "$(expected_list "$A" "$B")
 not a line of a list
 "
 case_run "anchor that verifies but is not a valid list: stops before anything is fetched" 1 \
-  'no_gh_calls && grep -q "anchor in tools/corpus is not a valid list of shards" "$root/out"' sign
+  'no_gh_calls && grep -q "anchor in tools/corpus is not a valid list of shards" "$root/out" && takes_release_pair' sign
 
 # The anchor must be the plain files in the checkout, not links to elsewhere.
 release "$A" "$B"

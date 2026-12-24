@@ -282,6 +282,14 @@ anchor_disagrees() {
   die "Otherwise find out what changed the release before going on."
 }
 
+# Says, and stops, that the anchor cannot be used as it is, and how to take
+# the release's pair instead when a repository was named.
+anchor_unusable() {
+  echo "$1" >&2
+  [ -z "$repo" ] || how_to_take_release_pair
+  exit 1
+}
+
 # Sets has_anchor to 1 if tools/corpus holds a list and its signature, once
 # both verify with the publisher's key and the list is a valid list of
 # shards, and copies them to $anchor_copy, which is what is used from then on;
@@ -294,13 +302,13 @@ check_anchor() {
   fi
   [ -e "$anchor/$SUMS" ] || [ -e "$anchor/$SIGNATURE" ] || return 0
   { [ -f "$anchor/$SUMS" ] && [ -f "$anchor/$SIGNATURE" ]; } \
-    || die "tools/corpus holds only one of $SUMS and $SIGNATURE; restore both from git, or take the release's pair if that is the last signing (sign and verify say how), before going on."
+    || anchor_unusable "tools/corpus holds only one of $SUMS and $SIGNATURE; restore both from git, or take the release's pair if that is the last signing, before going on."
   mkdir "$anchor_copy" && cp "$anchor/$SUMS" "$anchor/$SIGNATURE" "$anchor_copy/" \
     || die "cannot read the repository anchor in $anchor."
   signature_holds "$anchor_copy" "$publisher" \
-    || die "the repository anchor in tools/corpus does not verify with the key copies of tsuburu check with; restore it from git, or take the release's pair if that is the last signing, before going on."
+    || anchor_unusable "the repository anchor in tools/corpus does not verify with the key copies of tsuburu check with; restore it from git, or take the release's pair if that is the last signing, before going on."
   check_list "$anchor_copy/$SUMS" \
-    || die "the repository anchor in tools/corpus is not a valid list of shards; restore it from git, or take the release's pair if that is the last signing, before going on."
+    || anchor_unusable "the repository anchor in tools/corpus is not a valid list of shards; restore it from git, or take the release's pair if that is the last signing, before going on."
   has_anchor=1
 }
 
