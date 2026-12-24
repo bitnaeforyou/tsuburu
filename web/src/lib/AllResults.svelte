@@ -154,16 +154,16 @@
   <div class="head">
     <h2>{label}</h2>
     {#if section.state === 'loading'}
-      <span class="muted">{t('common.loading')}</span>
+      <span class="muted whole-words">{t('common.loading')}</span>
     {:else if section.state === 'failed'}
-      <span class="muted">{t('search.sectionFailed')}</span>
+      <span class="muted whole-words">{t('search.sectionFailed')}</span>
     {:else if section.total > 0}
-      <span class="muted">
+      <span class="muted whole-words">
         {section.capped
           ? t('search.atLeast', { n: number(section.total) })
           : t('search.results', { n: number(section.total) })}
       </span>
-      <a class="more" {href}>{t('search.narrow')}</a>
+      <a class="more whole-words" {href}>{t('search.narrow')}</a>
     {/if}
   </div>
 {/snippet}

@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { i18n, kindName, languageName, namespaced, t } from './i18n.svelte'
+import { STORED_LOCALE } from './locale'
 
 describe('the name of a kind of work', () => {
   beforeEach(() => i18n.set('en'))
@@ -127,7 +128,7 @@ describe('a count in English', () => {
 })
 
 // The stylesheet chooses how lines break by the document's language
-// (`keep-all` in Korean only, strict breaking in Japanese), so the
+// (`keep-all` everywhere but Japanese, strict breaking in Japanese), so the
 // interface language has to be on the root element.
 describe('the document language', () => {
   test('follows the interface language', () => {
@@ -138,18 +139,97 @@ describe('the document language', () => {
     i18n.set('en')
     expect(document.documentElement.lang).toBe('en')
   })
+
+  // Set before the first screen mounts, so the first paint already breaks
+  // lines the way the language wants.
+  test('is the starting language before anything is picked', async () => {
+    localStorage.setItem(STORED_LOCALE, 'ja')
+    document.documentElement.lang = ''
+    vi.resetModules()
+    try {
+      await import('./i18n.svelte')
+      expect(document.documentElement.lang).toBe('ja')
+    } finally {
+      localStorage.clear()
+      document.documentElement.lang = i18n.locale
+    }
+  })
 })
 
+const APP_CSS = readFileSync(join(process.cwd(), 'src', 'app.css'), 'utf8')
+
+/// The innermost rules of a stylesheet, with the selector each one sits
+/// under; enough for `app.css`, which has no strings holding braces.
+function innermostRules(css: string) {
+  const bare = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  return [...bare.matchAll(/([^{};]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({
+    selector: selector.trim().replace(/\s+/g, ' '),
+    body,
+  }))
+}
+
+// Under `keep-all` a Japanese sentence is one unbreakable word that sets the
+// width of its row; only short, whole-word things may have it there.
+const KEEP_ALL_IN_JAPANESE = [':where(:root:lang(ja)) :where(button, .whole-words)']
+
 describe('the stylesheet', () => {
-  test('keeps Korean words whole without doing the same to Japanese', () => {
-    const css = readFileSync(join(process.cwd(), 'src', 'app.css'), 'utf8')
-    const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map(([, selector, body]) => ({
-      selector: selector.replace(/\/\*[\s\S]*?\*\//g, '').trim(),
-      body,
-    }))
+  const rules = innermostRules(APP_CSS)
+
+  test('keeps no Japanese-wide `keep-all` on the body', () => {
+    const body = rules.filter((rule) => rule.selector === 'body')
+    expect(body.length).toBeGreaterThan(0)
+    for (const rule of body) expect(rule.body).not.toMatch(/word-break/)
+  })
+
+  test('keeps words whole only away from Japanese, or on short labels', () => {
     const keepAll = rules.filter((rule) => /word-break:\s*keep-all/.test(rule.body))
-    expect(keepAll.map((rule) => rule.selector)).toEqual([':root:lang(ko) body'])
-    const strict = rules.filter((rule) => /line-break:\s*strict/.test(rule.body))
-    expect(strict.map((rule) => rule.selector)).toEqual([':root:lang(ja) body'])
+    expect(keepAll.length).toBeGreaterThan(0)
+    for (const { selector } of keepAll) {
+      const awayFromJapanese = selector.includes(':not(:lang(ja))')
+      expect(awayFromJapanese || KEEP_ALL_IN_JAPANESE.includes(selector), selector).toBe(true)
+    }
+  })
+})
+
+describe('line breaking, as computed', () => {
+  let sheet: HTMLStyleElement
+
+  beforeEach(() => {
+    sheet = document.createElement('style')
+    sheet.textContent = APP_CSS
+    document.head.append(sheet)
+    document.body.innerHTML = `
+      <span class="confirm whole-words">確認の文</span>
+      <button>ボタンの名前</button>
+      <label class="check"><input type="checkbox" />長い説明の文</label>`
+  })
+
+  afterEach(() => {
+    sheet.remove()
+    document.body.innerHTML = ''
+    i18n.set('en')
+  })
+
+  const wordBreak = (element: Element | null) => (element ? getComputedStyle(element).wordBreak : 'missing')
+
+  test('keeps words whole in English and Korean, as before', () => {
+    for (const locale of ['en', 'ko'] as const) {
+      i18n.set(locale)
+      expect(wordBreak(document.body)).toBe('keep-all')
+      expect(getComputedStyle(document.body).lineBreak).not.toBe('strict')
+    }
+  })
+
+  test('lets Japanese text break, strictly', () => {
+    i18n.set('ja')
+    expect(wordBreak(document.body)).not.toBe('keep-all')
+    expect(getComputedStyle(document.body).lineBreak).toBe('strict')
+    expect(wordBreak(document.querySelector('label'))).not.toBe('keep-all')
+  })
+
+  test('keeps a Japanese button or short label whole', () => {
+    i18n.set('ja')
+    expect(wordBreak(document.querySelector('button'))).toBe('keep-all')
+    expect(wordBreak(document.querySelector('.whole-words'))).toBe('keep-all')
   })
 })

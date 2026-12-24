@@ -263,6 +263,11 @@
     color: var(--muted);
     font-size: var(--text-sm);
   }
+  /* A wrapping label would otherwise take its share of the squeeze out of
+     the box and leave it narrower than it is tall. */
+  .check input {
+    flex: none;
+  }
 
   /* Everything here is pressed with a thumb on a phone, so it is bigger, and
      the scrubber gets the whole width rather than sharing it. */

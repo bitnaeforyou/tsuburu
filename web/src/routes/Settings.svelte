@@ -1215,8 +1215,9 @@
   }
   /* A label in a row wraps onto a line of its own first; only one longer
      than the whole card then breaks inside, instead of setting the row's
-     width and pushing the card off the screen. */
-  .row > :is(.check, .upload) {
+     width and pushing the card off the screen. Japanese is the interface
+     whose labels run that long without a space. */
+  :global(:root:lang(ja)) .row > :is(.check, .upload) {
     min-width: 0;
     overflow-wrap: anywhere;
   }
@@ -1244,6 +1245,11 @@
     padding-block: 0.35rem;
     margin-inline-end: 0.6rem;
     cursor: pointer;
+  }
+  /* A wrapping label would otherwise take its share of the squeeze out of
+     the box and leave it narrower than it is tall. */
+  .check input {
+    flex: none;
   }
   button.on {
     border-color: var(--accent);

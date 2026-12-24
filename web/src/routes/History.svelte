@@ -51,7 +51,7 @@
   {#snippet actions()}
     {#if items.length > 0}
       {#if confirming}
-        <span class="confirm">
+        <span class="confirm whole-words">
           {t('history.confirm')}
           <button onclick={clear}>{t('history.confirmYes')}</button>
           <button onclick={() => (confirming = false)}>{t('common.cancel')}</button>

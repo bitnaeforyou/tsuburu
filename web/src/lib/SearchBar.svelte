@@ -272,7 +272,7 @@
     <div class="filters">
       {#if localAvailable || dialogueSupported}
         <label>
-          <span>{t('search.in')}</span>
+          <span class="whole-words">{t('search.in')}</span>
           <select value={params.scope} onchange={(e) => onchange({ scope: e.currentTarget.value as Scope })}>
             <option value="all">{t('search.scopeAll')}</option>
             <option value="hitomi">{t('search.scopeHitomi')}</option>
@@ -285,7 +285,7 @@
       <!-- Only the dialogue can be asked either way, so only there is it asked. -->
       {#if meaningSearchOffered && params.scope === 'dialogue'}
         <label>
-          <span>{t('dialogue.mode')}</span>
+          <span class="whole-words">{t('dialogue.mode')}</span>
           <select
             value={params.mode}
             onchange={(e) => onchange({ mode: e.currentTarget.value as Mode })}
@@ -300,7 +300,7 @@
            where it was already being honoured but could not be reached. -->
       {#if params.scope === 'hitomi' || params.scope === 'all'}
         <label>
-          <span>{t('search.sort')}</span>
+          <span class="whole-words">{t('search.sort')}</span>
           <select value={params.sort} onchange={(e) => onchange({ sort: e.currentTarget.value as Sort })}>
             {#each SORTS as option (option.value)}
               <option value={option.value}>{t(option.key)}</option>
@@ -309,7 +309,7 @@
         </label>
       {/if}
       <label>
-        <span>{t('search.language')}</span>
+        <span class="whole-words">{t('search.language')}</span>
         <select value={params.language} onchange={(e) => onchange({ language: e.currentTarget.value })}>
           {#each LANGUAGES as value (value)}
             <option {value}>{t(`lang.${value}` as Key)}</option>
@@ -317,7 +317,7 @@
         </select>
       </label>
       <label>
-        <span>{t('search.type')}</span>
+        <span class="whole-words">{t('search.type')}</span>
         <select value={params.kind} onchange={(e) => onchange({ kind: e.currentTarget.value })}>
           {#each KINDS as value (value)}
             <option {value}>{kindName(value)}</option>

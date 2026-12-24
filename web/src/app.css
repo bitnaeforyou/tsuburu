@@ -181,17 +181,26 @@ body {
 
 /* Korean wraps between any two syllables by default, so `친구에게` comes
    back as `친` and `구에게` on the next line. `keep-all` breaks Korean at
-   spaces, the way it is written. Only in Korean: Japanese has no spaces, so
-   under `keep-all` a whole sentence became one unbreakable word that set
-   the width of its row and pushed the page sideways on a phone. */
-:root:lang(ko) body {
+   spaces, the way it is written. Not under the Japanese interface: Japanese
+   has no spaces, so there a whole sentence became one unbreakable word that
+   set the width of its row and pushed the page sideways on a phone. */
+:root:not(:lang(ja)) body {
   word-break: keep-all;
 }
 
-/* Japanese breaks between any two characters, which is how it is set, but
-   never so that a line opens on 。、）」 or a small kana. */
+/* Japanese may break between any two characters; `strict` also keeps small
+   kana, ー and 々 off the start of a line, which normal breaking allows. */
 :root:lang(ja) body {
   line-break: strict;
+}
+
+/* A button, a count or a short label beside a control is one word in every
+   language, and a row that runs a few pixels short would otherwise take its
+   last character to the next line: キャンセ / ル. This keeps them whole
+   under the Japanese interface as they are everywhere else; the zero
+   specificity leaves every component's own rule in charge. */
+:where(:root:lang(ja)) :where(button, .whole-words) {
+  word-break: keep-all;
 }
 
 /* Headings descend by level here, so a screen only says a size when it means

@@ -352,7 +352,7 @@
         <ViewToggle />
         {#if items.length > 1}
           <label class="order">
-            <span>{t('sort.by')}</span>
+            <span class="whole-words">{t('sort.by')}</span>
             <select bind:value={order}>
               {#each ORDERS as option (option.value)}
                 <option value={option.value}>{t(option.key)}</option>
