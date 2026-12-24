@@ -243,6 +243,10 @@
       padding: 0.35rem 0.2rem;
       font-size: var(--text-xs);
       border-radius: 0;
+      /* A tab's name is one word in every language, and ダウンロード split
+         over two lines reads as two. The page only keeps Korean words
+         whole, so the tabs say it for themselves. */
+      word-break: keep-all;
     }
 
     .dot {
