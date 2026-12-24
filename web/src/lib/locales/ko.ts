@@ -281,7 +281,7 @@ export const ko: Messages = {
   'downloads.queuedBusy': '이미 받는 중: {n}개',
   'downloads.queuedFailed': '받지 못함: {list}',
   'downloads.queuedUnknown': '번호가 아님: {list}',
-  'downloads.queuedNone': '작품 번호를 찾지 못했습니다. 4183648처럼 숫자나 hitomi 주소를 쉼표로 나눠 적어 주세요.',
+  'downloads.queuedNone': '작품 번호를 찾지 못했습니다. 777000777처럼 숫자나 hitomi 주소를 쉼표로 나눠 적어 주세요.',
   'copy.all': '번호 모두 복사',
   'copy.one': '번호 복사',
   'copy.done': '복사했습니다',

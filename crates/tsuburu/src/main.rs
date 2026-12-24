@@ -804,7 +804,7 @@ mod artifact_meta {
         #[test]
         fn parses_a_row() {
             let fields = [
-                "4031231",
+                "777000777",
                 "Drip Coffee | 드립 커피",
                 "manga",
                 "korean",
@@ -820,7 +820,7 @@ mod artifact_meta {
             ];
             let record = fields.join(std::str::from_utf8(&[FIELD]).unwrap());
             let w = parse_row(record.as_bytes()).unwrap();
-            assert_eq!(w.id, 4031231);
+            assert_eq!(w.id, 777000777);
             assert_eq!(w.artists, vec!["borusiti"]);
             assert_eq!(w.tags, vec!["female:big breasts", "digital"]);
             assert_eq!(w.pages, 40);

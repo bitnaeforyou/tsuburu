@@ -822,8 +822,8 @@ mod cover_tests {
 mod said_tests {
     use super::said_in;
 
-    /// Two tags hitomi keeps apart can be the same word in Korean. Gallery
-    /// 4224124 carries both `female:corruption` and `female:mind break`,
+    /// Two tags hitomi keeps apart can be the same word in Korean. A work
+    /// can carry both `female:corruption` and `female:mind break`,
     /// which are each `female:타락`, and a list with the same entry twice is
     /// one the reader cannot tell apart and the page cannot draw.
     #[test]

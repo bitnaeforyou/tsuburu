@@ -282,7 +282,7 @@ export const en = {
   'downloads.queuedBusy': 'Already downloading: {n}',
   'downloads.queuedFailed': 'Could not start: {list}',
   'downloads.queuedUnknown': 'Not a work number: {list}',
-  'downloads.queuedNone': 'No work numbers found. Write numbers like 4183648, or hitomi addresses, separated by commas.',
+  'downloads.queuedNone': 'No work numbers found. Write numbers like 777000777, or hitomi addresses, separated by commas.',
   'copy.all': 'Copy all numbers',
   'copy.one': 'Copy number',
   'copy.done': 'Copied',

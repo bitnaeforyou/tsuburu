@@ -319,7 +319,7 @@
   <form class="by-number" onsubmit={downloadNumbers}>
     <input
       bind:value={asked}
-      placeholder="4183648, 4183650"
+      placeholder="777000777, 777000778"
       aria-label={t('downloads.byNumber')}
       inputmode="text"
       autocomplete="off"

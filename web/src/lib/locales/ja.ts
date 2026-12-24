@@ -281,7 +281,7 @@ export const ja: Messages = {
   'downloads.queuedBusy': 'ダウンロード中: {n}件',
   'downloads.queuedFailed': '開始できず: {list}',
   'downloads.queuedUnknown': '番号ではない: {list}',
-  'downloads.queuedNone': '作品番号が見つかりませんでした。4183648 のような数字か hitomi のアドレスを、カンマで区切って書いてください。',
+  'downloads.queuedNone': '作品番号が見つかりませんでした。777000777 のような数字か hitomi のアドレスを、カンマで区切って書いてください。',
   'copy.all': '番号をすべてコピー',
   'copy.one': '番号をコピー',
   'copy.done': 'コピーしました',

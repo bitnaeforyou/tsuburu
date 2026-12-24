@@ -16,24 +16,24 @@ import {
 
 describe('a query that names a gallery', () => {
   test('is a bare number long enough to be one', () => {
-    expect(galleryNamed('4183648')).toBe(4183648)
-    expect(galleryNamed('  4183648  ')).toBe(4183648)
-    expect(galleryNamed('#4183648')).toBe(4183648)
+    expect(galleryNamed('777000777')).toBe(777000777)
+    expect(galleryNamed('  777000777  ')).toBe(777000777)
+    expect(galleryNamed('#777000777')).toBe(777000777)
     expect(galleryNamed('12345')).toBe(12345)
   })
 
   test('is an address with one in it', () => {
-    expect(galleryNamed('https://hitomi.la/doujinshi/some-title-korean-4183648.html')).toBe(4183648)
-    expect(galleryNamed('hitomi.la/reader/4183648.html')).toBe(4183648)
-    expect(galleryNamed('https://hitomi.la/galleries/4183648.html#3')).toBe(4183648)
-    expect(galleryNamed('https://hitomi.la/cg/title-1234567.html?x=1')).toBe(1234567)
+    expect(galleryNamed('https://hitomi.la/doujinshi/some-title-korean-777000777.html')).toBe(777000777)
+    expect(galleryNamed('hitomi.la/reader/777000777.html')).toBe(777000777)
+    expect(galleryNamed('https://hitomi.la/galleries/777000777.html#3')).toBe(777000777)
+    expect(galleryNamed('https://hitomi.la/cg/title-777000999.html?x=1')).toBe(777000999)
   })
 })
 
 describe('a query that does not', () => {
   test('is words, however many numbers are in them', () => {
     expect(galleryNamed('korean')).toBeNull()
-    expect(galleryNamed('4183648 glasses')).toBeNull()
+    expect(galleryNamed('777000777 glasses')).toBeNull()
     expect(galleryNamed('')).toBeNull()
     expect(galleryNamed('   ')).toBeNull()
   })
@@ -44,24 +44,24 @@ describe('a query that does not', () => {
   })
 
   test('is somebody else"s address', () => {
-    expect(galleryNamed('https://example.test/doujinshi/title-4183648.html')).toBeNull()
-    expect(galleryNamed('https://nothitomi.la/4183648.html')).toBeNull()
+    expect(galleryNamed('https://example.test/doujinshi/title-777000777.html')).toBeNull()
+    expect(galleryNamed('https://nothitomi.la/777000777.html')).toBeNull()
   })
 })
 
 describe('a pasted list of works', () => {
   test('is split however it was written', () => {
     expect(galleriesNamed('100, 200').ids).toEqual([100, 200])
-    expect(galleriesNamed('4277179\n4277180 4277182,').ids).toEqual([4277179, 4277180, 4277182])
+    expect(galleriesNamed('777000881\n777000882 777000884,').ids).toEqual([777000881, 777000882, 777000884])
   })
 
   test('takes hitomi addresses and leaves out repeats', () => {
-    const found = galleriesNamed('https://hitomi.la/doujinshi/title-4183648.html #4183648 4183650')
-    expect(found.ids).toEqual([4183648, 4183650])
+    const found = galleriesNamed('https://hitomi.la/doujinshi/title-777000777.html #777000777 777000779')
+    expect(found.ids).toEqual([777000777, 777000779])
   })
 
   test('says what it could not read', () => {
-    expect(galleriesNamed('4183648, banana').unknown).toEqual(['banana'])
+    expect(galleriesNamed('777000777, banana').unknown).toEqual(['banana'])
     expect(galleriesNamed('  ').ids).toEqual([])
   })
 })

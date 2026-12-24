@@ -19,7 +19,7 @@ const item = (id: number, title: string, running = false): DownloadItem => ({
   job: { running, wanted: 0, fetched: 0, failed: 0, error: null },
 })
 
-const STARTING = [item(4200001, '여름 방학'), item(4200002, '겨울 방학'), item(3100000, 'Summer')]
+const STARTING = [item(777000201, '여름 방학'), item(777000202, '겨울 방학'), item(777000100, 'Summer')]
 
 const copied = vi.hoisted(() => vi.fn())
 /// Stands in for `GET /api/downloads/search`: called with the query, answers
@@ -111,11 +111,11 @@ describe('the downloads list', () => {
     const { copyAll } = await opened()
     await fireEvent.click(copyAll)
     await pass()
-    expect(copied).toHaveBeenCalledWith('4200002, 4200001, 3100000')
+    expect(copied).toHaveBeenCalledWith('777000202, 777000201, 777000100')
   })
 
   test('a tag search lists only what the server found, and copies only that', async () => {
-    finding.mockResolvedValue(answered([4200001, 3100000]))
+    finding.mockResolvedValue(answered([777000201, 777000100]))
     const { screen, copyAll, shown, type } = await opened()
     await type('female:glasses -yaoi')
     await pass(TYPING_PAUSE)
@@ -124,7 +124,7 @@ describe('the downloads list', () => {
     expect(screen.getByText(/2 found/)).toBeInTheDocument()
     await fireEvent.click(copyAll)
     await pass()
-    expect(copied).toHaveBeenCalledWith('4200001, 3100000')
+    expect(copied).toHaveBeenCalledWith('777000201, 777000100')
   })
 
   test('asks once a word is typed, not at every key', async () => {
@@ -147,7 +147,7 @@ describe('the downloads list', () => {
     expect(shown()).toBe(0)
     expect(screen.getByText(t('common.loading'))).toHaveAttribute('role', 'status')
     await pass(TYPING_PAUSE)
-    answer.give(answered([4200002]))
+    answer.give(answered([777000202]))
     await pass()
     expect(shown()).toBe(1)
     expect(screen.queryByText(t('common.loading'))).toBeNull()
@@ -155,7 +155,7 @@ describe('the downloads list', () => {
 
   test('keeps the last answer on screen, marked busy, while the next is asked for', async () => {
     const next = held()
-    finding.mockImplementation((q) => (q === 'glasses' ? Promise.resolve(answered([4200001, 4200002])) : next.promise))
+    finding.mockImplementation((q) => (q === 'glasses' ? Promise.resolve(answered([777000201, 777000202])) : next.promise))
     const { screen, shown, busy, type } = await opened()
     await type('glasses')
     await pass(TYPING_PAUSE)
@@ -168,7 +168,7 @@ describe('the downloads list', () => {
     expect(screen.queryByText(t('common.loading'))).toBeNull()
 
     await pass(TYPING_PAUSE)
-    next.give(answered([3100000]))
+    next.give(answered([777000100]))
     await pass()
     expect(shown()).toBe(1)
     expect(busy()).toBe(false)
@@ -176,7 +176,7 @@ describe('the downloads list', () => {
 
   test('an answer to what the box used to say is not shown', async () => {
     const late = held()
-    finding.mockImplementation((q) => (q === 'glasses' ? late.promise : Promise.resolve(answered([3100000]))))
+    finding.mockImplementation((q) => (q === 'glasses' ? late.promise : Promise.resolve(answered([777000100]))))
     const { shown, type } = await opened()
     await type('glasses')
     await pass(TYPING_PAUSE)
@@ -184,7 +184,7 @@ describe('the downloads list', () => {
     await type('summer')
     await pass(TYPING_PAUSE)
     expect(shown()).toBe(1)
-    late.give(answered([4200001, 4200002]))
+    late.give(answered([777000201, 777000202]))
     await pass()
     expect(shown()).toBe(1)
   })
@@ -202,7 +202,7 @@ describe('the downloads list', () => {
   })
 
   test('says, politely, how many have no tags and that tags are being read', async () => {
-    finding.mockResolvedValue(answered([4200001], { untagged: 2, filling: true }))
+    finding.mockResolvedValue(answered([777000201], { untagged: 2, filling: true }))
     const { screen, type } = await opened()
     await type('glasses')
     await pass(TYPING_PAUSE)
@@ -213,8 +213,8 @@ describe('the downloads list', () => {
 
   test('asks again while tags are being read, and stops once they are', async () => {
     finding
-      .mockResolvedValueOnce(answered([4200001], { untagged: 1, filling: true }))
-      .mockResolvedValue(answered([4200001, 4200002]))
+      .mockResolvedValueOnce(answered([777000201], { untagged: 1, filling: true }))
+      .mockResolvedValue(answered([777000201, 777000202]))
     const { screen, shown, type } = await opened()
     await type('glasses')
     await pass(TYPING_PAUSE)
@@ -228,9 +228,9 @@ describe('the downloads list', () => {
 
   test('keeps asking while tags are being read, past an ask that failed', async () => {
     finding
-      .mockResolvedValueOnce(answered([4200001], { untagged: 1, filling: true }))
+      .mockResolvedValueOnce(answered([777000201], { untagged: 1, filling: true }))
       .mockRejectedValueOnce(new Error('server went away'))
-      .mockResolvedValue(answered([4200001, 4200002]))
+      .mockResolvedValue(answered([777000201, 777000202]))
     const { shown, type } = await opened()
     await type('glasses')
     await pass(TYPING_PAUSE)
@@ -242,8 +242,8 @@ describe('the downloads list', () => {
   })
 
   test('asks again when a work is downloaded or deleted', async () => {
-    listed.items = [...STARTING, item(4300000, 'Running', true)]
-    finding.mockResolvedValue(answered([4200001]))
+    listed.items = [...STARTING, item(777000300, 'Running', true)]
+    finding.mockResolvedValue(answered([777000201]))
     const { type } = await opened()
     await type('glasses')
     await pass(TYPING_PAUSE)
@@ -253,7 +253,7 @@ describe('the downloads list', () => {
     await pass(FILLING_POLL)
     expect(finding).toHaveBeenCalledTimes(1)
 
-    listed.items = [...STARTING, item(4300000, 'Running', true), item(4300001, 'New')]
+    listed.items = [...STARTING, item(777000300, 'Running', true), item(777000301, 'New')]
     await pass(FILLING_POLL)
     expect(finding).toHaveBeenCalledTimes(2)
   })

@@ -10,8 +10,8 @@ describe('copying a number', () => {
   test('uses the clipboard when it is there', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { clipboard: { writeText } })
-    expect(await copy('4275623')).toBe(true)
-    expect(writeText).toHaveBeenCalledWith('4275623')
+    expect(await copy('777000777')).toBe(true)
+    expect(writeText).toHaveBeenCalledWith('777000777')
   })
 
   test('falls back to copying a selection when the clipboard refuses', async () => {

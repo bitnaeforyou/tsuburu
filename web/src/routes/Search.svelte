@@ -188,7 +188,7 @@
   })
 
   // The same for a search arrived at by its own address, so a pasted
-  // ...?q=4183648 opens the work rather than looking for the number.
+  // ...?q=777000777 opens the work rather than looking for the number.
   $effect(() => {
     const named = galleryNamed(params.query)
     if (named !== null) location.replace(toGallery(named))
