@@ -37,7 +37,7 @@ thiserror = { workspace = true }
 rust-embed = { version = "8", features = ["debug-embed"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 redb = "2"

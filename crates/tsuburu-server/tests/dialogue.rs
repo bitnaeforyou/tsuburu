@@ -644,11 +644,129 @@ async fn a_sweep_gallery_waits_for_recognition_data_without_the_network() {
     let job = store.job(46).unwrap().expect("the job is still recorded");
     assert_eq!(job.status, tsuburu_dialogue::store::Status::Pending, "not marked failed");
     let said = grinder.status().await.last_error.expect("the reason is shown");
-    assert!(said.contains("gallery 46 (spanish)"), "names the gallery and language: {said}");
+    assert!(said.contains("spanish"), "names the language: {said}");
     assert!(said.contains("recognition data for spa is not installed"), "says why: {said}");
-    assert!(said.contains("install"), "says what to do: {said}");
-    assert!(said.contains("switch the sweep off"), "says what to do: {said}");
+    assert!(said.contains("install it"), "says what to do: {said}");
+    assert!(said.contains("stop indexing"), "in the words of the Settings button: {said}");
     assert!(!said.contains("minutes"), "no countdown: {said}");
+    let status = grinder.status().await;
+    assert_eq!(status.current, None, "a held gallery is not shown as being indexed");
+}
+
+/// Unreadable for the first `readable_after` asks, as if the data were
+/// installed while tsuburu runs.
+struct SpanishLater {
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+    readable_after: usize,
+}
+
+impl tsuburu_ocr::Ocr for SpanishLater {
+    fn recognize(&self, _encoded: &[u8]) -> Result<Vec<tsuburu_ocr::Line>, tsuburu_ocr::OcrError> {
+        Ok(Vec::new())
+    }
+
+    fn unreadable(&self) -> Option<tsuburu_ocr::OcrError> {
+        let asked = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        (asked <= self.readable_after)
+            .then(|| tsuburu_ocr::OcrError::MissingLanguage(vec!["spa".into()]))
+    }
+
+    fn name(&self) -> &'static str {
+        "spanish-later"
+    }
+}
+
+/// A sweeping grinder for Spanish at a dead address, and what its engine was asked.
+async fn sweeping_spanish(
+    dir: &tempfile::TempDir,
+    readable_after: usize,
+) -> (Arc<Grinder>, Arc<DialogueStore>, Arc<std::sync::atomic::AtomicUsize>) {
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let grinder = Arc::new(Grinder::new(
+        fetcher,
+        Config { scheme: "http".into(), ltn_domain: "127.0.0.1:9".into(), ..Config::default() },
+        Arc::clone(&store),
+        Arc::new(SpanishLater { asked: Arc::clone(&asked), readable_after }),
+    ));
+    let settings = tsuburu_server::grinder::GrinderSettings {
+        enabled: true,
+        language: "spanish".into(),
+        ..grinder.settings().await
+    };
+    grinder.update_settings(settings).await;
+    (grinder, store, asked)
+}
+
+fn job_status(store: &DialogueStore, id: i32) -> tsuburu_dialogue::store::Status {
+    store.job(id).unwrap().expect("the job is recorded").status
+}
+
+/// A held sweep asks the engine again every 30 s, not in a tight loop, and
+/// takes the gallery up once the data is there. Taken up here means a fetch
+/// from the dead address, which fails the gallery.
+#[tokio::test(start_paused = true)]
+async fn a_held_sweep_asks_again_now_and_then_and_goes_on_once_it_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store, asked) = sweeping_spanish(&dir, 3).await;
+    store.enqueue(&[46], Priority::Background).unwrap();
+    let sweep = tokio::spawn(Arc::clone(&grinder).run());
+
+    tokio::time::sleep(std::time::Duration::from_secs(65)).await;
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3, "asked at 0, 30 and 60 s");
+    assert_eq!(job_status(&store, 46), tsuburu_dialogue::store::Status::Pending);
+
+    let real = std::time::Instant::now();
+    while job_status(&store, 46) == tsuburu_dialogue::store::Status::Pending {
+        assert!(real.elapsed().as_secs() < 30, "the gallery was never taken up");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert_eq!(job_status(&store, 46), tsuburu_dialogue::store::Status::Failed);
+
+    grinder.shutdown();
+    sweep.abort();
+}
+
+/// With nothing queued, a sweep that cannot read its language does not
+/// fetch the popularity list to fill a queue it cannot work through.
+#[tokio::test(start_paused = true)]
+async fn a_held_sweep_with_an_empty_queue_does_not_refill_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store, _asked) = sweeping_spanish(&dir, usize::MAX).await;
+    let sweep = tokio::spawn(Arc::clone(&grinder).run());
+
+    tokio::time::sleep(std::time::Duration::from_secs(65)).await;
+
+    let said = grinder.status().await.last_error.expect("the reason is shown");
+    assert!(said.contains("recognition data for spa is not installed"), "the hold: {said}");
+    assert!(!said.contains("refill"), "no refill was tried: {said}");
+    assert_eq!(store.next_pending().unwrap(), None);
+
+    grinder.shutdown();
+    sweep.abort();
+}
+
+/// The hold message tells the reader to stop indexing; once they do, it goes.
+#[tokio::test(start_paused = true)]
+async fn the_hold_message_goes_once_indexing_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, _store, _asked) = sweeping_spanish(&dir, usize::MAX).await;
+    let sweep = tokio::spawn(Arc::clone(&grinder).run());
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert!(grinder.status().await.last_error.is_some(), "the hold is shown");
+
+    let off =
+        tsuburu_server::grinder::GrinderSettings { enabled: false, ..grinder.settings().await };
+    grinder.update_settings(off).await;
+    tokio::time::sleep(std::time::Duration::from_secs(35)).await;
+
+    let status = grinder.status().await;
+    assert!(!status.running);
+    assert_eq!(status.last_error, None);
+
+    grinder.shutdown();
+    sweep.abort();
 }
 
 /// While meaning search is hidden, no page text leaves for a pack server a

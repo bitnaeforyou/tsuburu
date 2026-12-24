@@ -24,7 +24,7 @@ use tsuburu_ocr::{Ocr, OcrError, reading_order};
 ///
 /// Asking costs no request (tesseract re-lists its models at most once a
 /// minute), so data installed while tsuburu runs is picked up within about a
-/// minute and the queued gallery loses nothing.
+/// minute and a half and the queued gallery loses nothing.
 const HOLD_RECHECK: Duration = Duration::from_secs(30);
 
 /// Vision saturates the Neural Engine; more than this just queues.
@@ -171,17 +171,28 @@ enum Setback {
 /// being fetched cannot turn a missing-data stop into a recorded failure.
 fn setback(id: i32, err: GalleryError) -> Setback {
     match err {
-        GalleryError::Unreadable { language, err } => Setback::Hold {
-            status: format!(
-                "gallery {id} ({language}): {err}; install it or switch the sweep off. \
-                 The sweep goes on by itself once it is installed"
-            ),
-        },
+        GalleryError::Unreadable { language, err } => {
+            Setback::Hold { status: hold_message(&language, &err) }
+        }
         GalleryError::Failed(reason) => {
             let status = format!("gallery {id}: {reason}");
             Setback::Fail { reason, status }
         }
     }
+}
+
+/// What Settings shows while the sweep waits for recognition data. It is
+/// about the language, not one gallery, and its words are those of the
+/// Settings button.
+fn hold_message(language: &str, err: &OcrError) -> String {
+    let install = match err {
+        OcrError::MissingLanguage(models) if models.len() > 1 => "install one of them",
+        _ => "install it",
+    };
+    format!(
+        "{language}: {err}; {install} or stop indexing. \
+         Indexing goes on by itself once it is installed"
+    )
 }
 
 /// Recognised pages and failures, gathered as recognition tasks finish.
@@ -245,6 +256,9 @@ pub struct Grinder {
     running_model: std::sync::RwLock<Option<Arc<tsuburu_embed::runner::Runner>>>,
     /// Missing-recognition-data messages already logged.
     reported_missing: Reported,
+    /// The hold message last written to the status, so a hold rewrites it
+    /// only when it changes and can take it back when the hold ends.
+    shown_hold: RwLock<Option<String>>,
 }
 
 impl Grinder {
@@ -288,6 +302,7 @@ impl Grinder {
             import: std::sync::Mutex::new(None),
             running_model: std::sync::RwLock::new(None),
             reported_missing: Reported::default(),
+            shown_hold: RwLock::new(None),
         }
     }
 
@@ -526,10 +541,29 @@ impl Grinder {
         while !self.stop.load(Ordering::Relaxed) {
             if !self.settings.read().await.enabled {
                 self.status.write().await.running = false;
+                // Stopping is what the hold message asks for, so it goes.
+                self.take_back_hold().await;
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
             self.status.write().await.running = true;
+
+            // Asked before the queue, so an empty queue is not refilled over
+            // the network with galleries that cannot be read.
+            let language = self.settings.read().await.language.clone();
+            match self.readable_engine(&language).await {
+                Ok(_) => self.take_back_hold().await,
+                Err(GalleryError::Unreadable { language, err }) => {
+                    self.show_hold(hold_message(&language, &err)).await;
+                    tokio::time::sleep(HOLD_RECHECK).await;
+                    continue;
+                }
+                Err(GalleryError::Failed(reason)) => {
+                    self.note_error(format!("could not ask text recognition: {reason}")).await;
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    continue;
+                }
+            }
 
             let next = match self.store.next_pending() {
                 Ok(next) => next,
@@ -612,6 +646,41 @@ impl Grinder {
         }
     }
 
+    /// Shows `message` unless it is already the hold shown, so a hold does
+    /// not overwrite another problem every recheck.
+    async fn show_hold(&self, message: String) {
+        let mut shown = self.shown_hold.write().await;
+        if shown.as_deref() == Some(message.as_str()) {
+            return;
+        }
+        self.status.write().await.last_error = Some(message.clone());
+        *shown = Some(message);
+    }
+
+    /// Clears the hold message, if it is still the one shown.
+    async fn take_back_hold(&self) {
+        let Some(message) = self.shown_hold.write().await.take() else { return };
+        let mut status = self.status.write().await;
+        if status.last_error.as_deref() == Some(message.as_str()) {
+            status.last_error = None;
+        }
+    }
+
+    /// The engine for `language`, once it says it can read it. Costs no
+    /// request.
+    async fn readable_engine(&self, language: &str) -> Result<Arc<dyn Ocr>, GalleryError> {
+        let ocr = self.ocr_for(language).await;
+        let probe = Arc::clone(&ocr);
+        if let Some(err) = tokio::task::spawn_blocking(move || probe.unreadable())
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            self.report_missing_language(&err, language);
+            return Err(GalleryError::Unreadable { language: language.to_string(), err });
+        }
+        Ok(ocr)
+    }
+
     async fn note_error(&self, message: String) {
         tracing::warn!("{message}");
         self.status.write().await.last_error = Some(message);
@@ -623,14 +692,18 @@ impl Grinder {
     /// and that is found out before any request is made.
     pub async fn process(&self, id: i32) -> Processed {
         let started = Instant::now();
-        {
-            let mut status = self.status.write().await;
-            status.current = Some(id);
-            status.current_title = None;
-        }
-
         let language = self.settings.read().await.language.clone();
-        let result = self.process_inner(id, &language).await;
+        let result = match self.readable_engine(&language).await {
+            Ok(ocr) => {
+                {
+                    let mut status = self.status.write().await;
+                    status.current = Some(id);
+                    status.current_title = None;
+                }
+                self.process_inner(id, &language, ocr).await
+            }
+            Err(err) => Err(err),
+        };
         let elapsed = started.elapsed().as_secs_f32().max(0.001);
 
         let processed = match result {
@@ -638,6 +711,7 @@ impl Grinder {
                 let count = pages.len() as u64;
                 if let Err(err) = self.store.complete(id, &pages) {
                     self.note_error(format!("could not store gallery {id}: {err}")).await;
+                    Processed::Failed
                 } else {
                     self.pages_done.fetch_add(count, Ordering::Relaxed);
                     self.galleries_done.fetch_add(1, Ordering::Relaxed);
@@ -649,12 +723,12 @@ impl Grinder {
                         status.pages_per_second * 0.8 + rate * 0.2
                     };
                     status.last_error = None;
+                    Processed::Indexed
                 }
-                Processed::Indexed
             }
             Err(err) => match setback(id, err) {
                 Setback::Hold { status } => {
-                    self.status.write().await.last_error = Some(status);
+                    self.show_hold(status).await;
                     Processed::Held
                 }
                 Setback::Fail { reason, status } => {
@@ -673,17 +747,13 @@ impl Grinder {
         processed
     }
 
-    async fn process_inner(&self, id: i32, language: &str) -> Result<Vec<PageText>, GalleryError> {
+    async fn process_inner(
+        &self,
+        id: i32,
+        language: &str,
+        ocr: Arc<dyn Ocr>,
+    ) -> Result<Vec<PageText>, GalleryError> {
         let started = Instant::now();
-        let ocr = self.ocr_for(language).await;
-        let probe = Arc::clone(&ocr);
-        if let Some(err) = tokio::task::spawn_blocking(move || probe.unreadable())
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            self.report_missing_language(&err, language);
-            return Err(GalleryError::Unreadable { language: language.to_string(), err });
-        }
         let gallery = tsuburu_hitomi::fetch_gallery(self.fetcher.as_ref(), &self.cfg, id)
             .await
             .map_err(|e| e.to_string())?;
@@ -930,8 +1000,19 @@ mod tests {
         };
         assert_eq!(
             status,
-            "gallery 46 (spanish): recognition data for spa is not installed; install it or \
-             switch the sweep off. The sweep goes on by itself once it is installed"
+            "spanish: recognition data for spa is not installed; install it or stop indexing. \
+             Indexing goes on by itself once it is installed"
+        );
+    }
+
+    /// Either of two models is enough, and the message says so.
+    #[test]
+    fn a_language_with_two_models_asks_for_one_of_them() {
+        let err = OcrError::MissingLanguage(vec!["chi_sim".into(), "chi_tra".into()]);
+        assert_eq!(
+            hold_message("chinese", &err),
+            "chinese: recognition data for chi_sim and chi_tra are not installed; install one \
+             of them or stop indexing. Indexing goes on by itself once it is installed"
         );
     }
 
