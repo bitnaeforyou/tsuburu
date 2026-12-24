@@ -368,6 +368,7 @@ async fn serve(
     if console::in_a_window(output, reach) {
         state.quit.offer();
     }
+    let hangup = hangup_for(output, reach);
 
     let banner = console::banner(console::Language::of_this_machine(), &url, output, reach);
     let _title = console::show(&banner);
@@ -384,7 +385,10 @@ async fn serve(
     }
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(stop_asked(Arc::clone(&state)))
+        .with_graceful_shutdown({
+            let state = Arc::clone(&state);
+            async move { stop_asked(&state.quit, hangup).await }
+        })
         .await
         .context("the server stopped unexpectedly")?;
 
@@ -395,8 +399,31 @@ async fn serve(
 }
 
 /// A stop signal, or Quit pressed in Settings.
-async fn stop_asked(state: std::sync::Arc<tsuburu_server::AppState>) {
-    either_stop(&state.quit, stop_signal()).await;
+async fn stop_asked(quit: &tsuburu_server::quit::Quit, hangup: Hangup) {
+    either_stop(quit, stop_signal(hangup)).await;
+}
+
+/// What a hangup (SIGHUP) does to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hangup {
+    /// Caught and handled as a stop, so the stores close cleanly.
+    Quits,
+    /// Left as it was inherited: ignored under `nohup`, and otherwise ending
+    /// the process as it always did.
+    LeftAlone,
+}
+
+/// Closing the window a program runs in hangs it up, and the window says
+/// that is how to quit, so there the hangup is caught. Anywhere else it is
+/// not ours to take: listening for it replaces the disposition the process
+/// inherited, which would undo `nohup`, or a container's PID 1 ignoring the
+/// hangup `docker run` forwards when its own terminal goes away.
+///
+/// The inherited disposition itself cannot be read without a new dependency
+/// (`sigaction`), so the window decides: under `nohup` or in a container
+/// without `-t`, stdout is never a terminal.
+fn hangup_for(output: console::Output, reach: tsuburu_server::guard::Reach) -> Hangup {
+    if console::in_a_window(output, reach) { Hangup::Quits } else { Hangup::LeftAlone }
 }
 
 /// Completes on whichever comes first: `signal`, or `quit` being asked.
@@ -407,22 +434,32 @@ async fn either_stop(quit: &tsuburu_server::quit::Quit, signal: impl Future<Outp
     }
 }
 
-/// Ctrl-C, the TERM a process manager sends, or the window being closed.
+/// Ctrl-C, the TERM a process manager sends, or the window being closed
+/// (on Unix only where `hangup` says a hangup quits).
 ///
 /// All of them have to be caught: redb repairs a file that was not closed,
 /// and on a corpus this size that costs half a minute and two gigabytes of
 /// memory the next time the program starts. Waiting on Ctrl-C alone meant
 /// every `kill` left the databases dirty, and the window says closing it is
 /// how to quit.
-async fn stop_signal() {
+#[cfg_attr(
+    not(unix),
+    expect(unused_variables, reason = "only a Unix terminal hangs up the program in it")
+)]
+async fn stop_signal(hangup: Hangup) {
     #[cfg(unix)]
     {
         use tokio::signal::unix::SignalKind;
-        // Closing a Terminal window hangs up the program in it.
+        let hung_up = async {
+            match hangup {
+                Hangup::Quits => received(SignalKind::hangup()).await,
+                Hangup::LeftAlone => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             () = received(SignalKind::terminate()) => {}
-            () = received(SignalKind::hangup()) => {}
+            () = hung_up => {}
         }
     }
     #[cfg(windows)]
@@ -748,13 +785,16 @@ mod artifact_meta {
 mod tests {
     use super::*;
 
+    use std::net::SocketAddr;
+    use tsuburu_server::guard::Reach;
+
     #[tokio::test]
     async fn quit_pressed_in_settings_stops_the_server() {
         let quit = tsuburu_server::quit::Quit::default();
         quit.ask();
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            either_stop(&quit, std::future::pending()),
+            stop_asked(&quit, Hangup::LeftAlone),
         )
         .await
         .expect("the server kept running after Quit was pressed");
@@ -767,8 +807,17 @@ mod tests {
             .await
             .expect("the server kept running after the signal");
     }
-    use std::net::SocketAddr;
-    use tsuburu_server::guard::Reach;
+
+    #[test]
+    fn only_a_window_on_this_machine_quits_on_a_hangup() {
+        use console::Output;
+        assert_eq!(hangup_for(Output::Window, Reach::ThisMachine), Hangup::Quits);
+        // `nohup`, a service, a container without a terminal, a shell that
+        // pipes the output somewhere: the hangup is left as it was inherited.
+        assert_eq!(hangup_for(Output::Elsewhere, Reach::ThisMachine), Hangup::LeftAlone);
+        assert_eq!(hangup_for(Output::Elsewhere, Reach::Network), Hangup::LeftAlone);
+        assert_eq!(hangup_for(Output::Window, Reach::Network), Hangup::LeftAlone);
+    }
 
     fn at(addr: &str) -> SocketAddr {
         addr.parse().unwrap()
