@@ -14,7 +14,8 @@
 //!
 //! 형태소 분석, 자모 분해, 번역 API 호출, 그리고 검색어를 고쳐 쓰는 일.
 //! 사전에 있는 낱말을 그대로 찾는 것까지만 한다. 한 글자 틀린 듯한 태그에는
-//! [`Term::meant`]로 맞는 낱말을 건네기만 하고, 검색은 친 그대로 한다.
+//! [`Dictionary::meant`]로 후보만 내고, 검색은 친 그대로 한다. 후보가 hitomi에
+//! 정말 있는지는 hitomi에 물을 수 있는 쪽이 확인한다.
 
 use serde::Serialize;
 use std::collections::HashMap;
@@ -36,9 +37,10 @@ const ADDED: &str = include_str!("../data/korean-added.tsv");
 /// have. More than a few is a list to read rather than a hint.
 const NEARBY: usize = 3;
 
-/// The namespaces whose words are hitomi tags, and so are in the dictionary.
-/// Names under `artist:` or `series:` are not, and would only ever be
-/// offered some unrelated tag.
+/// The namespaces a misspelt tag is looked for under. The dictionary's
+/// English side carries no namespace and holds series and character names
+/// beside tags, so a word it has is only a candidate: whether hitomi keeps
+/// it under the namespace that was typed is for the caller to ask.
 const TAG_NAMESPACES: [&str; 3] = ["female", "male", "tag"];
 
 /// Shorter than this, one edit away reaches too many words to mean any.
@@ -182,38 +184,50 @@ impl Dictionary {
         self.korean.contains_key(&phrase.trim().to_lowercase())
     }
 
-    /// The tag a namespaced word one edit away from it was likely meant to
-    /// be, as it would be typed: `female:glases` gives `female:glasses`.
+    /// Words one edit away from a namespaced word the dictionary lacks,
+    /// written as they would be typed: `female:glases` gives
+    /// `female:glasses`. At most `limit` of them, best first.
     ///
     /// One letter added, dropped, changed or two swapped, never the first
     /// one: a typo rarely starts a word, and keeping it cuts the list to
-    /// look through. Several candidates go to the shortest, then the
+    /// look through. Several candidates go shortest first, then by the
     /// alphabet, so the same typo always gets the same answer.
-    pub fn meant(&self, typed: &str) -> Option<String> {
-        let (namespace, word) = typed.split_once(':')?;
+    ///
+    /// These are candidates, not answers: the dictionary does not know
+    /// which namespace hitomi keeps a word under, or whether it is a tag at
+    /// all rather than a series. Offer one only once hitomi confirms it.
+    pub fn meant(&self, typed: &str, limit: usize) -> Vec<String> {
+        let Some((namespace, word)) = typed.split_once(':') else { return Vec::new() };
         let namespace = namespace.to_lowercase();
         if !TAG_NAMESPACES.contains(&namespace.as_str()) {
-            return None;
+            return Vec::new();
         }
-        let word: Vec<char> = word.replace('_', " ").to_lowercase().chars().collect();
-        if word.len() < SHORTEST_MISSPELLING {
-            return None;
-        }
-        let spelled: String = word.iter().collect();
+        let spelled = word.replace('_', " ").to_lowercase();
+        let word: Vec<char> = spelled.chars().collect();
+        let (Some(&first), true) = (word.first(), word.len() >= SHORTEST_MISSPELLING) else {
+            return Vec::new();
+        };
         if self.korean.contains_key(&spelled) {
-            return None;
+            return Vec::new();
         }
-        let first = word[0];
-        let found = self
+        let mut found: Vec<&String> = self
             .korean
             .keys()
             .filter(|known| known.starts_with(first))
             .filter(|known| {
-                let known: Vec<char> = known.chars().collect();
-                one_edit_apart(&word, &known)
+                // A word more than one letter longer or shorter cannot be one
+                // edit away; counting is cheaper than splitting it into chars.
+                let letters = known.chars().count();
+                letters.abs_diff(word.len()) <= 1
+                    && one_edit_apart(&word, &known.chars().collect::<Vec<char>>())
             })
-            .min_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)))?;
-        Some(format!("{namespace}:{}", found.replace(' ', "_")))
+            .collect();
+        found.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
+        found
+            .into_iter()
+            .take(limit)
+            .map(|known| format!("{namespace}:{}", known.replace(' ', "_")))
+            .collect()
     }
 
     /// What an English tag is called in Korean, where the dictionary knows.
@@ -261,9 +275,11 @@ pub struct Term {
     /// such a word only matches works with it in a Korean title.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nearby: Vec<Suggestion>,
-    /// For a namespaced tag the dictionary does not have, the one a single
-    /// edit away that it does, written as it would be typed. Only offered:
-    /// what was typed is still what is searched.
+    /// For a namespaced tag that found nothing, the tag one edit away that
+    /// hitomi keeps under the same namespace, written as it would be typed.
+    /// [`translate`] leaves it empty: only a caller that can ask hitomi
+    /// fills it, from [`Dictionary::meant`]. Only offered: what was typed is
+    /// still what is searched.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meant: Option<String>,
 }
@@ -341,7 +357,7 @@ pub fn translate(dictionary: &Dictionary, query: &str) -> Vec<Term> {
                         translated: false,
                         excluded,
                         nearby,
-                        meant: dictionary.meant(body),
+                        meant: None,
                     });
                     at += 1;
                 }
@@ -495,35 +511,34 @@ mod tests {
         assert_eq!(terms[0].alternatives, vec!["blowjob"]);
     }
 
-    /// A namespaced tag one edit away from a word the dictionary has gets
-    /// that word offered beside it. The search itself still uses what was
-    /// typed: the reader decides.
+    /// A namespaced word one edit away from a word the dictionary has gets
+    /// that word as a candidate, in the namespace that was typed. Whether
+    /// hitomi keeps it there is not known here, so `tag:glasbes` is offered
+    /// `tag:glasses` even though that may be no list at all.
     #[test]
-    fn a_namespaced_typo_is_offered_the_word_one_edit_away() {
+    fn a_namespaced_typo_gets_the_words_one_edit_away_as_candidates() {
         let d = dictionary();
-        let terms = translate(&d, "female:glases");
-        assert_eq!(terms[0].used, "female:glases", "the search is never rewritten");
-        assert_eq!(terms[0].meant.as_deref(), Some("female:glasses"));
+        assert_eq!(d.meant("female:glases", 3), vec!["female:glasses"]);
 
         // A letter too many, a wrong one, two swapped.
-        assert_eq!(translate(&d, "male:glassess")[0].meant.as_deref(), Some("male:glasses"));
-        assert_eq!(translate(&d, "tag:glasbes")[0].meant.as_deref(), Some("tag:glasses"));
-        assert_eq!(translate(&d, "female:galsses")[0].meant.as_deref(), Some("female:glasses"));
+        assert_eq!(d.meant("male:glassess", 3), vec!["male:glasses"]);
+        assert_eq!(d.meant("tag:glasbes", 3), vec!["tag:glasses"]);
+        assert_eq!(d.meant("female:galsses", 3), vec!["female:glasses"]);
 
         // Underscores stand for the spaces a search box cannot carry.
-        assert_eq!(
-            translate(&d, "female:big_breats")[0].meant.as_deref(),
-            Some("female:big_breasts")
-        );
-
-        // An exclusion is offered the word; the minus stays the reader's.
-        let terms = translate(&d, "-female:glasse");
-        assert!(terms[0].excluded);
-        assert_eq!(terms[0].meant.as_deref(), Some("female:glasses"));
+        assert_eq!(d.meant("female:big_breats", 3), vec!["female:big_breasts"]);
     }
 
     #[test]
-    fn nothing_is_offered_where_no_single_edit_was_made() {
+    fn candidates_go_shortest_first_and_stop_at_the_limit() {
+        let d = Dictionary::parse("가\tcats\n나\tcart\n다\tcat\n라\tcars\n");
+        assert_eq!(d.meant("tag:carts", 2), vec!["tag:cars", "tag:cart"]);
+        assert_eq!(d.meant("tag:carts", 3), vec!["tag:cars", "tag:cart", "tag:cats"]);
+        assert_eq!(d.meant("tag:cas", 2), vec!["tag:cat", "tag:cars"]);
+    }
+
+    #[test]
+    fn no_candidate_where_no_single_edit_was_made() {
         let d = dictionary();
         for typed in [
             "female:glasses",
@@ -534,10 +549,11 @@ mod tests {
             "female:",
             "female:g",
         ] {
-            assert_eq!(translate(&d, typed)[0].meant, None, "{typed}");
+            assert!(d.meant(typed, 3).is_empty(), "{typed}");
         }
-        // Korean and translated words never carry one.
-        assert_eq!(translate(&d, "안경")[0].meant, None);
+        // translate never fills one in: it cannot ask hitomi.
+        assert_eq!(translate(&d, "female:glases")[0].meant, None);
+        assert_eq!(translate(&d, "female:glases")[0].used, "female:glases");
     }
 
     #[test]

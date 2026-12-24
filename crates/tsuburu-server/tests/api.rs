@@ -305,11 +305,29 @@ async fn a_tag_hitomi_does_not_have_is_an_empty_page() {
     assert_eq!(body["ids"], serde_json::json!([]));
 }
 
+/// Lists hitomi keeps for the did-you-mean tests: `female:glasses` and
+/// `male:glasses` as tags, `naruto` only as a series.
+async fn mount_name_lists(server: &MockServer) {
+    for list in [
+        "/tag/female:glasses-all.nozomi",
+        "/tag/male:glasses-all.nozomi",
+        "/series/naruto-all.nozomi",
+    ] {
+        Mock::given(method("GET"))
+            .and(path_matcher(list))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(nozomi(&[300, 200])))
+            .mount(server)
+            .await;
+    }
+}
+
 /// A tag one letter off a real one comes back with the real one offered,
-/// while what is searched is still what was typed.
+/// once hitomi has said it keeps that tag, while what is searched is still
+/// what was typed.
 #[tokio::test]
 async fn a_misspelt_tag_comes_back_with_the_one_it_likely_meant() {
     let server = hitomi_stub().await;
+    mount_name_lists(&server).await;
     let (status, body) = get_json(app(&server), "/api/search?q=female:glases").await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -319,6 +337,35 @@ async fn a_misspelt_tag_comes_back_with_the_one_it_likely_meant() {
 
     let (_, body) = get_json(app(&server), "/api/search?q=naruto").await;
     assert!(body["terms"][0].get("meant").is_none(), "{body}");
+}
+
+/// The dictionary knows words, not where hitomi keeps them. A word it has
+/// that hitomi lists only as a series, or not under the namespace typed, is
+/// no tag to offer: following it would be a second empty page.
+#[tokio::test]
+async fn a_candidate_hitomi_does_not_keep_under_that_namespace_is_not_offered() {
+    let server = hitomi_stub().await;
+    mount_name_lists(&server).await;
+
+    for typed in ["female:narutp", "tag:glasbes"] {
+        let (status, body) = get_json(app(&server), &format!("/api/search?q={typed}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["total"], 0, "{typed}");
+        assert!(body["terms"][0].get("meant").is_none(), "{typed}: {body}");
+    }
+}
+
+/// Nothing is offered while the search found something: the offer is for
+/// an empty page, and asking hitomi about it costs requests.
+#[tokio::test]
+async fn a_search_that_found_works_is_offered_nothing() {
+    let server = hitomi_stub().await;
+    mount_name_lists(&server).await;
+    let (status, body) = get_json(app(&server), "/api/search?q=naruto%20-female:glases").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 3, "{body}");
+    assert!(body["terms"].as_array().unwrap().iter().all(|t| t.get("meant").is_none()), "{body}");
 }
 
 /// The cheap path learns from the count alone that the list is not there,

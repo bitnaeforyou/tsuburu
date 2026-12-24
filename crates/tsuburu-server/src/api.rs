@@ -109,7 +109,7 @@ pub async fn search(
     Query(params): Query<SearchParams>,
 ) -> Result<Json<SearchResponse>, ApiError> {
     // 한국어를 hitomi가 아는 영어로 보정한다. 사전에 없으면 입력 그대로 쓴다.
-    let (terms, query) = asked_for(&params.q);
+    let (mut terms, query) = asked_for(&params.q);
 
     let sort = match params.sort.as_deref() {
         None | Some("") => tsuburu_hitomi::Sort::Date,
@@ -161,8 +161,75 @@ pub async fn search(
     )
     .await?;
 
+    if page.total == 0 {
+        offer_meant(&state, &mut terms).await;
+    }
     let narrowed = home.is_some();
     Ok(Json(SearchResponse { total: page.total, ids: page.ids, terms, narrowed }))
+}
+
+/// How many dictionary candidates one empty search may ask hitomi about.
+///
+/// Each costs up to three small requests the first time any search asks,
+/// the same ones the suggestion list asks and writes down, and nothing after.
+const MEANT_ASKED: usize = 4;
+
+/// How many candidates one misspelt term contributes to [`MEANT_ASKED`].
+const MEANT_PER_TERM: usize = 2;
+
+/// Fills [`tsuburu_korean::Term::meant`] for the terms whose likely tag
+/// hitomi confirms it keeps, under the namespace typed, with works in it.
+///
+/// The dictionary proposes and hitomi decides: its English words carry no
+/// namespace and include series and character names, so offering one
+/// unchecked could send the reader on to a second empty page. A term whose
+/// candidates hitomi does not confirm, or could not be asked about, is
+/// offered nothing.
+async fn offer_meant(state: &Arc<AppState>, terms: &mut [tsuburu_korean::Term]) {
+    let dictionary = tsuburu_korean::Dictionary::embedded();
+    let mut candidates: Vec<(usize, String)> = Vec::new();
+    for (at, term) in terms.iter().enumerate() {
+        if term.translated {
+            continue;
+        }
+        for candidate in dictionary.meant(&term.used, MEANT_PER_TERM) {
+            if candidates.len() < MEANT_ASKED {
+                candidates.push((at, candidate));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    let mut words: Vec<String> = candidates
+        .iter()
+        .filter_map(|(_, candidate)| listed_as(candidate).map(|(_, word)| word))
+        .collect();
+    words.sort_unstable();
+    words.dedup();
+    let (under, _) = looked_up(state, &words, &[]).await;
+
+    for (at, candidate) in candidates {
+        let Some((about, word)) = listed_as(&candidate) else { continue };
+        let kept = under
+            .get(&word)
+            .is_some_and(|lists| lists.iter().any(|(held, works)| *held == about && *works > 0));
+        if kept && terms[at].meant.is_none() {
+            terms[at].meant = Some(candidate);
+        }
+    }
+}
+
+/// The namespace and word a typed tag is written down under by [`words`]:
+/// `female:big_breasts` is `("female", "big breasts")`, and `tag:` is the
+/// bare word, which hitomi keeps about nobody.
+fn listed_as(typed: &str) -> Option<(&'static str, String)> {
+    let (namespace, word) = typed.split_once(':')?;
+    let about = ABOUT.into_iter().find(|about| match *about {
+        "" => namespace == "tag",
+        about => namespace == about,
+    })?;
+    Some((about, word.replace('_', " ")))
 }
 
 /// 결과 그리드에 그릴 최소 정보.
