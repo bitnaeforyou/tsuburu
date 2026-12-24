@@ -48,8 +48,9 @@ await browser.close()
   address), results, artist, series, keyword and gallery or reader screens are
   refused unless `allow` opens them (below).
 - `aborted` lists every blocked request as `{ url, method, reason }`. Some
-  entries are expected: Settings polls `/api/dialogue/status` every few
-  seconds, and a screen with stored entries asks for their covers.
+  entries are expected: Settings asks `GET /api/dialogue/stored` and polls
+  `GET /api/dialogue/status` every few seconds, and a screen with stored
+  entries asks for their covers.
 - `leaked` lists every response that arrived although the guard would block
   its request, as `{ url, method, status, reason }`. It must be empty. It
   catches a later route handler or service worker traffic that got past the
