@@ -338,8 +338,6 @@ sign() {
       name="${line:66}"
       [ -n "$(listed_digest "$previous" "$name")" ] || echo "new: $name"
     done < "$work/$SUMS"
-  elif [ -n "$replace" ]; then
-    die "--replace needs a signed list on the release to replace from."
   fi
 
   # --- sign and upload ---
@@ -385,6 +383,8 @@ main() {
       *) usage ;;
     esac
   done
+  [ "$first_signing" -eq 0 ] || [ -z "$replace" ] \
+    || die "--replace compares with a signed list, and --first-signing is for a release without one; use one or the other."
   keys="${TSUBURU_SIGNING_DIR:-$HOME/.tsuburu-signing}"
   umask 077
   work="$(mktemp -d)"

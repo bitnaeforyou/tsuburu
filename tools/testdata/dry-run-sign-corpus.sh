@@ -402,8 +402,8 @@ case_run "a pair that does not verify, with --first-signing: signs" 0 \
   sign --first-signing
 
 release "$A" "$B"
-case_run "--replace without a previous list: stops" 1 \
-  '[ "$(uploads)" -eq 0 ] && grep -q "replace needs a signed list" "$root/out"' \
+case_run "--first-signing with --replace: stops before anything is fetched" 1 \
+  '[ ! -s "$STUB/calls.log" ] && grep -q "use one or the other" "$root/out"' \
   sign --first-signing --replace "$A"
 
 # releases.pub is not the key the app (here: the test key) checks with.
