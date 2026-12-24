@@ -61,8 +61,10 @@ rm -rf src-tauri/gen/apple/build
 set --
 if [ -n "${TSUBURU_RELEASES:-}" ]; then
   # It is written into TOML below, so only what a repository name can hold.
+  # The letters are spelled out because a range follows the locale's
+  # collation and would let a non-ASCII letter through.
   case "$TSUBURU_RELEASES" in
-    */*/* | *[!A-Za-z0-9._/-]*) shape=bad ;;
+    -* | */*/* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]*) shape=bad ;;
     ?*/?*) shape=good ;;
     *) shape=bad ;;
   esac
@@ -83,9 +85,11 @@ npx tauri ios build --target aarch64 --export-method debugging --ci "$@" || true
 # Where it was published from is baked in at compile time, and a build that
 # was not told can never offer an update or the corpus. A cached build from
 # before the variable was set would pass the steps above just the same.
+# Absolute source paths are compiled in too, so a checkout whose path ends in
+# the same owner/repository passes this check whatever the build was told.
 if [ -n "${TSUBURU_RELEASES:-}" ]; then
   binary="$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
-  grep -qaF "$TSUBURU_RELEASES" "$binary" || {
+  grep -qaF -e "$TSUBURU_RELEASES" "$binary" || {
     echo "The app does not know where it was published from: $TSUBURU_RELEASES"
     echo "is not in $binary."
     exit 1
