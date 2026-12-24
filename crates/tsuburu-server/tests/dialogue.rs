@@ -568,9 +568,43 @@ async fn a_work_in_a_language_with_no_recognition_data_says_so() {
     grinder.recognise_read_page(46, 1, vec![1, 2, 3].into(), "spanish").await;
 
     let said = grinder.status().await.last_error.expect("the failure is recorded");
-    assert!(said.contains("page 2 of 46"), "names the page: {said}");
+    assert!(said.contains("page 2 of 46 (spanish)"), "names the page and language: {said}");
     assert!(said.contains("recognition data for spa is not installed"), "says why: {said}");
     assert!(store.text(46).unwrap().is_none());
+}
+
+/// Every page of such a work would fail the same way, so the sweep stops
+/// taking pages at the first one instead of downloading the whole gallery.
+#[tokio::test]
+async fn the_sweep_stops_taking_pages_once_the_language_has_no_recognition_data() {
+    const PAGES: u16 = 200;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let grinder = Grinder::new(
+        fetcher,
+        Config { scheme: "http".into(), ltn_domain: "127.0.0.1:9".into(), ..Config::default() },
+        store,
+        Arc::new(NoSpanish),
+    );
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    let downloader = tokio::spawn(async move {
+        let mut sent = 0u16;
+        for page in 0..PAGES {
+            if tx.send((page, vec![1, 2, 3])).await.is_err() {
+                break;
+            }
+            sent += 1;
+        }
+        sent
+    });
+
+    let said = grinder.recognise(&mut rx).await.unwrap_err();
+    drop(rx);
+    let sent = downloader.await.unwrap();
+    assert!(said.contains("recognition data for spa is not installed"), "says why: {said}");
+    assert!(sent < PAGES, "every page was taken: {sent}");
 }
 
 /// While meaning search is hidden, no page text leaves for a pack server a

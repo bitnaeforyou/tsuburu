@@ -20,6 +20,11 @@ use tsuburu_hitomi::Fetcher;
 use tsuburu_hitomi::{Config, Sort, nozomi};
 use tsuburu_ocr::{Ocr, OcrError, reading_order};
 
+/// How long the sweep waits before trying a language again whose
+/// recognition data was missing. A queued gallery is left queued meanwhile,
+/// so installing the data later loses nothing.
+const MISSING_LANGUAGE_PAUSE: Duration = Duration::from_secs(10 * 60);
+
 /// Vision saturates the Neural Engine; more than this just queues.
 const OCR_WORKERS: usize = 3;
 /// Pages of a work being read that are recognised at once. Reading has to
@@ -114,6 +119,54 @@ impl Reported {
     }
 }
 
+/// A sweep language this system had no recognition data for, and when that
+/// was found.
+#[derive(Debug)]
+struct MissingSweep {
+    language: String,
+    since: Instant,
+}
+
+impl MissingSweep {
+    /// True while the sweep should leave `language` alone.
+    fn holds_back(&self, language: &str, now: Instant) -> bool {
+        self.language == language && now.duration_since(self.since) < MISSING_LANGUAGE_PAUSE
+    }
+}
+
+/// Recognised pages and failures, gathered as recognition tasks finish.
+#[derive(Debug, Default)]
+struct Tally {
+    pages: Vec<PageText>,
+    failures: usize,
+    why: Option<String>,
+}
+
+type Recognised = (u16, Result<Vec<String>, OcrError>);
+
+impl Tally {
+    /// Counts one finished task. Returns the error when it says the
+    /// language has no recognition data, which every other page would
+    /// repeat.
+    fn add(&mut self, joined: Result<Recognised, tokio::task::JoinError>) -> Option<OcrError> {
+        match joined {
+            Ok((page, Ok(lines))) => self.pages.push(PageText { page, lines }),
+            Ok((_, Err(err @ OcrError::MissingLanguage(_)))) => return Some(err),
+            Ok((page, Err(err))) => {
+                self.failures += 1;
+                self.why.get_or_insert_with(|| err.to_string());
+                tracing::debug!(page, %err, "page recognition failed");
+            }
+            Err(err) => {
+                self.failures += 1;
+                self.why.get_or_insert_with(|| err.to_string());
+                tracing::debug!(%err, "recognition task panicked");
+            }
+        }
+        None
+    }
+}
+
 pub struct Grinder {
     fetcher: Arc<HttpFetcher>,
     cfg: Config,
@@ -140,8 +193,11 @@ pub struct Grinder {
     /// a port chosen at the time, so the address in the settings - which is
     /// there for a reader who runs their own - cannot name it.
     running_model: std::sync::RwLock<Option<Arc<tsuburu_embed::runner::Runner>>>,
-    /// Languages found to have no recognition data on this system.
-    missing_languages: Reported,
+    /// Missing-recognition-data messages already logged.
+    reported_missing: Reported,
+    /// Set when the sweep stopped for want of recognition data, so it waits
+    /// instead of failing every queued gallery in turn.
+    missing_sweep: std::sync::Mutex<Option<MissingSweep>>,
 }
 
 impl Grinder {
@@ -184,7 +240,8 @@ impl Grinder {
             refill_cursor: RwLock::new(0),
             import: std::sync::Mutex::new(None),
             running_model: std::sync::RwLock::new(None),
-            missing_languages: Reported::default(),
+            reported_missing: Reported::default(),
+            missing_sweep: std::sync::Mutex::new(None),
         }
     }
 
@@ -296,7 +353,7 @@ impl Grinder {
             Ok(Err(err @ OcrError::MissingLanguage(_))) => {
                 self.report_missing_language(&err, language);
                 self.status.write().await.last_error =
-                    Some(format!("page {} of {gallery}: {err}", page + 1));
+                    Some(format!("page {} of {gallery} ({language}): {err}", page + 1));
             }
             Ok(Err(err)) => {
                 tracing::debug!(gallery, page, %err, "read page recognition failed");
@@ -428,6 +485,12 @@ impl Grinder {
             }
             self.status.write().await.running = true;
 
+            let language = self.settings.read().await.language.clone();
+            if self.sweep_held_back(&language) {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                continue;
+            }
+
             let next = match self.store.next_pending() {
                 Ok(next) => next,
                 Err(err) => {
@@ -498,7 +561,7 @@ impl Grinder {
 
     /// Logs missing recognition data the first time a language runs into it.
     fn report_missing_language(&self, err: &OcrError, language: &str) {
-        if self.missing_languages.first(&err.to_string()) {
+        if self.reported_missing.first(&err.to_string()) {
             tracing::warn!(language, "{err}; works in this language are not indexed");
         }
     }
@@ -517,6 +580,7 @@ impl Grinder {
             status.current_title = None;
         }
 
+        let language = self.settings.read().await.language.clone();
         let result = self.process_inner(id).await;
         let elapsed = started.elapsed().as_secs_f32().max(0.001);
 
@@ -537,6 +601,12 @@ impl Grinder {
                     };
                     status.last_error = None;
                 }
+            }
+            Err(err) if self.sweep_held_back(&language) => {
+                let minutes = MISSING_LANGUAGE_PAUSE.as_secs() / 60;
+                self.status.write().await.last_error = Some(format!(
+                    "gallery {id} ({language}): {err}; trying again in {minutes} minutes"
+                ));
             }
             Err(err) => {
                 tracing::warn!(id, %err, "gallery failed");
@@ -652,7 +722,15 @@ impl Grinder {
     ) -> Result<Vec<PageText>, String> {
         let limiter = Arc::new(Semaphore::new(OCR_WORKERS));
         let mut tasks = tokio::task::JoinSet::new();
+        let mut tally = Tally::default();
         while let Some((page, bytes)) = rx.recv().await {
+            // Results are looked at while pages still arrive, so a language
+            // with no recognition data stops the download at once.
+            while let Some(joined) = tasks.try_join_next() {
+                if let Some(err) = tally.add(joined) {
+                    return Err(self.stop_for_missing_language(rx, &err, language));
+                }
+            }
             let permit = Arc::clone(&limiter).acquire_owned().await.map_err(|e| e.to_string())?;
             let ocr = Arc::clone(&ocr);
             tasks.spawn_blocking(move || {
@@ -666,27 +744,12 @@ impl Grinder {
         }
 
         let ocr_started = Instant::now();
-        let mut pages = Vec::new();
-        let mut failures = 0usize;
-        let mut why: Option<String> = None;
         while let Some(joined) = tasks.join_next().await {
-            match joined {
-                Ok((page, Ok(lines))) => pages.push(PageText { page, lines }),
-                Ok((page, Err(err))) => {
-                    failures += 1;
-                    why.get_or_insert_with(|| err.to_string());
-                    if matches!(err, OcrError::MissingLanguage(_)) {
-                        self.report_missing_language(&err, language);
-                    }
-                    tracing::debug!(page, %err, "page recognition failed");
-                }
-                Err(err) => {
-                    failures += 1;
-                    why.get_or_insert_with(|| err.to_string());
-                    tracing::debug!(%err, "recognition task panicked");
-                }
+            if let Some(err) = tally.add(joined) {
+                return Err(self.stop_for_missing_language(rx, &err, language));
             }
         }
+        let Tally { mut pages, failures, why } = tally;
         tracing::debug!(
             ms = ocr_started.elapsed().as_millis() as u64,
             pages = pages.len(),
@@ -701,6 +764,28 @@ impl Grinder {
         }
         pages.sort_by_key(|p| p.page);
         Ok(pages)
+    }
+
+    /// Stops taking pages and holds the sweep back in `language` for a while.
+    fn stop_for_missing_language(
+        &self,
+        rx: &mut mpsc::Receiver<(u16, Vec<u8>)>,
+        err: &OcrError,
+        language: &str,
+    ) -> String {
+        rx.close();
+        self.report_missing_language(err, language);
+        *self.missing_sweep.lock().expect("missing sweep lock poisoned") =
+            Some(MissingSweep { language: language.to_string(), since: Instant::now() });
+        err.to_string()
+    }
+
+    fn sweep_held_back(&self, language: &str) -> bool {
+        self.missing_sweep
+            .lock()
+            .expect("missing sweep lock poisoned")
+            .as_ref()
+            .is_some_and(|missing| missing.holds_back(language, Instant::now()))
     }
 
     /// Fraction of the most popular galleries that are indexed, so the
@@ -771,11 +856,23 @@ mod tests {
     /// A reader paging through a work in a language with no recognition data
     /// hears about it once, not once a page.
     #[test]
-    fn missing_recognition_data_is_reported_once_per_language() {
+    fn a_message_is_logged_the_first_time_only() {
         let reported = Reported::default();
         assert!(reported.first("recognition data for spa is not installed"));
         assert!(!reported.first("recognition data for spa is not installed"));
         assert!(reported.first("recognition data for fra is not installed"));
+    }
+
+    /// The sweep waits a while in a language it has no data for, then
+    /// tries again, and is not held back in any other language.
+    #[test]
+    fn the_sweep_waits_only_in_the_language_it_could_not_read() {
+        let since = Instant::now();
+        let missing = MissingSweep { language: "spanish".into(), since };
+        let soon = since + Duration::from_secs(60);
+        assert!(missing.holds_back("spanish", soon));
+        assert!(!missing.holds_back("korean", soon));
+        assert!(!missing.holds_back("spanish", since + MISSING_LANGUAGE_PAUSE));
     }
 
     #[test]
