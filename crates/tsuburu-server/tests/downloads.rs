@@ -16,13 +16,13 @@ use tsuburu_server::{AppState, router};
 use wiremock::matchers::{method, path as path_matcher};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const HASH: &str = "637a35d9d5a892a8b86b97fe9b42e5cf49b8edd6685f7e1baf8f3b361f6cd3e2";
+const HASH: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed53e2";
 
 fn gallery_js(title: &str, tag: &str) -> String {
     format!(
         r#"var galleryinfo = {{"title":"{title}","type":"manga","language":"korean",
         "tags":[{{"tag":"{tag}","female":"1","male":""}}],
-        "artists":[{{"artist":"keso"}}],
+        "artists":[{{"artist":"pallomi"}}],
         "files":[{{"hash":"{HASH}","name":"001.jpg","width":100,"height":200,"hasavif":1}}]}};"#
     )
 }
@@ -101,7 +101,7 @@ fn ids(body: &serde_json::Value) -> Vec<i64> {
 async fn until_filled(app: &axum::Router) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let (_, body) = call(app, "GET", "/api/downloads/search?q=keso").await;
+        let (_, body) = call(app, "GET", "/api/downloads/search?q=pallomi").await;
         if body["filling"] == false {
             return body;
         }
@@ -136,7 +136,7 @@ async fn a_started_download_keeps_the_gallerys_tags() {
         panic!("the gallery's tags were not stored");
     };
     assert_eq!(tags.tags, vec!["female:glasses"]);
-    assert_eq!(tags.artists, vec!["keso"]);
+    assert_eq!(tags.artists, vec!["pallomi"]);
 }
 
 #[tokio::test]
@@ -175,7 +175,7 @@ async fn older_downloads_get_their_tags_from_the_snapshot_then_from_hitomi() {
     meta.upsert(&tsuburu_meta::Work {
         id: 3,
         title: "Third".into(),
-        artists: vec!["keso".into()],
+        artists: vec!["pallomi".into()],
         tags: vec!["female:glasses".into()],
         ..tsuburu_meta::Work::default()
     })
@@ -286,7 +286,7 @@ async fn a_failure_stops_the_fill_in(failing: ResponseTemplate) {
     }
     let app = app(hitomi_at(&server), &downloads, None);
 
-    let (_, body) = call(&app, "GET", "/api/downloads/search?q=keso").await;
+    let (_, body) = call(&app, "GET", "/api/downloads/search?q=pallomi").await;
     assert_eq!(body["filling"], true);
     let body = until_filled(&app).await;
     assert_eq!(body["untagged"], 5, "gallery 1 and the four queued behind it");
@@ -295,7 +295,7 @@ async fn a_failure_stops_the_fill_in(failing: ResponseTemplate) {
     }
 
     let before = server.received_requests().await.unwrap().len();
-    let (_, body) = call(&app, "GET", "/api/downloads/search?q=keso").await;
+    let (_, body) = call(&app, "GET", "/api/downloads/search?q=pallomi").await;
     assert_eq!(body["filling"], false);
     assert_eq!(server.received_requests().await.unwrap().len(), before, "not run twice");
 }

@@ -2327,21 +2327,21 @@ mod tests {
     #[test]
     fn artists_are_followed_case_insensitively_and_listed_newest_first() {
         let (store, _dir) = store();
-        assert!(!store.follows_artist("Keso").unwrap());
-        assert!(store.follow_artist("Keso").unwrap());
+        assert!(!store.follows_artist("Pallomi").unwrap());
+        assert!(store.follow_artist("Pallomi").unwrap());
         std::thread::sleep(std::time::Duration::from_millis(2));
-        store.follow_artist("borusiti").unwrap();
-        assert!(store.follows_artist("keso").unwrap(), "the spelling varies by upload");
+        store.follow_artist("quenrow").unwrap();
+        assert!(store.follows_artist("pallomi").unwrap(), "the spelling varies by upload");
 
-        assert_eq!(store.followed_artists().unwrap(), vec!["borusiti", "keso"]);
+        assert_eq!(store.followed_artists().unwrap(), vec!["quenrow", "pallomi"]);
 
         // Following again must not reorder what the user has arranged.
-        store.follow_artist("keso").unwrap();
-        assert_eq!(store.followed_artists().unwrap(), vec!["borusiti", "keso"]);
+        store.follow_artist("pallomi").unwrap();
+        assert_eq!(store.followed_artists().unwrap(), vec!["quenrow", "pallomi"]);
 
-        assert!(store.unfollow_artist("KESO").unwrap());
-        assert_eq!(store.followed_artists().unwrap(), vec!["borusiti"]);
-        assert!(!store.unfollow_artist("keso").unwrap());
+        assert!(store.unfollow_artist("PALLOMI").unwrap());
+        assert_eq!(store.followed_artists().unwrap(), vec!["quenrow"]);
+        assert!(!store.unfollow_artist("pallomi").unwrap());
     }
 
     #[test]

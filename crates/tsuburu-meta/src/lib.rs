@@ -134,7 +134,7 @@ impl Work {
     }
 }
 
-/// What to look for. Terms are namespaced (`tag:glasses`, `artist:keso`);
+/// What to look for. Terms are namespaced (`tag:glasses`, `artist:pallomi`);
 /// a bare word is tried in every namespace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MetaQuery {
@@ -405,7 +405,7 @@ impl MetaStore {
 
     /// Names in the snapshot that contain `typed`, with what they are.
     ///
-    /// The index is keyed `artist:keso`, `series:blue archive` and so on, so
+    /// The index is keyed `artist:pallomi`, `series:blue archive` and so on, so
     /// a reader who imported a snapshot can be offered every name hitomi has
     /// rather than only the ones they happen to have seen.
     pub fn named_like(&self, typed: &str, limit: usize) -> Vec<(String, String)> {
@@ -620,18 +620,25 @@ mod tests {
                 vec![
                     work(
                         1,
-                        "Drip Coffee | 드립 커피→프롬♡유",
-                        "borusiti",
-                        &["female:big breasts"],
+                        "Quiet Kettle | 조용한 주전자→다시♡봄",
+                        "quenrow",
+                        &["female:ponytail"],
                         "korean",
                         "manga",
                     ),
-                    work(2, "Emma Chuui", "keso", &["female:glasses"], "japanese", "doujinshi"),
+                    work(
+                        2,
+                        "Mind the Lamp",
+                        "pallomi",
+                        &["female:glasses"],
+                        "japanese",
+                        "doujinshi",
+                    ),
                     work(
                         3,
-                        "Maison Inkaku | 메종음핵",
-                        "keso",
-                        &["female:glasses", "female:big breasts"],
+                        "Sea Garden | 바다정원",
+                        "pallomi",
+                        &["female:glasses", "female:ponytail"],
                         "korean",
                         "manga",
                     ),
@@ -668,7 +675,7 @@ mod tests {
         let (store, _d) = seeded();
         assert_eq!(store.count().unwrap(), 3);
         let w = store.work(3).unwrap().unwrap();
-        assert_eq!(w.artists, vec!["keso"]);
+        assert_eq!(w.artists, vec!["pallomi"]);
         assert_eq!(store.works(&[1, 99, 2]).unwrap().len(), 2);
     }
 
@@ -677,26 +684,26 @@ mod tests {
     #[test]
     fn re_importing_a_work_drops_the_tags_it_lost() {
         let (store, _dir) = store();
-        let before = work(1, "제목", "keso", &["glasses"], "korean", "doujinshi");
+        let before = work(1, "제목", "pallomi", &["glasses"], "korean", "doujinshi");
         store.import_works(vec![before], 16, |_| {}).unwrap();
 
-        let after = work(1, "제목", "keso", &["bondage"], "korean", "doujinshi");
+        let after = work(1, "제목", "pallomi", &["umbrella"], "korean", "doujinshi");
         store.import_works(vec![after], 16, |_| {}).unwrap();
 
         let gone = MetaQuery { terms: vec!["glasses".into()], ..MetaQuery::default() };
         assert_eq!(store.search(&gone, 0, 10).unwrap().total, 0);
-        let kept = MetaQuery { terms: vec!["bondage".into()], ..MetaQuery::default() };
+        let kept = MetaQuery { terms: vec!["umbrella".into()], ..MetaQuery::default() };
         assert_eq!(store.search(&kept, 0, 10).unwrap().total, 1);
     }
 
     #[test]
     fn terms_intersect_and_filters_apply() {
         let (store, _d) = seeded();
-        let q = MetaQuery { terms: vec!["artist:keso".into()], ..MetaQuery::default() };
+        let q = MetaQuery { terms: vec!["artist:pallomi".into()], ..MetaQuery::default() };
         assert_eq!(store.search(&q, 0, 10).unwrap().ids, vec![3, 2]);
 
         let q = MetaQuery {
-            terms: vec!["keso".into(), "female:big breasts".into()],
+            terms: vec!["pallomi".into(), "female:ponytail".into()],
             ..MetaQuery::default()
         };
         assert_eq!(store.search(&q, 0, 10).unwrap().ids, vec![3]);
@@ -713,7 +720,7 @@ mod tests {
     fn explicit_tag_terms_also_cover_gendered_variants() {
         let (store, _d) = seeded();
         let q = MetaQuery {
-            terms: vec!["tag:glasses".into(), "artist:keso".into()],
+            terms: vec!["tag:glasses".into(), "artist:pallomi".into()],
             ..MetaQuery::default()
         };
         assert_eq!(store.search(&q, 0, 10).unwrap().ids, vec![3, 2]);
@@ -722,7 +729,7 @@ mod tests {
     #[test]
     fn bare_terms_search_every_namespace() {
         let (store, _d) = seeded();
-        let q = MetaQuery { terms: vec!["borusiti".into()], ..MetaQuery::default() };
+        let q = MetaQuery { terms: vec!["quenrow".into()], ..MetaQuery::default() };
         assert_eq!(store.search(&q, 0, 10).unwrap().ids, vec![1]);
     }
 
@@ -731,7 +738,7 @@ mod tests {
         let (store, _d) = store();
         store
             .import_works(
-                vec![work(9, "wa Ore dake?! Sono 2", "someone", &[], "japanese", "manga")],
+                vec![work(9, "una Bella tomorrow 2", "someone", &[], "japanese", "manga")],
                 10,
                 |_| {},
             )
@@ -742,17 +749,17 @@ mod tests {
                 .unwrap()
                 .ids
         };
-        assert!(hit("keso").is_empty(), "a run of two words must not form a match");
-        assert_eq!(hit("dake"), vec![9]);
+        assert!(hit("llato").is_empty(), "a run of two words must not form a match");
+        assert_eq!(hit("bella"), vec![9]);
     }
 
     #[test]
     fn korean_titles_match_regardless_of_spacing() {
         let (store, _d) = seeded();
-        let q = MetaQuery { title: Some("메종 음핵".into()), ..MetaQuery::default() };
+        let q = MetaQuery { title: Some("바다 정원".into()), ..MetaQuery::default() };
         assert_eq!(store.search(&q, 0, 10).unwrap().ids, vec![3]);
         let q = MetaQuery {
-            title: Some("드립커피".into()),
+            title: Some("조용한주전자".into()),
             kind: Some("manga".into()),
             ..MetaQuery::default()
         };

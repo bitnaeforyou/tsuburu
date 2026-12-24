@@ -75,7 +75,7 @@ describe('the file', () => {
   })
 
   test('reads back exactly as it was written', () => {
-    const made = pack([work(1), work(2)], ['himura', 'mitsumi'], [read(3, 7)], ['korean', 'yuri'])
+    const made = pack([work(1), work(2)], ['tessaly', 'orrinel'], [read(3, 7)], ['korean', 'yuri'])
     expect(unpack(JSON.stringify(made))).toEqual(made)
     expect(made.tsuburu).toBe(VERSION)
   })
@@ -84,7 +84,7 @@ describe('the file', () => {
 describe('gathering a backup', () => {
   const sources = {
     favorites: async () => ({ items: [work(1)] }),
-    artists: async () => [{ name: 'himura' }],
+    artists: async () => [{ name: 'tessaly' }],
     history: async () => ({ items: [read(3, 7)] }),
     traces: async () => ({ searches: ['korean'] }),
   }
@@ -92,7 +92,7 @@ describe('gathering a backup', () => {
   test('holds everything that could be read', async () => {
     const { backup, historyLeftOut } = await gather(sources)
     expect(backup.favorites).toEqual([work(1)])
-    expect(backup.artists).toEqual(['himura'])
+    expect(backup.artists).toEqual(['tessaly'])
     expect(backup.history).toEqual([read(3, 7)])
     expect(backup.searches).toEqual(['korean'])
     expect(historyLeftOut).toBe(false)
@@ -114,7 +114,7 @@ describe('gathering a backup', () => {
       history: () => Promise.reject(new Error('reading history (history.redb): unavailable')),
     })
     expect(backup.favorites).toEqual([work(1)])
-    expect(backup.artists).toEqual(['himura'])
+    expect(backup.artists).toEqual(['tessaly'])
     expect(backup.history).toEqual([])
     expect(historyLeftOut).toBe(true)
   })
@@ -172,14 +172,14 @@ describe('a file that is not one', () => {
       JSON.stringify({
         tsuburu: VERSION,
         favorites: [work(1), { title: 'no id' }, null, 7],
-        artists: ['himura', '', 3, null],
+        artists: ['tessaly', '', 3, null],
         history: [read(2, -5), { id: 3 }],
         searches: ['korean', '', 4, null],
       }),
     )
     expect(damaged.searches).toEqual(['korean'])
     expect(damaged.favorites.map((f) => f.id)).toEqual([1])
-    expect(damaged.artists).toEqual(['himura'])
+    expect(damaged.artists).toEqual(['tessaly'])
     expect(damaged.history.map((h) => [h.id, h.last_page])).toEqual([
       [2, 0],
       [3, 0],
@@ -191,13 +191,13 @@ describe('putting it back', () => {
   test('asks for every favorite, artist and page', async () => {
     const into = fake()
     const result = await restore(
-      pack([work(1), work(2)], ['himura'], [read(3, 7), read(4, 0)]),
+      pack([work(1), work(2)], ['tessaly'], [read(3, 7), read(4, 0)]),
       into,
     )
 
     expect(result).toEqual({ done: 5, failed: 0 })
     expect(into.calls.sort()).toEqual(
-      ['favorite:1', 'favorite:2', 'follow:himura', 'progress:3:7', 'progress:4:0'].sort(),
+      ['favorite:1', 'favorite:2', 'follow:tessaly', 'progress:3:7', 'progress:4:0'].sort(),
     )
   })
 

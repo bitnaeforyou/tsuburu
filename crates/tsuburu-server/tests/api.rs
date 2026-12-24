@@ -15,7 +15,7 @@ use tsuburu_server::{AppState, router};
 use wiremock::matchers::{method, path as path_matcher};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const HASH: &str = "637a35d9d5a892a8b86b97fe9b42e5cf49b8edd6685f7e1baf8f3b361f6cd3e2";
+const HASH: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed53e2";
 const VERSION: &str = "1788594832";
 
 /// 검색어 하나만 담은 리프 노드. 포맷은 스펙 부록 A를 따른다.

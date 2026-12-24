@@ -909,10 +909,10 @@ mod card_tests {
 
     #[test]
     fn keeps_the_names_and_drops_what_is_not_one() {
-        assert_eq!(named(vec!["keso".into()]), vec!["keso".to_string()]);
+        assert_eq!(named(vec!["pallomi".into()]), vec!["pallomi".to_string()]);
         assert!(named(vec!["N/A".into()]).is_empty());
         assert!(named(vec!["n/a".into(), "  ".into()]).is_empty());
-        assert_eq!(named(vec!["N/A".into(), "keso".into()]), vec!["keso".to_string()]);
+        assert_eq!(named(vec!["N/A".into(), "pallomi".into()]), vec!["pallomi".to_string()]);
     }
 
     #[test]

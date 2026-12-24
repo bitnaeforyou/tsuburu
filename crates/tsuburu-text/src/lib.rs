@@ -49,8 +49,8 @@ pub fn codes_into(text: &str, out: &mut Vec<u8>) {
 ///
 /// Dropping every space lets a Korean query match regardless of spacing,
 /// which is what Korean needs. Latin words are not so forgiving: with spaces
-/// gone, the title `...ore dake?! Sono 2` contains `kesono`, and a search for
-/// the artist `keso` matched it. A separator is emitted where a run of spaces
+/// gone, the title `...Bella tomorrow 2` contains `llato`, and a search for
+/// the artist `llato` matched it. A separator is emitted where a run of spaces
 /// touches ASCII on either side, so Latin words stay apart while Hangul keeps
 /// running together.
 pub fn codes_bounded(text: &str) -> Vec<u8> {
@@ -198,20 +198,20 @@ mod tests {
 
     #[test]
     fn bounded_codes_keep_latin_words_apart() {
-        // `ore dake?! Sono 2` used to read as `oredakesono2`, so searching
-        // for the artist `keso` matched it.
-        let title = codes_bounded("wa Ore dake?! Sono 2");
-        assert!(memchr(&title, &codes_bounded("keso")).is_none());
-        assert!(memchr(&title, &codes_bounded("dake")).is_some());
-        assert!(memchr(&title, &codes_bounded("sono 2")).is_some());
+        // `Bella tomorrow 2` used to read as `bellatomorrow2`, so searching
+        // for the artist `llato` matched it.
+        let title = codes_bounded("una Bella tomorrow 2");
+        assert!(memchr(&title, &codes_bounded("llato")).is_none());
+        assert!(memchr(&title, &codes_bounded("bella")).is_some());
+        assert!(memchr(&title, &codes_bounded("tomorrow 2")).is_some());
     }
 
     #[test]
     fn bounded_codes_still_ignore_korean_spacing() {
-        let title = codes_bounded("Maison Inkaku | 메종 음핵");
-        assert!(memchr(&title, &codes_bounded("메종음핵")).is_some());
-        assert!(memchr(&title, &codes_bounded("메종 음핵")).is_some());
-        assert!(memchr(&title, &codes_bounded("inkaku")).is_some());
+        let title = codes_bounded("Sea Garden | 바다 정원");
+        assert!(memchr(&title, &codes_bounded("바다정원")).is_some());
+        assert!(memchr(&title, &codes_bounded("바다 정원")).is_some());
+        assert!(memchr(&title, &codes_bounded("garden")).is_some());
     }
 
     /// Naive substring search, enough for these tests.

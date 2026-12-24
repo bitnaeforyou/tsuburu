@@ -581,7 +581,7 @@ describe('the work being indexed', () => {
   // A block body loses its leading whitespace, so the separator before the
   // title has to stay in an expression for the line to read as it did.
   test.each(['en', 'ko', 'ja'] as const)('keeps the spaced dash before the title in %s', async (locale) => {
-    const title = '친구에게 고백하는 이야기'
+    const title = '자리표시 제목'
     i18n.set(locale)
     indexing.status = indexingStatus(title)
     try {
@@ -596,7 +596,7 @@ describe('the work being indexed', () => {
   })
 
   test.each([
-    { title: '친구에게 고백하는 이야기', tag: 'ko' },
+    { title: '자리표시 제목', tag: 'ko' },
     { title: 'プレースホルダーの題', tag: 'ja' },
     { title: 'A placeholder title', tag: null },
   ])('marks a title in $tag', async ({ title, tag }) => {

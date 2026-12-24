@@ -38,7 +38,7 @@ struct RawTag {
     male: serde_json::Value,
 }
 
-/// `[{"artist": "keso", "url": "..."}]` and its siblings all carry the name
+/// `[{"artist": "pallomi", "url": "..."}]` and its siblings all carry the name
 /// under a different key, so each list gets its own shape.
 #[derive(Debug, Clone, Deserialize)]
 struct RawArtist {
@@ -176,8 +176,8 @@ mod tests {
     fn parses_real_gallery_info() {
         let body = include_str!("../tests/fixtures/gallery.js");
         let g = parse_gallery_info(body).unwrap();
-        assert_eq!(g.artists, vec!["umanosuke"]);
-        assert!(g.series.contains(&"code geass".to_string()));
+        assert_eq!(g.artists, vec!["fernlow"]);
+        assert!(g.series.contains(&"paper comets".to_string()));
         assert!(g.groups.is_empty(), "the field is null, not an empty list");
         assert!(!g.files.is_empty());
         assert_eq!(g.files[0].hash.len(), 64);

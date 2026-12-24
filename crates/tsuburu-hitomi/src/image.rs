@@ -228,7 +228,7 @@ mod tests {
         GalleryFile { hash: hash.into(), name: "001.jpg".into(), width: 1, height: 1, hasavif }
     }
 
-    const HASH: &str = "637a35d9d5a892a8b86b97fe9b42e5cf49b8edd6685f7e1baf8f3b361f6cd3e2";
+    const HASH: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed53e2";
 
     /// 2026-09-07 이후의 형태: 기본이 0, 나열된 것이 1.
     const CURRENT: &str = "gg = { m: function(g) {\nvar o = 0;\nswitch (g) {\ncase 574:\n\

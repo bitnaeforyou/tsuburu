@@ -621,10 +621,10 @@ mod tests {
             title: Some(title.into()),
             tagged: Tagged::Known(Tags {
                 tags: tags.iter().map(|t| t.to_string()).collect(),
-                artists: vec!["keso".into()],
+                artists: vec!["pallomi".into()],
                 groups: vec!["circle ab".into()],
-                series: vec!["blue archive".into()],
-                characters: vec!["yuuka hayase".into()],
+                series: vec!["lantern archive".into()],
+                characters: vec!["mira tamsin".into()],
             }),
         }
     }
@@ -647,10 +647,10 @@ mod tests {
         ];
         assert_eq!(found("female:glasses", &works), vec![1]);
         assert_eq!(found("tag:glasses", &works), vec![2], "tag: reads the plain tag only");
-        assert_eq!(found("artist:keso", &works), vec![1, 2, 3]);
-        assert_eq!(found("artist:kes", &works), Vec::<i32>::new());
-        assert_eq!(found("series:blue_archive", &works), vec![1, 2, 3]);
-        assert_eq!(found("character:yuuka_hayase group:circle_ab", &works), vec![1, 2, 3]);
+        assert_eq!(found("artist:pallomi", &works), vec![1, 2, 3]);
+        assert_eq!(found("artist:pallo", &works), Vec::<i32>::new());
+        assert_eq!(found("series:lantern_archive", &works), vec![1, 2, 3]);
+        assert_eq!(found("character:mira_tamsin group:circle_ab", &works), vec![1, 2, 3]);
     }
 
     #[test]
@@ -685,7 +685,7 @@ mod tests {
         assert_eq!(found("archive -big_breasts", &works), vec![1, 2, 3], "bare words keep _");
         assert_eq!(found("archive -female:big_breasts", &works), vec![2]);
         assert_eq!(found("archive -tag:glasses", &works), vec![1]);
-        assert_eq!(found("archive -artist:keso", &works), Vec::<i32>::new());
+        assert_eq!(found("archive -artist:pallomi", &works), Vec::<i32>::new());
     }
 
     #[test]

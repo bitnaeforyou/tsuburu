@@ -311,10 +311,10 @@ mod tests {
         let url = |term: &str| cfg.term_list_url(term, "all");
         assert!(url("female:blowjob").unwrap().ends_with("/tag/female:blowjob-all.nozomi"));
         assert!(url("male:blowjob").unwrap().ends_with("/tag/male:blowjob-all.nozomi"));
-        assert!(url("artist:keso").unwrap().ends_with("/artist/keso-all.nozomi"));
-        assert!(url("series:blue_archive").unwrap().ends_with("/series/blue%20archive-all.nozomi"));
-        assert!(url("group:bluemage").unwrap().ends_with("/group/bluemage-all.nozomi"));
-        assert!(url("character:asuna").unwrap().ends_with("/character/asuna-all.nozomi"));
+        assert!(url("artist:pallomi").unwrap().ends_with("/artist/pallomi-all.nozomi"));
+        assert!(url("series:paper_comets").unwrap().ends_with("/series/paper%20comets-all.nozomi"));
+        assert!(url("group:inkmoth").unwrap().ends_with("/group/inkmoth-all.nozomi"));
+        assert!(url("character:corin").unwrap().ends_with("/character/corin-all.nozomi"));
     }
 
     #[test]

@@ -805,24 +805,24 @@ mod artifact_meta {
         fn parses_a_row() {
             let fields = [
                 "777000777",
-                "Drip Coffee | 드립 커피",
+                "Quiet Kettle | 조용한 주전자",
                 "manga",
                 "korean",
-                "|borusiti|",
+                "|quenrow|",
                 "",
                 "",
                 "",
-                "|female:big breasts|digital|",
+                "|female:glasses|digital|",
                 "2026-07-04 15:47:00",
                 "40",
                 "1",
-                "//tn.gold-usergeneratedcontent.net/webpbigtn/a/30/753fff08a7c5c60af802a94e56128c4c3cd40791e719ae1c4fa3e89f5526e30a.webp",
+                "//tn.gold-usergeneratedcontent.net/webpbigtn/a/30/ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12.webp",
             ];
             let record = fields.join(std::str::from_utf8(&[FIELD]).unwrap());
             let w = parse_row(record.as_bytes()).unwrap();
             assert_eq!(w.id, 777000777);
-            assert_eq!(w.artists, vec!["borusiti"]);
-            assert_eq!(w.tags, vec!["female:big breasts", "digital"]);
+            assert_eq!(w.artists, vec!["quenrow"]);
+            assert_eq!(w.tags, vec!["female:glasses", "digital"]);
             assert_eq!(w.pages, 40);
             assert!(w.exists);
             assert_eq!(w.thumbnail_hash.as_deref().map(|h| h.len()), Some(64));

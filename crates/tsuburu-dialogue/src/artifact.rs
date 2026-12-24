@@ -232,11 +232,11 @@ mod tests {
 
     #[test]
     fn parses_a_record() {
-        let bytes = record(777000777, &[1, 2, 3], "싫어\nBorusiti");
+        let bytes = record(777000777, &[1, 2, 3], "안녕\nQuenrow");
         let chunk = parse_record(&bytes).unwrap();
         assert_eq!(chunk.work_id, 777000777);
         assert_eq!(chunk.pages, vec![1, 2, 3]);
-        assert_eq!(chunk.text, "싫어\nBorusiti");
+        assert_eq!(chunk.text, "안녕\nQuenrow");
         assert!(parse_record(&bytes[..bytes.len() - 1]).is_err());
     }
 
