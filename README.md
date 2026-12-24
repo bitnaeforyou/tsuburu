@@ -113,6 +113,8 @@ of them warns once, the first time only:
   does not run on Android; the published dialogue corpus still searches.
 
   <img src="docs/images/install-android-en.gif" width="480" alt="Android: download anyway, allow from this source, install">
+
+  Optional: to hear of new versions without opening tsuburu, add `https://github.com/bitnaeforyou/tsuburu` to [Obtainium](https://github.com/ImranR98/Obtainium) with the APK filter `tsuburu-.*\.apk$`. Obtainium does not check the release signature that the update in Settings checks.
 - **iPhone** — the `.ipa` is not signed, because that needs a paid Apple
   developer account. Install it with a sideloading tool such as AltStore,
   SideStore or Sideloadly and your own Apple ID; with a free Apple ID the app

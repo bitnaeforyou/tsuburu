@@ -108,6 +108,8 @@ GitHub에서 빌드한 파일은 각각 GitHub에 있는 이 프로젝트의 릴
   Android에서는 대사 인식이 돌지 않지만, 공개된 대사 코퍼스로 검색하는 것은 됩니다.
 
   <img src="docs/images/install-android-ko.gif" width="480" alt="Android: 무시하고 다운로드, 이 출처 허용, 설치">
+
+  선택 사항: tsuburu를 열지 않고도 새 버전 소식을 받고 싶다면 [Obtainium](https://github.com/ImranR98/Obtainium)에 `https://github.com/bitnaeforyou/tsuburu`를 APK 필터 `tsuburu-.*\.apk$`로 추가하세요. Obtainium은 설정 탭의 업데이트가 확인하는 릴리스 서명은 확인하지 않습니다.
 - **iPhone** — `.ipa`는 서명되어 있지 않습니다. 서명에는 유료 Apple 개발자
   계정이 필요하기 때문입니다. AltStore, SideStore, Sideloadly 같은 사이드로딩
   도구와 본인 Apple ID로 설치하세요. 무료 Apple ID라면 7일마다 다시 서명해야
