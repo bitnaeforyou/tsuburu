@@ -2400,6 +2400,7 @@ dependencies = [
  "tsuburu-server",
  "tsuburu-store",
  "tsuburu-update",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

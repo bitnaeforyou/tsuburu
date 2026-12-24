@@ -5,6 +5,8 @@ use tsuburu_fetch::{FetchConfig, HttpFetcher};
 use tsuburu_hitomi::Config;
 use tsuburu_server::guard::AllowedHosts;
 
+mod console;
+
 #[derive(Parser)]
 #[command(name = "tsuburu", version, about = "A lightweight hitomi search client")]
 struct Cli {
@@ -358,14 +360,25 @@ async fn serve(
 
     let url = url_for(addr);
 
-    println!("tsuburu is running at {url}");
+    // A console window to close is what makes quitting from Settings safe
+    // to offer: nobody is left without a way to start it again.
+    if reach == tsuburu_server::guard::Reach::ThisMachine {
+        state.quit.offer();
+    }
+
+    let banner = console::banner(
+        console::Language::of_this_machine(),
+        &url,
+        console::Output::of_stdout(),
+        reach,
+    );
+    let _title = console::show(&banner);
     if reach == tsuburu_server::guard::Reach::Network {
         println!("listening on {addr} - anything that can reach this machine can open it");
         println!("{}", names_line(&allowed_hosts));
     } else if !allowed_hosts.is_empty() {
         println!("--allow-host and {ALLOW_HOSTS_ENV} change nothing on loopback; ignoring them");
     }
-    println!("press ctrl+c to stop");
 
     if !no_open && let Err(err) = open::that_detached(&url) {
         // 브라우저를 못 여는 것은 치명적이지 않다. 주소를 이미 출력했다.
@@ -373,7 +386,7 @@ async fn serve(
     }
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(stop_signal())
+        .with_graceful_shutdown(stop_asked(Arc::clone(&state)))
         .await
         .context("the server stopped unexpectedly")?;
 
@@ -381,6 +394,14 @@ async fn serve(
         grinder.shutdown();
     }
     Ok(())
+}
+
+/// Ctrl-C, TERM, or Quit pressed in Settings.
+async fn stop_asked(state: std::sync::Arc<tsuburu_server::AppState>) {
+    tokio::select! {
+        () = stop_signal() => {}
+        () = state.quit.asked() => {}
+    }
 }
 
 /// Ctrl-C, or the TERM a process manager sends.
