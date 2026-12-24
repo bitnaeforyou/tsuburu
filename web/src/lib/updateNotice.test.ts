@@ -128,6 +128,52 @@ describe('watchForUpdate', () => {
     expect(server.asked).toBe(2)
   })
 
+  test('the extra question is asked once per start, not once per screen', async () => {
+    const notice = await fresh()
+    server.answers = [{ state: 'check_failed', reason: 'network' }]
+    notice.watchForUpdate()
+    await vi.advanceTimersByTimeAsync(notice.UPDATE_RETRY_MS * 2)
+    expect(server.asked).toBe(2)
+    notice.watchForUpdate()
+    await vi.advanceTimersByTimeAsync(notice.UPDATE_RETRY_MS * 10)
+    expect(server.asked).toBe(3)
+  })
+
+  test('a screen that goes away takes its pending question with it', async () => {
+    const notice = await fresh()
+    server.answers = [{ state: 'checking' }]
+    const stop = notice.watchForUpdate()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(server.asked).toBe(1)
+    stop()
+    await vi.advanceTimersByTimeAsync(notice.UPDATE_POLL_MS * 10)
+    expect(server.asked).toBe(1)
+  })
+
+  test('an extra question cancelled with its screen is still asked by the next one', async () => {
+    const notice = await fresh()
+    server.answers = [{ state: 'check_failed', reason: 'network' }]
+    const stop = notice.watchForUpdate()
+    await vi.advanceTimersByTimeAsync(0)
+    stop()
+    await vi.advanceTimersByTimeAsync(notice.UPDATE_RETRY_MS * 2)
+    expect(server.asked).toBe(1)
+    notice.watchForUpdate()
+    await vi.advanceTimersByTimeAsync(notice.UPDATE_RETRY_MS * 2)
+    expect(server.asked).toBe(3)
+  })
+
+  test('the watch goes on while another screen still shows the dot', async () => {
+    const notice = await fresh()
+    server.answers = [{ state: 'checking' }, { state: 'checking' }, { state: 'current' }]
+    const stopFirst = notice.watchForUpdate()
+    notice.watchForUpdate()
+    await vi.advanceTimersByTimeAsync(0)
+    stopFirst()
+    await vi.advanceTimersByTimeAsync(notice.UPDATE_POLL_MS * 10)
+    expect(server.asked).toBe(3)
+  })
+
   test('the retry still being out is waited for, and then it stops', async () => {
     const notice = await fresh()
     server.answers = [
