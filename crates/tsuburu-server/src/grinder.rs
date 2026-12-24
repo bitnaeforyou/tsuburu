@@ -20,10 +20,12 @@ use tsuburu_hitomi::Fetcher;
 use tsuburu_hitomi::{Config, Sort, nozomi};
 use tsuburu_ocr::{Ocr, OcrError, reading_order};
 
-/// How long the sweep waits before trying a language again whose
-/// recognition data was missing. A queued gallery is left queued meanwhile,
-/// so installing the data later loses nothing.
-const MISSING_LANGUAGE_PAUSE: Duration = Duration::from_secs(10 * 60);
+/// How often a sweep waiting for recognition data asks the engine again.
+///
+/// Asking costs no request (tesseract re-lists its models at most once a
+/// minute), so data installed while tsuburu runs is picked up within about a
+/// minute and the queued gallery loses nothing.
+const HOLD_RECHECK: Duration = Duration::from_secs(30);
 
 /// Vision saturates the Neural Engine; more than this just queues.
 const OCR_WORKERS: usize = 3;
@@ -119,18 +121,66 @@ impl Reported {
     }
 }
 
-/// A sweep language this system had no recognition data for, and when that
-/// was found.
+/// Why one gallery of the sweep was not indexed.
 #[derive(Debug)]
-struct MissingSweep {
-    language: String,
-    since: Instant,
+enum GalleryError {
+    /// No page in the sweep language can be read on this system.
+    Unreadable {
+        language: String,
+        err: OcrError,
+    },
+    Failed(String),
 }
 
-impl MissingSweep {
-    /// True while the sweep should leave `language` alone.
-    fn holds_back(&self, language: &str, now: Instant) -> bool {
-        self.language == language && now.duration_since(self.since) < MISSING_LANGUAGE_PAUSE
+impl From<String> for GalleryError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl std::fmt::Display for GalleryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable { err, .. } => write!(f, "{err}"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+/// What became of one gallery the sweep took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Processed {
+    Indexed,
+    /// Recorded as failed and taken off the queue.
+    Failed,
+    /// Left queued: the sweep language has no recognition data here.
+    Held,
+}
+
+/// What `process` does about a gallery that was not indexed.
+#[derive(Debug, PartialEq, Eq)]
+enum Setback {
+    /// Leave the gallery queued and show `status`; nothing is logged per
+    /// gallery, since the missing data is logged once per language.
+    Hold { status: String },
+    /// Record `reason` against the gallery and show `status`.
+    Fail { reason: String, status: String },
+}
+
+/// Decides from the error alone, so a settings change while the gallery was
+/// being fetched cannot turn a missing-data stop into a recorded failure.
+fn setback(id: i32, err: GalleryError) -> Setback {
+    match err {
+        GalleryError::Unreadable { language, err } => Setback::Hold {
+            status: format!(
+                "gallery {id} ({language}): {err}; install it or switch the sweep off. \
+                 The sweep goes on by itself once it is installed"
+            ),
+        },
+        GalleryError::Failed(reason) => {
+            let status = format!("gallery {id}: {reason}");
+            Setback::Fail { reason, status }
+        }
     }
 }
 
@@ -195,9 +245,6 @@ pub struct Grinder {
     running_model: std::sync::RwLock<Option<Arc<tsuburu_embed::runner::Runner>>>,
     /// Missing-recognition-data messages already logged.
     reported_missing: Reported,
-    /// Set when the sweep stopped for want of recognition data, so it waits
-    /// instead of failing every queued gallery in turn.
-    missing_sweep: std::sync::Mutex<Option<MissingSweep>>,
 }
 
 impl Grinder {
@@ -241,7 +288,6 @@ impl Grinder {
             import: std::sync::Mutex::new(None),
             running_model: std::sync::RwLock::new(None),
             reported_missing: Reported::default(),
-            missing_sweep: std::sync::Mutex::new(None),
         }
     }
 
@@ -485,12 +531,6 @@ impl Grinder {
             }
             self.status.write().await.running = true;
 
-            let language = self.settings.read().await.language.clone();
-            if self.sweep_held_back(&language) {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                continue;
-            }
-
             let next = match self.store.next_pending() {
                 Ok(next) => next,
                 Err(err) => {
@@ -501,7 +541,13 @@ impl Grinder {
             };
 
             match next {
-                Some(id) => self.process(id).await,
+                // A held gallery stays at the head of the queue, and the next
+                // try asks the engine again before any request.
+                Some(id) => {
+                    if self.process(id).await == Processed::Held {
+                        tokio::time::sleep(HOLD_RECHECK).await;
+                    }
+                }
                 None => match self.refill().await {
                     Ok(0) => tokio::time::sleep(Duration::from_secs(30)).await,
                     Ok(_) => {}
@@ -572,7 +618,10 @@ impl Grinder {
     }
 
     /// Downloads and recognises one gallery, then commits it.
-    pub async fn process(&self, id: i32) {
+    ///
+    /// A gallery in a language with no recognition data here is left queued,
+    /// and that is found out before any request is made.
+    pub async fn process(&self, id: i32) -> Processed {
         let started = Instant::now();
         {
             let mut status = self.status.write().await;
@@ -581,10 +630,10 @@ impl Grinder {
         }
 
         let language = self.settings.read().await.language.clone();
-        let result = self.process_inner(id).await;
+        let result = self.process_inner(id, &language).await;
         let elapsed = started.elapsed().as_secs_f32().max(0.001);
 
-        match result {
+        let processed = match result {
             Ok(pages) => {
                 let count = pages.len() as u64;
                 if let Err(err) = self.store.complete(id, &pages) {
@@ -601,28 +650,40 @@ impl Grinder {
                     };
                     status.last_error = None;
                 }
+                Processed::Indexed
             }
-            Err(err) if self.sweep_held_back(&language) => {
-                let minutes = MISSING_LANGUAGE_PAUSE.as_secs() / 60;
-                self.status.write().await.last_error = Some(format!(
-                    "gallery {id} ({language}): {err}; trying again in {minutes} minutes"
-                ));
-            }
-            Err(err) => {
-                tracing::warn!(id, %err, "gallery failed");
-                if let Err(store_err) = self.store.fail(id, &err) {
-                    self.note_error(format!("could not record failure for {id}: {store_err}"))
-                        .await;
+            Err(err) => match setback(id, err) {
+                Setback::Hold { status } => {
+                    self.status.write().await.last_error = Some(status);
+                    Processed::Held
                 }
-                self.status.write().await.last_error = Some(format!("gallery {id}: {err}"));
-            }
-        }
+                Setback::Fail { reason, status } => {
+                    tracing::warn!(id, err = %reason, "gallery failed");
+                    if let Err(store_err) = self.store.fail(id, &reason) {
+                        self.note_error(format!("could not record failure for {id}: {store_err}"))
+                            .await;
+                    }
+                    self.status.write().await.last_error = Some(status);
+                    Processed::Failed
+                }
+            },
+        };
 
         self.status.write().await.current = None;
+        processed
     }
 
-    async fn process_inner(&self, id: i32) -> Result<Vec<PageText>, String> {
+    async fn process_inner(&self, id: i32, language: &str) -> Result<Vec<PageText>, GalleryError> {
         let started = Instant::now();
+        let ocr = self.ocr_for(language).await;
+        let probe = Arc::clone(&ocr);
+        if let Some(err) = tokio::task::spawn_blocking(move || probe.unreadable())
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            self.report_missing_language(&err, language);
+            return Err(GalleryError::Unreadable { language: language.to_string(), err });
+        }
         let gallery = tsuburu_hitomi::fetch_gallery(self.fetcher.as_ref(), &self.cfg, id)
             .await
             .map_err(|e| e.to_string())?;
@@ -657,6 +718,9 @@ impl Grinder {
             let mut inflight = tokio::task::JoinSet::new();
             let mut remaining = urls.into_iter();
             loop {
+                if tx.is_closed() {
+                    break;
+                }
                 while inflight.len() < DOWNLOAD_WORKERS {
                     let Some((page, url)) = remaining.next() else { break };
                     let fetcher = Arc::clone(&fetcher);
@@ -695,9 +759,7 @@ impl Grinder {
             }
         });
 
-        let language = self.settings.read().await.language.clone();
-        let ocr = self.ocr_for(&language).await;
-        let pages = self.recognise_with(&mut rx, ocr, &language).await;
+        let pages = self.recognise_with(&mut rx, ocr, language).await;
         downloader.await.map_err(|e| e.to_string())?;
         tracing::debug!(id, ms = started.elapsed().as_millis() as u64, "gallery recognised");
         pages
@@ -711,7 +773,7 @@ impl Grinder {
     ) -> Result<Vec<PageText>, String> {
         let ocr = Arc::clone(&*self.ocr.read().await);
         let language = self.ocr_language.read().await.clone();
-        self.recognise_with(rx, ocr, &language).await
+        self.recognise_with(rx, ocr, &language).await.map_err(|err| err.to_string())
     }
 
     async fn recognise_with(
@@ -719,7 +781,7 @@ impl Grinder {
         rx: &mut mpsc::Receiver<(u16, Vec<u8>)>,
         ocr: Arc<dyn Ocr>,
         language: &str,
-    ) -> Result<Vec<PageText>, String> {
+    ) -> Result<Vec<PageText>, GalleryError> {
         let limiter = Arc::new(Semaphore::new(OCR_WORKERS));
         let mut tasks = tokio::task::JoinSet::new();
         let mut tally = Tally::default();
@@ -728,7 +790,7 @@ impl Grinder {
             // with no recognition data stops the download at once.
             while let Some(joined) = tasks.try_join_next() {
                 if let Some(err) = tally.add(joined) {
-                    return Err(self.stop_for_missing_language(rx, &err, language));
+                    return Err(self.stop_for_missing_language(rx, err, language));
                 }
             }
             let permit = Arc::clone(&limiter).acquire_owned().await.map_err(|e| e.to_string())?;
@@ -746,7 +808,7 @@ impl Grinder {
         let ocr_started = Instant::now();
         while let Some(joined) = tasks.join_next().await {
             if let Some(err) = tally.add(joined) {
-                return Err(self.stop_for_missing_language(rx, &err, language));
+                return Err(self.stop_for_missing_language(rx, err, language));
             }
         }
         let Tally { mut pages, failures, why } = tally;
@@ -757,35 +819,27 @@ impl Grinder {
             "recognition drained"
         );
         if pages.is_empty() {
-            return Err(match why {
+            return Err(GalleryError::Failed(match why {
                 Some(why) => format!("no page could be recognised ({failures} failures): {why}"),
                 None => format!("no page could be recognised ({failures} failures)"),
-            });
+            }));
         }
         pages.sort_by_key(|p| p.page);
         Ok(pages)
     }
 
-    /// Stops taking pages and holds the sweep back in `language` for a while.
+    /// Stops taking pages, since none in `language` can be read.
     fn stop_for_missing_language(
         &self,
         rx: &mut mpsc::Receiver<(u16, Vec<u8>)>,
-        err: &OcrError,
+        err: OcrError,
         language: &str,
-    ) -> String {
+    ) -> GalleryError {
+        // Closing, not just returning: the sweep still holds `rx` while it
+        // awaits the downloader, which would otherwise wait on a full channel.
         rx.close();
-        self.report_missing_language(err, language);
-        *self.missing_sweep.lock().expect("missing sweep lock poisoned") =
-            Some(MissingSweep { language: language.to_string(), since: Instant::now() });
-        err.to_string()
-    }
-
-    fn sweep_held_back(&self, language: &str) -> bool {
-        self.missing_sweep
-            .lock()
-            .expect("missing sweep lock poisoned")
-            .as_ref()
-            .is_some_and(|missing| missing.holds_back(language, Instant::now()))
+        self.report_missing_language(&err, language);
+        GalleryError::Unreadable { language: language.to_string(), err }
     }
 
     /// Fraction of the most popular galleries that are indexed, so the
@@ -863,16 +917,35 @@ mod tests {
         assert!(reported.first("recognition data for fra is not installed"));
     }
 
-    /// The sweep waits a while in a language it has no data for, then
-    /// tries again, and is not held back in any other language.
+    /// A language with no recognition data leaves the gallery queued and
+    /// tells the reader what to do, with no countdown to go stale.
     #[test]
-    fn the_sweep_waits_only_in_the_language_it_could_not_read() {
-        let since = Instant::now();
-        let missing = MissingSweep { language: "spanish".into(), since };
-        let soon = since + Duration::from_secs(60);
-        assert!(missing.holds_back("spanish", soon));
-        assert!(!missing.holds_back("korean", soon));
-        assert!(!missing.holds_back("spanish", since + MISSING_LANGUAGE_PAUSE));
+    fn missing_recognition_data_holds_the_gallery_instead_of_failing_it() {
+        let err = GalleryError::Unreadable {
+            language: "spanish".into(),
+            err: OcrError::MissingLanguage(vec!["spa".into()]),
+        };
+        let Setback::Hold { status } = setback(46, err) else {
+            panic!("a missing-data stop must not be recorded as a failure");
+        };
+        assert_eq!(
+            status,
+            "gallery 46 (spanish): recognition data for spa is not installed; install it or \
+             switch the sweep off. The sweep goes on by itself once it is installed"
+        );
+    }
+
+    /// Any other error is recorded against the gallery, in its own words.
+    #[test]
+    fn any_other_error_fails_the_gallery() {
+        let err = GalleryError::Failed("no page could be recognised (3 failures)".into());
+        assert_eq!(
+            setback(46, err),
+            Setback::Fail {
+                reason: "no page could be recognised (3 failures)".into(),
+                status: "gallery 46: no page could be recognised (3 failures)".into(),
+            }
+        );
     }
 
     #[test]

@@ -545,6 +545,10 @@ impl tsuburu_ocr::Ocr for NoSpanish {
         Err(tsuburu_ocr::OcrError::MissingLanguage(vec!["spa".into()]))
     }
 
+    fn unreadable(&self) -> Option<tsuburu_ocr::OcrError> {
+        Some(tsuburu_ocr::OcrError::MissingLanguage(vec!["spa".into()]))
+    }
+
     fn name(&self) -> &'static str {
         "no-spanish"
     }
@@ -601,10 +605,50 @@ async fn the_sweep_stops_taking_pages_once_the_language_has_no_recognition_data(
     });
 
     let said = grinder.recognise(&mut rx).await.unwrap_err();
-    drop(rx);
-    let sent = downloader.await.unwrap();
+    // `rx` stays alive, as it does in the sweep while the downloader is
+    // awaited, so only closing the channel can release the sender.
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(5), downloader)
+        .await
+        .expect("the sender is released while the receiver is still held")
+        .unwrap();
     assert!(said.contains("recognition data for spa is not installed"), "says why: {said}");
-    assert!(sent < PAGES, "every page was taken: {sent}");
+    assert!(sent < PAGES / 4, "the stop came late: {sent} of {PAGES} pages taken");
+    drop(rx);
+}
+
+/// A queued gallery in a language with no recognition data stays queued,
+/// and finding that out costs no request: the grinder here points at a dead
+/// address, so a fetch would fail the gallery instead.
+#[tokio::test]
+async fn a_sweep_gallery_waits_for_recognition_data_without_the_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let grinder = Grinder::new(
+        fetcher,
+        Config { scheme: "http".into(), ltn_domain: "127.0.0.1:9".into(), ..Config::default() },
+        Arc::clone(&store),
+        Arc::new(NoSpanish),
+    );
+    let settings = tsuburu_server::grinder::GrinderSettings {
+        language: "spanish".into(),
+        ..grinder.settings().await
+    };
+    grinder.update_settings(settings).await;
+    store.enqueue(&[46], Priority::Background).unwrap();
+
+    let processed = grinder.process(46).await;
+
+    assert_eq!(processed, tsuburu_server::grinder::Processed::Held);
+    assert_eq!(store.next_pending().unwrap(), Some(46), "the gallery stays queued");
+    let job = store.job(46).unwrap().expect("the job is still recorded");
+    assert_eq!(job.status, tsuburu_dialogue::store::Status::Pending, "not marked failed");
+    let said = grinder.status().await.last_error.expect("the reason is shown");
+    assert!(said.contains("gallery 46 (spanish)"), "names the gallery and language: {said}");
+    assert!(said.contains("recognition data for spa is not installed"), "says why: {said}");
+    assert!(said.contains("install"), "says what to do: {said}");
+    assert!(said.contains("switch the sweep off"), "says what to do: {said}");
+    assert!(!said.contains("minutes"), "no countdown: {said}");
 }
 
 /// While meaning search is hidden, no page text leaves for a pack server a
