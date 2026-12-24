@@ -15,11 +15,10 @@ pub mod runner;
 
 /// Whether meaning search is offered at all.
 ///
-/// Hidden with its code kept: the benchmark in
-/// `docs/plans/meaning-search-bench.md` found its answers not good enough to
-/// put in front of a reader. While this is false the server does not resume a
-/// model a reader once switched on, and neither the background sweep nor
-/// phrase search sends any text to an embedder, built-in or saved. Flip it
+/// Hidden with its code kept: a benchmark of it found its answers not good
+/// enough to put in front of a reader. While this is false the server does not
+/// resume a model a reader once switched on, and neither the background sweep
+/// nor phrase search sends any text to an embedder, built-in or saved. Flip it
 /// together with `meaningSearchOffered` in `web/src/lib/meaning.ts`.
 pub const MEANING_SEARCH_OFFERED: bool = false;
 
