@@ -355,12 +355,12 @@ told about **Esc**.
 
 A published copy knows which release it came from, because the workflow that
 built it told it — the source names nobody. It asks once when it starts whether
-there is a newer one, and if there is, the Settings tab says so. It can be
-turned off in Settings, and a found update also shows as a dot on the
-Settings tab. One press
-fetches the build for this computer and puts it where the running one is,
-moving the old one aside first rather than writing over it; on the platform
-that will not delete a running program, the leftover is swept up next time.
+there is a newer one, and if there is, the Settings tab says so. That check
+can be turned off in Settings, and a found update also shows as a dot on the
+Settings tab. One press fetches the build for this computer and puts it where
+the running one is, moving the old one aside first rather than writing over
+it; on the platform that will not delete a running program, the leftover is
+swept up next time.
 Then it says to start tsuburu again.
 
 Nothing is fetched or replaced without being pressed. A copy built from a
