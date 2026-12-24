@@ -123,7 +123,7 @@ release_commit() {
 # commit it checks, or one line added to the list in a later commit would let a
 # mirror tree through that nobody built here. Changing the set takes an edit to
 # this script, and a tag whose list says otherwise is refused.
-mirror_hidden_paths=(CLAUDE.md .claude/ docs/context/ docs/plans/ paseo.json)
+mirror_hidden_paths=(CLAUDE.md .claude/ docs/context/ docs/plans/ docs/superpowers/ paseo.json)
 hidden_paths_file=.github/mirror-hidden-paths
 
 # Succeeds if the commit $tag points at carries $hidden_paths_file, which marks
