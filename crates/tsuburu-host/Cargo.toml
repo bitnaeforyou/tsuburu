@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-tracing = { workspace = true }
 serde = { workspace = true }
 
 # The iOS half is UIKit, which Rust cannot reach, so it is a small
