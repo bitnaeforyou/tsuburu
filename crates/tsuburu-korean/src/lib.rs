@@ -471,8 +471,8 @@ mod tests {
 
     #[test]
     fn keeps_an_unknown_word_as_typed() {
-        let terms = translate(&dictionary(), "시와스노오키나");
-        assert_eq!(terms[0].used, "시와스노오키나");
+        let terms = translate(&dictionary(), "모르바엘리노스");
+        assert_eq!(terms[0].used, "모르바엘리노스");
         assert!(!terms[0].translated, "the UI must be able to say why this found nothing");
     }
 

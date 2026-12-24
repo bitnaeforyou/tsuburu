@@ -675,13 +675,13 @@ async fn untranslatable_terms_are_reported_as_such() {
     let server = hitomi_stub().await;
     let (status, body) = get_json(
         app(&server),
-        "/api/search?q=%EC%8B%9C%EC%99%80%EC%8A%A4%EB%85%B8%EC%98%A4%ED%82%A4%EB%82%98",
+        "/api/search?q=%EB%AA%A8%EB%A5%B4%EB%B0%94%EC%97%98%EB%A6%AC%EB%85%B8%EC%8A%A4",
     )
     .await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["terms"][0]["translated"], false);
-    assert_eq!(body["terms"][0]["used"], "시와스노오키나");
+    assert_eq!(body["terms"][0]["used"], "모르바엘리노스");
 }
 
 #[tokio::test]
