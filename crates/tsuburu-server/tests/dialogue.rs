@@ -419,7 +419,7 @@ async fn a_downloaded_work_opens_and_reads_with_hitomi_unreachable() {
 async fn a_gallery_that_was_never_downloaded_still_reports_the_network_failure() {
     let dir = tempfile::tempdir().unwrap();
     let downloads = open_downloads(&dir);
-    let (status, body) = call(app_over(&downloads), "GET", "/api/gallery/12345", None).await;
+    let (status, body) = call(app_over(&downloads), "GET", "/api/gallery/777000345", None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "network");
 }

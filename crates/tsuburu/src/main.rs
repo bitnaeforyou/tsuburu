@@ -782,7 +782,7 @@ mod artifact_meta {
         era * 146_097 + doe - 719_468
     }
 
-    /// `//tn.gold-usergeneratedcontent.net/webpbigtn/a/30/<64 hex>.webp` -> hash
+    /// `//tn.gold-usergeneratedcontent.net/webpbigtn/2/b1/<64 hex>.webp` -> hash
     fn thumbnail_hash(url: &str) -> Option<String> {
         let name = url.rsplit('/').next()?;
         let stem = name.split('.').next()?;
@@ -795,7 +795,7 @@ mod artifact_meta {
 
         #[test]
         fn parses_both_date_forms() {
-            assert_eq!(parse_published("2026-07-04 15:47:00"), Some(1_783_180_020));
+            assert_eq!(parse_published("2026-03-14 09:26:00"), Some(1_773_480_360));
             // 633309743400000000 ticks = 2007-11-18 10:39:00 UTC
             assert_eq!(parse_published("633309743400000000"), Some(1_195_377_540));
             assert_eq!(parse_published(""), None);
@@ -813,17 +813,17 @@ mod artifact_meta {
                 "",
                 "",
                 "|female:glasses|digital|",
-                "2026-07-04 15:47:00",
-                "40",
+                "2026-03-14 09:26:00",
+                "36",
                 "1",
-                "//tn.gold-usergeneratedcontent.net/webpbigtn/a/30/ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12.webp",
+                "//tn.gold-usergeneratedcontent.net/webpbigtn/2/b1/ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12.webp",
             ];
             let record = fields.join(std::str::from_utf8(&[FIELD]).unwrap());
             let w = parse_row(record.as_bytes()).unwrap();
             assert_eq!(w.id, 777000777);
             assert_eq!(w.artists, vec!["quenrow"]);
             assert_eq!(w.tags, vec!["female:glasses", "digital"]);
-            assert_eq!(w.pages, 40);
+            assert_eq!(w.pages, 36);
             assert!(w.exists);
             assert_eq!(w.thumbnail_hash.as_deref().map(|h| h.len()), Some(64));
         }

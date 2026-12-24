@@ -314,7 +314,7 @@ mod tests {
         assert!(url("artist:pallomi").unwrap().ends_with("/artist/pallomi-all.nozomi"));
         assert!(url("series:paper_comets").unwrap().ends_with("/series/paper%20comets-all.nozomi"));
         assert!(url("group:inkmoth").unwrap().ends_with("/group/inkmoth-all.nozomi"));
-        assert!(url("character:corin").unwrap().ends_with("/character/corin-all.nozomi"));
+        assert!(url("character:zeltrin").unwrap().ends_with("/character/zeltrin-all.nozomi"));
     }
 
     #[test]
