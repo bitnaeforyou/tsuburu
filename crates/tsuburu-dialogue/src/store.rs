@@ -713,11 +713,14 @@ impl DialogueStore {
                     }
                     None => {}
                 }
-                // Text kept beside a record that will not parse may be what
-                // the reader read, and the share export and "delete what I
-                // read" go by this flag: unknown counts as the reader's.
-                let from_reading =
-                    found.is_unreadable() && texts.get(id).map_err(db_err)?.is_some();
+                // The share export and "delete what I read" go by this flag,
+                // and the text stays while the work waits. Text beside a
+                // record that will not parse may be the reader's, so unknown
+                // counts as theirs.
+                let from_reading = match found.record() {
+                    Some(job) => job.from_reading,
+                    None => found.is_unreadable() && texts.get(id).map_err(db_err)?.is_some(),
+                };
                 let record = JobRecord {
                     status: Status::Pending,
                     priority,
@@ -823,11 +826,12 @@ impl DialogueStore {
                 .map(|j| (j.priority, j.added_at))
                 .unwrap_or((Priority::Background, now_millis()));
             queue.remove((priority.key(), added_at, id)).map_err(db_err)?;
-            // A failure leaves any stored text in place, and text kept beside
-            // a record that would not parse counts as the reader's.
-            let keeps_unknown_text = previous.is_unreadable()
-                && text.is_none()
-                && texts.get(id).map_err(db_err)?.is_some();
+            // Text stored beside a record that would not parse may be the
+            // reader's, and nothing proves it is not, so the work stays
+            // theirs whatever this writes: a work the reader read must never
+            // reach the background-only share export.
+            let held_unknown_text =
+                previous.is_unreadable() && texts.get(id).map_err(db_err)?.is_some();
 
             let record = JobRecord {
                 status,
@@ -839,7 +843,7 @@ impl DialogueStore {
                 error: error.map(str::to_string),
                 source: source.map(str::to_string),
                 from_reading: from_reading
-                    || keeps_unknown_text
+                    || held_unknown_text
                     || previous.record().is_some_and(|j| j.from_reading),
             };
             jobs.insert(id, serde_json::to_string(&record)?.as_str()).map_err(db_err)?;
@@ -962,11 +966,9 @@ impl DialogueStore {
                 // imported or swept must not make the whole record something
                 // "delete what I read" would throw away; a record the sweep
                 // only queued or failed on holds no text, so it does not count.
-                // Text beside a record that would not parse may be the
-                // reader's, so it counts as theirs: that keeps it out of the
-                // share export and lets "delete what I read" remove it.
-                let collected_by_reading =
-                    if before == 0 { from_reading } else { previous.is_unreadable() };
+                // Text beside a record that would not parse is counted as the
+                // reader's by `finish_within`.
+                let collected_by_reading = from_reading && before == 0;
                 let encoded = Encoded::from_pages(&merged);
                 let lines: usize = merged.iter().map(|p| p.lines.len()).sum();
                 Self::finish_within(
@@ -1053,12 +1055,10 @@ impl DialogueStore {
             let mut queue = tx.open_table(QUEUE).map_err(db_err)?;
             let mut texts = tx.open_table(TEXT).map_err(db_err)?;
             let mut codes = tx.open_table(CODES).map_err(db_err)?;
-            let previous: Option<JobRecord> = jobs
-                .get(id)
-                .map_err(db_err)?
-                .map(|v| serde_json::from_str(v.value()))
-                .transpose()?;
-            if let Some(job) = previous.as_ref() {
+            // A damaged record must not keep its work from being deleted;
+            // `readable_job` drops every queue key such a record might hold.
+            let previous = readable_job(&jobs, &mut queue, id)?;
+            if let Some(job) = previous.record() {
                 queue.remove((job.priority.key(), job.added_at, id)).map_err(db_err)?;
             }
             texts.remove(id).map_err(db_err)?;
@@ -1067,7 +1067,7 @@ impl DialogueStore {
             // Vectors are keyed per page, so they go by range.
             let mut vectors = tx.open_table(VECTORS).map_err(db_err)?;
             vectors.retain_in((id, 0)..=(id, u16::MAX), |_, _| false).map_err(db_err)?;
-            previous.is_some()
+            !matches!(previous, FoundJob::Missing)
         };
         tx.commit().map_err(db_err)?;
         self.changed();
@@ -1075,9 +1075,12 @@ impl DialogueStore {
     }
 
     /// Forgets every gallery whose text was read off pages the user opened.
+    ///
+    /// That is every work marked as read, whatever its status (one queued
+    /// again still holds the text reading kept), and every work with text
+    /// whose record will not parse: nothing says it was not read.
     pub fn forget_read(&self) -> Result<usize, DialogueError> {
-        let ids: Vec<i32> =
-            self.stored(true, usize::MAX)?.into_iter().map(|entry| entry.id).collect();
+        let ids = self.read_ids()?;
         let mut gone = 0;
         for id in ids {
             if self.forget(id)? {
@@ -1085,6 +1088,25 @@ impl DialogueStore {
             }
         }
         Ok(gone)
+    }
+
+    fn read_ids(&self) -> Result<Vec<i32>, DialogueError> {
+        let tx = self.db.begin_read().map_err(db_err)?;
+        let jobs = tx.open_table(JOBS).map_err(db_err)?;
+        let texts = tx.open_table(TEXT).map_err(db_err)?;
+        let mut ids = Vec::new();
+        for entry in jobs.iter().map_err(db_err)? {
+            let (key, value) = entry.map_err(db_err)?;
+            let id = key.value();
+            let read = match parsed_job(value.value()) {
+                Some(job) => job.from_reading,
+                None => texts.get(id).map_err(db_err)?.is_some(),
+            };
+            if read {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
     }
 
     /// What this machine is keeping, newest first.
@@ -2016,58 +2038,111 @@ mod tests {
         shards.iter().flat_map(|s| s.entries.iter().map(|e| e.gallery_id)).collect()
     }
 
-    /// Nothing says where the text beside a damaged record came from, so it
-    /// is treated as the reader's: the share export leaves it out and
-    /// "delete what I read" takes it.
-    #[test]
-    fn a_page_read_into_a_work_whose_record_is_unreadable_stays_the_reader_s() {
-        let (store, _dir) = store();
+    /// A work the reader read, whose job record was then damaged.
+    fn read_then_broken() -> (DialogueStore, tempfile::TempDir) {
+        let (store, dir) = store();
         store.merge_pages(7, &[page(0, "처음 읽은 쪽")], true).unwrap();
         break_job(&store, 7);
+        (store, dir)
+    }
 
-        assert_eq!(store.merge_pages(7, &[page(1, "다음 쪽")], true).unwrap(), 1);
-
+    /// Nothing proves the text was not read, so the work is kept out of the
+    /// share export, and "delete what I read" takes it.
+    fn assert_kept_as_read(store: &DialogueStore) {
         let job = store.job(7).unwrap().unwrap();
         assert!(job.from_reading, "{job:?}");
-        assert!(shared_ids(&store).is_empty());
+        assert!(shared_ids(store).is_empty(), "a read work would be shared");
+        assert_eq!(store.forget_read().unwrap(), 1);
+        assert!(store.text(7).unwrap().is_none(), "the read text is still kept");
+    }
+
+    #[test]
+    fn a_page_read_into_a_work_whose_record_is_unreadable_stays_the_reader_s() {
+        let (store, _dir) = read_then_broken();
+        assert_eq!(store.merge_pages(7, &[page(1, "다음 쪽")], true).unwrap(), 1);
+        assert_kept_as_read(&store);
+    }
+
+    #[test]
+    fn queueing_over_an_unreadable_record_keeps_its_text_the_reader_s() {
+        let (store, _dir) = read_then_broken();
+        store.enqueue(&[7], Priority::Background).unwrap();
+        assert_kept_as_read(&store);
+    }
+
+    #[test]
+    fn requeueing_over_an_unreadable_record_keeps_its_text_the_reader_s() {
+        let (store, _dir) = read_then_broken();
+        store.enqueue_with(&[7], Priority::Background, true).unwrap();
+        assert_kept_as_read(&store);
+    }
+
+    #[test]
+    fn a_failure_over_an_unreadable_record_keeps_its_text_the_reader_s() {
+        let (store, _dir) = read_then_broken();
+        store.fail(7, "no page could be recognised").unwrap();
+        assert_kept_as_read(&store);
+    }
+
+    /// The sweep reading every page again does not prove the reader never
+    /// opened the work.
+    #[test]
+    fn a_sweep_finishing_over_an_unreadable_record_keeps_it_the_reader_s() {
+        let (store, _dir) = read_then_broken();
+        store.complete(7, &[page(0, "다시 색인")]).unwrap();
+        assert_kept_as_read(&store);
+    }
+
+    /// An import skips a work that already has text, so the damaged record
+    /// stays; the export refuses rather than guess, and deleting still works.
+    #[test]
+    fn an_import_over_an_unreadable_record_leaves_it_to_be_deleted_as_read() {
+        let (store, _dir) = read_then_broken();
+        let shard = Shard {
+            first_id: 0,
+            last_id: 999,
+            entries: vec![ShardEntry { gallery_id: 7, pages: vec![page(0, "가져온 줄")] }],
+        };
+        assert_eq!(store.import_shard(shard).unwrap().added, 0);
+        assert!(store.export_shards(1000, true).is_err(), "a damaged record was shared");
         assert_eq!(store.forget_read().unwrap(), 1);
         assert!(store.text(7).unwrap().is_none());
     }
 
     #[test]
-    fn queueing_over_an_unreadable_record_keeps_its_text_the_reader_s() {
-        let (store, _dir) = store();
-        store.merge_pages(7, &[page(0, "읽은 쪽")], true).unwrap();
-        break_job(&store, 7);
-
-        store.enqueue(&[7], Priority::Background).unwrap();
-
-        assert!(store.job(7).unwrap().unwrap().from_reading);
-        assert!(shared_ids(&store).is_empty());
+    fn an_unreadable_record_left_alone_is_never_shared_and_is_deleted_as_read() {
+        let (store, _dir) = read_then_broken();
+        assert!(store.export_shards(1000, true).is_err(), "a damaged record was shared");
+        assert_eq!(store.forget_read().unwrap(), 1);
+        assert!(store.text(7).unwrap().is_none());
+        assert!(store.job(7).unwrap().is_none());
     }
 
     #[test]
-    fn a_failure_over_an_unreadable_record_keeps_its_text_the_reader_s() {
-        let (store, _dir) = store();
-        store.merge_pages(7, &[page(0, "읽은 쪽")], true).unwrap();
-        break_job(&store, 7);
-
-        store.fail(7, "no page could be recognised").unwrap();
-
-        assert!(store.job(7).unwrap().unwrap().from_reading);
-        assert!(shared_ids(&store).is_empty());
+    fn one_work_with_an_unreadable_record_can_be_deleted() {
+        let (store, _dir) = read_then_broken();
+        assert!(store.forget(7).unwrap());
+        assert!(store.text(7).unwrap().is_none());
     }
 
-    /// The sweep replacing every page of a damaged work wrote all of its text,
-    /// so the work is the sweep's.
+    /// A read work queued again keeps the text reading kept while it waits,
+    /// so it stays the reader's.
     #[test]
-    fn a_sweep_finishing_over_an_unreadable_record_owns_its_text() {
+    fn requeueing_a_read_work_keeps_it_the_reader_s() {
         let (store, _dir) = store();
-        store.complete(7, &[page(0, "배경 색인")]).unwrap();
-        break_job(&store, 7);
-
+        store.merge_pages(7, &[page(0, "읽은 쪽")], true).unwrap();
+        store.enqueue_with(&[7], Priority::Background, true).unwrap();
         store.complete(7, &[page(0, "다시 색인")]).unwrap();
+        assert_kept_as_read(&store);
+    }
 
+    /// A damaged record with no text beside it holds nothing anyone read.
+    #[test]
+    fn a_sweep_finishing_over_an_unreadable_record_with_no_text_owns_it() {
+        let (store, _dir) = store();
+        store.enqueue(&[7], Priority::Background).unwrap();
+        break_job(&store, 7);
+        store.complete(7, &[page(0, "배경 색인")]).unwrap();
         assert!(!store.job(7).unwrap().unwrap().from_reading);
         assert_eq!(shared_ids(&store), [7]);
     }
