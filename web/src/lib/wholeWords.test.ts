@@ -62,8 +62,9 @@ describe('whole-words is on', () => {
     const screen = render(History)
     await settle()
     await fireEvent.click(screen.getByRole('button', { name: t('history.clear') }))
-    const question = screen.getByText(t('history.confirm'), { exact: false })
-    expect(question.classList.contains('whole-words')).toBe(true)
+    const question = screen.getByText(t('history.confirm'))
+    expect(question.closest('.whole-words')).toBe(question.closest('[role="group"]'))
+    expect(question.closest('.whole-words')).not.toBeNull()
   })
 
   test('the History confirm keeps both answers in a group without the question', async () => {
