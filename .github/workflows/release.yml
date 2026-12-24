@@ -402,13 +402,17 @@ jobs:
 
           | | Download | Then |
           | :-- | :-- | :-- |
-          | **Windows** | `…windows-msvc.zip` | double-click `tsuburu.exe` |
+          | **Windows** | `…windows-msvc.zip` | right-click it, *Extract All* first, then double-click `tsuburu.exe` in the extracted folder |
           | **Mac** (M1 and later) | `…aarch64-apple-darwin.zip` | double-click `Start tsuburu.command` |
           | **Mac** (Intel) | `…x86_64-apple-darwin.zip` | double-click `Start tsuburu.command` |
           | **Linux** | `…linux-gnu.tar.gz` | run `start.sh` |
           | **Docker** | `compose.yaml` | `docker compose pull && docker compose up -d` |
           | **Android** | `tsuburu-….apk` | open it on the phone and allow the install |
           | **iPhone** | `…unsigned.ipa` | sign it yourself, below |
+
+          On Windows and Mac, tsuburu runs in a console window (Terminal on a
+          Mac) that says so. Leave it open: closing it quits tsuburu, as does
+          *Quit tsuburu* in Settings.
 
           These builds are not signed, so each system warns once the first
           time. Windows: *More info → Run anyway*. macOS: try to open
@@ -467,13 +471,17 @@ jobs:
 
           | | 받을 파일 | 그다음 |
           | :-- | :-- | :-- |
-          | **Windows** | `…windows-msvc.zip` | `tsuburu.exe` 더블클릭 |
+          | **Windows** | `…windows-msvc.zip` | 마우스 오른쪽 버튼 › *모두 압축 풀기*를 먼저 하고, 풀린 폴더에서 `tsuburu.exe` 더블클릭 |
           | **Mac** (M1 이상) | `…aarch64-apple-darwin.zip` | `Start tsuburu.command` 더블클릭 |
           | **Mac** (인텔) | `…x86_64-apple-darwin.zip` | `Start tsuburu.command` 더블클릭 |
           | **Linux** | `…linux-gnu.tar.gz` | `start.sh` 실행 |
           | **Docker** | `compose.yaml` | `docker compose pull && docker compose up -d` |
           | **Android** | `tsuburu-….apk` | 폰에서 열고 설치 허용 |
           | **iPhone** | `…unsigned.ipa` | 직접 서명, 아래 참고 |
+
+          Windows와 Mac에서는 tsuburu가 콘솔 창(Mac은 터미널 창)에서 돌고, 창에도
+          그렇게 적힙니다. 창은 열어 두세요. 창을 닫거나 설정의 *tsuburu 끄기*를
+          누르면 tsuburu가 꺼집니다.
 
           코드 서명이 없는 빌드라 처음 한 번 경고가 뜹니다. Windows: *추가
           정보 → 실행*. macOS: `Start tsuburu.command`를 한 번 열어 본 뒤 1시간

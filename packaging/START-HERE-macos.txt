@@ -14,7 +14,9 @@ tsuburu — 시작하기 / Getting started
 3. 브라우저가 열립니다. 안 열리면 주소창에 직접 입력하세요:
    http://127.0.0.1:8420/
 
-끄려면 열려 있는 터미널 창에서 Control-C를 누르거나 창을 닫으세요.
+터미널 창이 tsuburu입니다. 쓰는 동안 열어 두세요.
+끄려면 설정의 "tsuburu 끄기"를 누르거나, 터미널 창을 닫거나,
+그 창에서 Control-C를 누르세요.
 
 설치되는 것은 없습니다. 이 폴더를 지우면 프로그램이 사라집니다.
 
@@ -31,6 +33,8 @@ tsuburu — 시작하기 / Getting started
 
 3. A browser opens. If it does not, go to http://127.0.0.1:8420/
 
-To stop it, press Control-C in the terminal window, or close the window.
+The Terminal window is tsuburu. Leave it open while you use it.
+To stop it, press "Quit tsuburu" in Settings, close the Terminal window,
+or press Control-C in it.
 
 Nothing is installed. Deleting this folder removes the program.
