@@ -25,7 +25,10 @@ export TSUBURU_SIGNING_DIR="$root/keys"
 export STUB="$root/stub"
 mkdir -p "$HOME" "$TSUBURU_SIGNING_DIR" "$root/bin" "$root/fixtures"
 # The checkouts made into git repositories below commit as this, with no
-# configuration from this machine.
+# configuration from this machine, and git acts only on the folder it is
+# pointed at, also when this runs from a git hook that exports GIT_DIR.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=dry-run GIT_AUTHOR_EMAIL=dry-run@stub.invalid
 export GIT_COMMITTER_NAME=dry-run GIT_COMMITTER_EMAIL=dry-run@stub.invalid
 
@@ -77,6 +80,8 @@ cat > "$root/bin/gh" << 'STUB_GH'
 #   $STUB/hide/<name>     left out of the page listing, still named by the release
 #   $STUB/fail-pages      the page listing prints one asset, then gh exits 1
 #   $STUB/fail-pages-from the page listing fails like that from this call on
+#   $STUB/fail-upload     an upload fails: "none" uploads nothing, "first" only
+#                         the first file, "after" both, and gh then exits 1
 set -euo pipefail
 echo "gh $*" >> "$STUB/calls.log"
 mkdir -p "$STUB/assets"
@@ -181,8 +186,17 @@ case "${1:-} ${2:-}" in
     done
     for file in "${files[@]}"; do
       case "$file" in */*) echo "stub gh: uploads a path: $file" >&2; exit 97 ;; esac
-      cp "$file" "$STUB/assets/$(basename "$file")"
     done
+    fail=
+    [ -f "$STUB/fail-upload" ] && fail="$(cat "$STUB/fail-upload")"
+    case "$fail" in
+      none) files=() ;;
+      first) files=("${files[0]}") ;;
+    esac
+    for file in ${files[@]+"${files[@]}"}; do
+      cp "$file" "$STUB/assets/$file"
+    done
+    [ -z "$fail" ] || { echo "stub gh: the upload failed ($fail uploaded)" >&2; exit 1; }
     ;;
   *)
     echo "stub gh: refuses $*" >&2
@@ -408,6 +422,52 @@ age_anchor
 : > "$STUB/calls.log"
 case_run "signing again after that: nothing to upload, anchor untouched" 0 \
   '[ "$(uploads)" -eq 0 ] && grep -q "nothing to upload" "$root/out" && anchor_untouched && anchor_is_release_list' sign
+
+# The upload itself fails: nothing reaches the release, or only the first
+# file, or both do and gh still exits 1. The anchor is written only after an
+# upload that returned, so it never records a pair the release may not hold.
+for fail in none first; do
+  release "$A" "$B"
+  echo "$fail" > "$STUB/fail-upload"
+  case_run "first signing, upload fails ($fail uploaded): stops, no anchor" 1 \
+    '[ "$(uploads)" -eq 1 ] && grep -q "stub gh: the upload failed" "$root/out" && no_anchor && ! grep -q "wrote the signed list" "$root/out"' \
+    sign --first-signing
+  rm "$STUB/fail-upload"
+  case_run "first signing again after that ($fail uploaded): signs and writes the anchor" 0 \
+    '[ "$(uploads)" -eq 2 ] && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B")" ] && release_list_verifies && anchor_is_release_list && prints_commit_steps' \
+    sign --first-signing
+done
+# A later signing: the release and the anchor hold the list of A and B, and C
+# was added.
+added_shard() {
+  release "$A" "$B"
+  put_signed_list "$(expected_list "$A" "$B")
+"
+  anchor_release_list
+  cp "$root/fixtures/$C" "$STUB/assets/$C"
+  age_anchor
+}
+for fail in none first; do
+  added_shard
+  echo "$fail" > "$STUB/fail-upload"
+  case_run "later signing, upload fails ($fail uploaded): stops, anchor untouched" 1 \
+    '[ "$(uploads)" -eq 1 ] && grep -q "stub gh: the upload failed" "$root/out" && anchor_untouched && [ "$(cat "$anchor/SHA256SUMS")" = "$(expected_list "$A" "$B")" ] && ! grep -q "wrote the signed list" "$root/out"' \
+    sign
+  rm "$STUB/fail-upload"
+  case_run "later signing again after that ($fail uploaded): signs and updates the anchor" 0 \
+    '[ "$(uploads)" -eq 2 ] && grep -q "^new: $C" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && release_list_verifies && anchor_is_release_list && prints_commit_steps' \
+    sign
+done
+added_shard
+echo after > "$STUB/fail-upload"
+case_run "upload lands but gh exits 1: stops, anchor untouched" 1 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "stub gh: the upload failed" "$root/out" && anchor_untouched && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && release_list_verifies' \
+  sign
+rm "$STUB/fail-upload"
+: > "$STUB/calls.log"
+case_run "signing again after that: stops at disagree with the adoption steps" 1 \
+  '! shards_fetched && [ "$(uploads)" -eq 0 ] && anchor_untouched && grep -q "disagree" "$root/out" && grep -q -- "-D $root/repo/tools/corpus --clobber" "$root/out" && grep -q "sign-corpus.sh verify stub/corpus" "$root/out" && prints_commit_steps' \
+  sign
 
 # The release carries a list that verifies, but the checkout records none.
 release "$A" "$B"
