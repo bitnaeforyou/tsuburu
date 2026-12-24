@@ -177,6 +177,14 @@ const MEANT_ASKED: usize = 4;
 /// How many candidates one misspelt term contributes to [`MEANT_ASKED`].
 const MEANT_PER_TERM: usize = 2;
 
+/// The longest an empty search waits for hitomi to confirm a candidate.
+///
+/// The empty page was instant before it offered anything, and each length
+/// request may retry for far longer than a reader waits for "no results".
+/// Past this the page comes back with no offer, and nothing half-answered
+/// is written down.
+const MEANT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Fills [`tsuburu_korean::Term::meant`] for the terms whose likely tag
 /// hitomi confirms it keeps, under the namespace typed, with works in it.
 ///
@@ -184,12 +192,13 @@ const MEANT_PER_TERM: usize = 2;
 /// namespace and include series and character names, so offering one
 /// unchecked could send the reader on to a second empty page. A term whose
 /// candidates hitomi does not confirm, or could not be asked about, is
-/// offered nothing.
+/// offered nothing, and so is an excluded term: a tag hitomi does not keep
+/// excludes nothing, so excluding the one it does keep cannot fill the page.
 async fn offer_meant(state: &Arc<AppState>, terms: &mut [tsuburu_korean::Term]) {
     let dictionary = tsuburu_korean::Dictionary::embedded();
     let mut candidates: Vec<(usize, String)> = Vec::new();
     for (at, term) in terms.iter().enumerate() {
-        if term.translated {
+        if term.translated || term.excluded {
             continue;
         }
         for candidate in dictionary.meant(&term.used, MEANT_PER_TERM) {
@@ -207,7 +216,11 @@ async fn offer_meant(state: &Arc<AppState>, terms: &mut [tsuburu_korean::Term]) 
         .collect();
     words.sort_unstable();
     words.dedup();
-    let (under, _) = looked_up(state, &words, &[]).await;
+    let Ok((under, _)) = tokio::time::timeout(MEANT_WAIT, looked_up(state, &words, &[])).await
+    else {
+        tracing::debug!("hitomi did not confirm a did-you-mean tag in time");
+        return;
+    };
 
     for (at, candidate) in candidates {
         let Some((about, word)) = listed_as(&candidate) else { continue };
@@ -425,6 +438,18 @@ fn rank_of(typed: &str, word: &str, shown: &str) -> u8 {
     u8::from(!bare(word).starts_with(typed) && !bare(shown).starts_with(typed))
 }
 
+/// Aborts the tasks it holds when dropped; aborting a finished one does
+/// nothing.
+struct AbortOnDrop(Vec<tokio::task::AbortHandle>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
 /// What hitomi carries each of these under, from what is already written
 /// down, and by asking about the rest.
 async fn looked_up(
@@ -489,6 +514,10 @@ async fn looked_up(
             (format!("{namespace}:{name}"), namespace, works)
         }));
     }
+
+    // A caller that stops waiting, as an empty search does after
+    // [`MEANT_WAIT`], takes the questions still out with it.
+    let _abort = AbortOnDrop(asked.iter().map(tokio::task::JoinHandle::abort_handle).collect());
 
     let mut learned: HashMap<String, Under> = HashMap::new();
     // Words hitomi was asked about and did not answer. "It has none" and

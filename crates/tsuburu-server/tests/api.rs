@@ -368,6 +368,95 @@ async fn a_search_that_found_works_is_offered_nothing() {
     assert!(body["terms"].as_array().unwrap().iter().all(|t| t.get("meant").is_none()), "{body}");
 }
 
+/// An unknown excluded tag excludes nothing, so excluding the one it likely
+/// meant cannot fill an empty page; it is neither offered nor asked about.
+#[tokio::test]
+async fn an_excluded_misspelt_tag_is_offered_nothing() {
+    let server = hitomi_stub().await;
+    mount_name_lists(&server).await;
+    let (status, body) =
+        get_json(app(&server), "/api/search?q=female:zz_no_such_tag_qx%20-female:glases").await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 0, "{body}");
+    assert!(body["terms"].as_array().unwrap().iter().all(|t| t.get("meant").is_none()), "{body}");
+    assert_eq!(requests_about(&server, "glasses").await, 0);
+}
+
+/// How many requests hitomi got for a list whose name holds `word`.
+async fn requests_about(server: &MockServer, word: &str) -> usize {
+    server.received_requests().await.unwrap().iter().filter(|r| r.url.path().contains(word)).count()
+}
+
+fn state_over(server: &MockServer, dir: &tempfile::TempDir) -> Arc<AppState> {
+    let store = tsuburu_store::Store::open(dir.path().join("test.redb")).unwrap();
+    let host = server.uri().trim_start_matches("http://").to_string();
+    let cfg = Config { scheme: "http".into(), ltn_domain: host, ..Config::default() };
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    Arc::new(AppState::with_store(fetcher, cfg, Some(store)))
+}
+
+/// What hitomi said about a candidate is written down, so the same empty
+/// search on a later run asks it nothing at all.
+#[tokio::test]
+async fn a_repeated_empty_search_asks_hitomi_nothing_the_second_time() {
+    let server = hitomi_stub().await;
+    mount_name_lists(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+
+    let state = state_over(&server, &dir);
+    let (_, body) =
+        get_json(router(Arc::clone(&state), Reach::ThisMachine), "/api/search?q=female:glases")
+            .await;
+    assert_eq!(body["terms"][0]["meant"], "female:glasses", "{body}");
+    let first = requests_about(&server, "glasses").await;
+    assert!((1..=3).contains(&first), "one word under three namespaces at most, got {first}");
+    drop(state);
+
+    // A fresh state: nothing is left in the fetcher's memory, only the store.
+    let state = state_over(&server, &dir);
+    let (_, body) =
+        get_json(router(state, Reach::ThisMachine), "/api/search?q=female:glases").await;
+    assert_eq!(body["terms"][0]["meant"], "female:glasses", "{body}");
+    assert_eq!(requests_about(&server, "glasses").await, first);
+}
+
+/// A stalled hitomi does not hold the empty page: past a few seconds it
+/// comes back with no offer, and nothing half-answered is written down.
+#[tokio::test]
+async fn a_stalled_confirmation_offers_nothing_and_writes_nothing_down() {
+    let server = hitomi_stub().await;
+    for list in [
+        "/tag/female:glasses-all.nozomi",
+        "/tag/male:glasses-all.nozomi",
+        "/tag/glasses-all.nozomi",
+    ] {
+        Mock::given(path_matcher(list))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes(nozomi(&[300, 200]))
+                    .set_delay(std::time::Duration::from_secs(60)),
+            )
+            .mount(&server)
+            .await;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_over(&server, &dir);
+
+    let started = std::time::Instant::now();
+    let (status, body) =
+        get_json(router(Arc::clone(&state), Reach::ThisMachine), "/api/search?q=female:glases")
+            .await;
+    let waited = started.elapsed();
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 0, "{body}");
+    assert!(body["terms"][0].get("meant").is_none(), "{body}");
+    assert!(waited < std::time::Duration::from_secs(10), "waited {waited:?}");
+    let written = state.store.as_ref().unwrap().known_words(&["glasses".to_string()]).unwrap();
+    assert!(written.is_empty(), "{written:?}");
+}
+
 /// The cheap path learns from the count alone that the list is not there,
 /// so it does not ask hitomi a second time for a page of it.
 #[tokio::test]
