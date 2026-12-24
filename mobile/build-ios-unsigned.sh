@@ -95,8 +95,6 @@ if [ -n "${TSUBURU_RELEASES:-}" ]; then
     exit 1
   }
 fi
-codesign -dv "$app" 2>&1 | grep -q "not signed at all" \
-  || echo "note: the app carries a signature; sideloading will replace it"
 
 echo "==> packaging"
 rm -rf "$out/Payload" && mkdir -p "$out/Payload"
@@ -105,6 +103,17 @@ ipa="$out/tsuburu-$version-unsigned.ipa"
 rm -f "$ipa"
 (cd "$out" && zip -qry "$(basename "$ipa")" Payload)
 rm -rf "$out/Payload"
+# The release job writes the AltStore source from this package and refuses
+# one whose signature could hold entitlements, which a newer Xcode might
+# leave. A published build stops here instead of after every other build.
+# A bare ad-hoc linker signature passes; sideloading replaces it.
+python3 -I -B "$here/../tools/altstore-source.py" --check --ipa "$ipa" || {
+  if [ -n "${TSUBURU_RELEASES:-}" ]; then
+    rm -f "$ipa"
+    exit 1
+  fi
+  echo "note: an AltStore source could not list this package; sideloading it still works"
+}
 
 echo
 echo "$ipa"
