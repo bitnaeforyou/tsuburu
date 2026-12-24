@@ -5,7 +5,7 @@
 //! one gap: WIC only decodes it once the AV1 Video Extension is installed,
 //! which is why a decode failure says so instead of blaming the page.
 
-use crate::windows_languages::{Reach, choose_engine};
+use crate::windows_languages::{Reach, choose_engine, windows_tags};
 use crate::{Line, Ocr, OcrError, OcrOptions};
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{
@@ -40,7 +40,7 @@ impl WindowsOcr {
             || {
                 OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
                     tracing::debug!(detail = %e, "no recognizer for the profile languages");
-                    OcrError::MissingLanguage(requested.clone())
+                    OcrError::MissingLanguage(windows_tags(requested))
                 })
             },
         )
