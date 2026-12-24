@@ -474,24 +474,20 @@ fn without_scheme(value: &str) -> &str {
 /// browsers send no Fetch Metadata there, and an IPv4-mapped spelling is not
 /// one every browser counts as loopback.
 fn reachable_by_name(authority: &str) -> bool {
-    let host = host_of(authority);
-    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    host_of(authority) == "localhost" || address_of(authority).is_some_and(|ip| ip.is_loopback())
 }
 
 /// Whether `authority` is an IP address, which no page can rebind, or
 /// `localhost`, which is not resolved on the network.
 fn is_address_or_localhost(authority: &str) -> bool {
-    let host = host_of(authority);
-    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok()
+    host_of(authority) == "localhost" || address_of(authority).is_some()
 }
 
 /// Whether `authority` is `0.0.0.0` or `[::]`, which a connection can be made
 /// to but no page can sensibly be opened at, so nobody types it on purpose.
 /// The IPv4-mapped spelling of `0.0.0.0` counts too.
 fn is_unspecified(authority: &str) -> bool {
-    host_of(authority)
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.to_canonical().is_unspecified())
+    address_of(authority).is_some_and(|ip| ip.to_canonical().is_unspecified())
 }
 
 /// The refusal for an unspecified `authority`, naming what to open instead on
@@ -518,14 +514,26 @@ fn port_of(authority: &str) -> Option<u16> {
         .and_then(|port| port.parse().ok())
 }
 
+/// The IP address `authority` names. An IPv6 address counts only in
+/// brackets, as it is written in a host; text outside them is read as IPv4
+/// only, so an unbracketed one with or without a trailing `:` is no address.
+fn address_of(authority: &str) -> Option<std::net::IpAddr> {
+    let host = host_of(authority);
+    if authority.starts_with('[') {
+        host.parse::<std::net::Ipv6Addr>().ok().map(std::net::IpAddr::V6)
+    } else {
+        host.parse::<std::net::Ipv4Addr>().ok().map(std::net::IpAddr::V4)
+    }
+}
+
 /// The host of a `host:port`, without its port and without the brackets an
 /// IPv6 address is written in.
 ///
 /// Brackets may hold only an IPv6 address, and a bracketed address may be
 /// followed only by nothing or by a port. A port is `:` and one or more
-/// digits, with or without brackets. Anything else is handed back whole,
-/// which no address parses and no [`AllowedHosts`] entry equals, so it is
-/// refused.
+/// digits, with or without brackets. Anything else is handed back whole;
+/// [`address_of`] reads no address from it and no [`AllowedHosts`] entry
+/// equals it, so it is refused.
 fn host_of(authority: &str) -> &str {
     if let Some(bracketed) = authority.strip_prefix('[') {
         return match bracketed.split_once(']') {
@@ -610,6 +618,19 @@ mod tests {
         }
         assert_eq!(host_of("127.0.0.1:8420"), "127.0.0.1");
         assert_eq!(host_of("localhost"), "localhost");
+    }
+
+    /// IPv6 is written in brackets in a host, so text outside them reads as
+    /// an IPv4 address or a name, however many colons it has or where it ends.
+    #[test]
+    fn an_address_outside_brackets_is_ipv4_only() {
+        for authority in ["fe80::", "fe80::a", "fe80::1", "::", "::1", "::1:8420", "127.0.0.1::"] {
+            assert!(!reachable_by_name(authority), "{authority}");
+            assert!(!is_address_or_localhost(authority), "{authority}");
+            assert!(!is_unspecified(authority), "{authority}");
+        }
+        assert!(is_address_or_localhost("192.168.1.5"));
+        assert!(is_address_or_localhost("[fe80::1]"));
     }
 
     #[test]

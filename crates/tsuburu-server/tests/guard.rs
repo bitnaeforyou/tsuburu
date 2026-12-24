@@ -594,3 +594,16 @@ async fn a_request_line_naming_this_machine_is_taken_without_a_host() {
     let said = app.oneshot(request).await.unwrap().status();
     assert_ne!(said, StatusCode::FORBIDDEN);
 }
+
+/// IPv6 in a host is written in brackets; outside them it is no address,
+/// whatever it ends in, and no name either.
+#[tokio::test]
+async fn an_ipv6_address_without_brackets_is_refused() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_reached_by(reach).await;
+        for host in ["fe80::", "fe80::a", "fe80::1", "::1", "::"] {
+            let said = read_as(&app, host, "/api/history").await.status();
+            assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} {host}");
+        }
+    }
+}
