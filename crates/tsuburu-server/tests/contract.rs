@@ -397,7 +397,10 @@ async fn platform_and_build_answers_keep_their_shape() {
     let (status, body) = get(&app, "/api/update").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["here"], tsuburu_update::HERE);
-    assert_eq!(body["platform"], std::env::consts::OS);
+    // The container image reports itself instead of the system it runs on;
+    // which one this run is depends on where the tests run.
+    let platform = body["platform"].as_str().unwrap_or_default();
+    assert!(platform == std::env::consts::OS || platform == "container", "{body}");
     assert!(body["published"].is_boolean(), "{body}");
     assert!(body["state"].is_string(), "{body}");
 

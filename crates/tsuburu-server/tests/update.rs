@@ -36,7 +36,7 @@ async fn put_json(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
 async fn the_check_at_start_is_on_by_default() {
     let fixture = Fixture::new().await;
     let state = fixture.with_library(fixture.library());
-    assert!(update::checks_at_start(&state));
+    assert!(update::start_check_enabled(&state));
 
     let reply = send(&app(state), Method::GET, "/api/update").await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -58,7 +58,7 @@ async fn turning_it_off_is_kept_for_the_next_start() {
 
     // A new state over the same library is the next start.
     let state = fixture.with_library(fixture.library());
-    assert!(!update::checks_at_start(&state));
+    assert!(!update::start_check_enabled(&state));
     let reply = send(&app(state), Method::GET, "/api/update").await;
     assert_eq!(reply.json()["check_at_start"], json!(false));
 }
@@ -70,10 +70,18 @@ async fn turning_it_off_leaves_the_update_unasked() {
     library.set_checks_for_updates_at_start(false).unwrap();
     let state = Arc::new(fixture.with_library(library));
 
-    update::check_at_start(&state);
+    assert!(!update::ask_at_start(&state), "the switch is off, so the start must not ask");
 
     let reply = send(&app_of(&state), Method::GET, "/api/update").await;
     assert_eq!(reply.json()["state"], json!("idle"));
+}
+
+#[tokio::test]
+async fn left_on_the_start_asks() {
+    let fixture = Fixture::new().await;
+    let state = Arc::new(fixture.with_library(fixture.library()));
+
+    assert!(update::ask_at_start(&state), "the switch is on, so the start must ask");
 }
 
 #[tokio::test]
@@ -82,7 +90,7 @@ async fn without_a_library_it_still_asks_and_cannot_be_turned_off() {
     // version that may fix it.
     let fixture = Fixture::new().await;
     let state = fixture.bare();
-    assert!(update::checks_at_start(&state));
+    assert!(update::start_check_enabled(&state));
 
     let (status, body) =
         put_json(&app(state), "/api/update/settings", json!({ "check_at_start": false })).await;

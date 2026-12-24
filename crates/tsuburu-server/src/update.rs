@@ -9,8 +9,9 @@ use crate::error::ApiError;
 use crate::library::store;
 use crate::state::AppState;
 
-/// Set by the container image. Its program file belongs to root and is
-/// replaced with the image, so the update button cannot work there.
+/// Set to `1` by the container image. Its program file belongs to root and
+/// is replaced with the image, so the update button cannot work there. Any
+/// other value, empty included, means this is not the image.
 const IN_A_CONTAINER: &str = "TSUBURU_CONTAINER";
 
 #[derive(Debug, Serialize)]
@@ -32,8 +33,12 @@ pub struct UpdateState {
     pub check_at_start: bool,
 }
 
+fn platform_of(in_a_container: bool) -> &'static str {
+    if in_a_container { "container" } else { std::env::consts::OS }
+}
+
 fn platform() -> &'static str {
-    if std::env::var_os(IN_A_CONTAINER).is_some() { "container" } else { std::env::consts::OS }
+    platform_of(std::env::var_os(IN_A_CONTAINER).is_some_and(|value| value == "1"))
 }
 
 fn state_of(state: &AppState) -> UpdateState {
@@ -42,21 +47,24 @@ fn state_of(state: &AppState) -> UpdateState {
         here: tsuburu_update::HERE,
         published: state.updater.publishable(),
         platform: platform(),
-        check_at_start: checks_at_start(state),
+        check_at_start: start_check_enabled(state),
     }
+}
+
+/// What the library says about the switch; `None` without a library.
+fn stored_start_check(state: &AppState) -> Option<Result<bool, tsuburu_store::StoreError>> {
+    state.store.as_ref().map(tsuburu_store::Store::checks_for_updates_at_start)
 }
 
 /// Whether the reader left the check at start on.
 ///
 /// Without a library there is nowhere the switch could have been turned off,
 /// and a library that will not open is no reason to stop hearing about the
-/// version that may fix it, so that asks.
-pub fn checks_at_start(state: &AppState) -> bool {
-    let Some(library) = &state.store else { return true };
-    library.checks_for_updates_at_start().unwrap_or_else(|error| {
-        tracing::warn!(%error, "could not read whether to check for updates at start");
-        true
-    })
+/// version that may fix it, so both read as on. This is read at every poll of
+/// the update state, so a failed read is not logged here; the start logs it.
+#[must_use]
+pub fn start_check_enabled(state: &AppState) -> bool {
+    stored_start_check(state).is_none_or(|read| read.unwrap_or(true))
 }
 
 /// The check a program makes as it starts, unless the reader turned it off.
@@ -64,11 +72,29 @@ pub fn checks_at_start(state: &AppState) -> bool {
 /// Both the desktop program and the phone shell start here. It spawns onto
 /// the Tokio runtime, so it must be called from inside one.
 pub fn check_at_start(state: &Arc<AppState>) {
-    if checks_at_start(state) {
+    let _asked = ask_at_start(state);
+}
+
+/// [`check_at_start`], answering whether it handed the check to the updater.
+///
+/// The updater itself asks nothing in a build without a release listing, so
+/// this answer is what a test can see of the switch.
+#[must_use = "use check_at_start when the answer is not needed"]
+pub fn ask_at_start(state: &Arc<AppState>) -> bool {
+    let enabled = match stored_start_check(state) {
+        None | Some(Ok(true)) => true,
+        Some(Ok(false)) => false,
+        Some(Err(error)) => {
+            tracing::warn!(%error, "could not read whether to check for updates at start");
+            true
+        }
+    };
+    if enabled {
         state.updater.check_at_start();
     } else {
         tracing::info!("not checking for updates at start: turned off in Settings");
     }
+    enabled
 }
 
 /// What the update panel's switch sends.
@@ -110,4 +136,15 @@ pub async fn apply(State(state): State<Arc<AppState>>) -> Json<UpdateState> {
 pub async fn allow(State(state): State<Arc<AppState>>) -> Json<UpdateState> {
     state.updater.allow();
     Json(state_of(&state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_container_image_reports_itself_instead_of_the_system() {
+        assert_eq!(platform_of(true), "container");
+        assert_eq!(platform_of(false), std::env::consts::OS);
+    }
 }
