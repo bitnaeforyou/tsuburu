@@ -1201,3 +1201,58 @@ async fn the_sweep_pauses_after_the_store_failed_to_record_a_gallery() {
     grinder.shutdown();
     sweep.abort();
 }
+
+/// The pack form's own mistakes carry codes, so the reader is told in their
+/// language what to fill in or import.
+#[tokio::test]
+async fn the_pack_messages_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_a_vector(&dir);
+    let runner = offering(tsuburu_embed::runner::Runner::new(None));
+
+    let empty = serde_json::json!({ "url": "  ", "model": "Qwen3-Embedding-4B" });
+    let app = app_with_model(Arc::clone(&store), Arc::clone(&runner));
+    let (status, body) = call(app, "PUT", "/api/dialogue/pack", Some(empty)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "no_embedder_url", "{body}");
+
+    let app = app_with_model(store, runner);
+    let (status, body) = call(app, "GET", "/api/dialogue/pack/check", None).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(body["code"], "no_embeddings", "{body}");
+}
+
+/// A saved server that does not answer is the reader's own to start; turning
+/// the built-in model off and on would not help, so it has a code of its own.
+#[tokio::test]
+async fn a_saved_server_that_does_not_answer_is_named_apart_from_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_a_vector(&dir);
+    let dead = serde_json::json!({
+        "url": "http://127.0.0.1:9/v1/embeddings",
+        "model": "Qwen3-Embedding-4B",
+    });
+    store.set_embedder(&dead.to_string()).unwrap();
+    let app = app_with_model(store, offering(tsuburu_embed::runner::Runner::new(None)));
+
+    let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "saved_embedder_unreachable", "{body}");
+}
+
+/// The model this program runs not answering keeps its own code, which says
+/// to turn it off and on.
+#[tokio::test]
+async fn the_running_model_not_answering_says_to_turn_it_off_and_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_model(
+        store_with_a_vector(&dir),
+        offering(tsuburu_embed::runner::Runner::serving_at(9, "fake-key")),
+    );
+
+    let (status, body) = call(app, "GET", "/api/dialogue/phrase?q=hello", None).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "embedder_unreachable", "{body}");
+}

@@ -85,6 +85,11 @@ export const ja: Messages = {
   'error.code.no_recognition': 'このプラットフォームには文字認識がないため、新しく読めません。',
   'error.code.embedder_unreachable':
     '意味を照合するモデルが応答しません。設定で「近い言葉で探す」をオフにして、もう一度オンにしてください。',
+  'error.code.saved_embedder_unreachable':
+    '保存した埋め込みサーバーが応答しません。サーバーが動いているか確かめるか、設定で別のサーバーを保存してください。',
+  'error.code.no_embedder_url': '保存する前に埋め込みサーバーの URL を入力してください。',
+  'error.code.no_embeddings':
+    'パックを確かめるための取り込んだ索引がありません。先に llm-search-index ディレクトリを取り込んでください。',
   'error.code.no_embedder':
     '意味を照合するモデルがありません。設定で「近い言葉で探す」をオンにするか、埋め込みサーバーを保存してください。',
   'error.code.model_busy': 'モデルがまだ起動していません。準備ができ次第使えます。',

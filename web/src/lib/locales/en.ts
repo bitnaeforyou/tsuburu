@@ -86,6 +86,11 @@ export const en = {
   'error.code.no_recognition': 'This platform has no text recognition, so nothing new can be read.',
   'error.code.embedder_unreachable':
     'The model that matches meanings is not answering. Turn ‘Say it in your own words’ off and back on in Settings.',
+  'error.code.saved_embedder_unreachable':
+    'The embedding server you saved is not answering. Check that it is running, or save another one in Settings.',
+  'error.code.no_embedder_url': 'Enter the embedding server URL before saving.',
+  'error.code.no_embeddings':
+    'There is no imported index to check the pack against. Import an llm-search-index directory first.',
   'error.code.no_embedder':
     'There is no model to match meanings with. Turn on ‘Say it in your own words’ in Settings, or save an embedding server there.',
   'error.code.model_busy': 'The model is not up yet. This works as soon as it is.',

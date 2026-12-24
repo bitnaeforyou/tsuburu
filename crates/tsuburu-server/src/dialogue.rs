@@ -603,7 +603,9 @@ pub async fn set_embedder(
 ) -> Result<Json<EmbedderSettings>, ApiError> {
     let store = dialogue(&state)?;
     if settings.url.trim().is_empty() {
-        return Err(ApiError::bad_request("give the embedding server's URL"));
+        return Err(
+            ApiError::bad_request("give the embedding server's URL").coded("no_embedder_url")
+        );
     }
     let json = serde_json::to_string(&settings).map_err(|e| storage_error(&e))?;
     store.set_embedder(&json)?;
@@ -624,18 +626,18 @@ async fn embed(
     };
     let body = tsuburu_embed::embedder::request_body(&config, text);
     let key = state.model.key_for(&config.url);
-    let reply =
-        state.fetcher.post_json(&config.url, &body, key.as_deref()).await.map_err(|err| {
-            ApiError {
-                error: ErrorKind::Network,
-                message: format!(
-                    "could not reach the model at {} ({err}). Turn \"say it in your own words\" \
-             off and back on in settings.",
-                    config.url
-                ),
-                code: Some("embedder_unreachable"),
-            }
-        })?;
+    // Decided before asking: a model that stops meanwhile is still the one
+    // that did not answer.
+    let whose = if state.model.url().as_deref() == Some(config.url.as_str()) {
+        Embedder::RunningModel
+    } else {
+        Embedder::Saved
+    };
+    let reply = state
+        .fetcher
+        .post_json(&config.url, &body, key.as_deref())
+        .await
+        .map_err(|err| unreachable_embedder(whose, &config.url, &err))?;
     tsuburu_embed::embedder::parse_embedding(&reply, dims).map_err(|e| ApiError {
         error: ErrorKind::Network,
         message: e.to_string(),
@@ -643,11 +645,44 @@ async fn embed(
     })
 }
 
+/// Whose embedding server a phrase is sent to.
+#[derive(Debug, Clone, Copy)]
+enum Embedder {
+    /// The model this program fetched and runs.
+    RunningModel,
+    /// A server the reader saved and runs themselves.
+    Saved,
+}
+
+/// Why `url` did not answer, told apart by whose server it is: the model
+/// this program runs is fixed by turning it off and on, a saved server only
+/// by whoever runs it.
+fn unreachable_embedder(whose: Embedder, url: &str, err: &dyn std::fmt::Display) -> ApiError {
+    match whose {
+        Embedder::RunningModel => ApiError {
+            error: ErrorKind::Network,
+            message: format!(
+                "could not reach the model at {url} ({err}). Turn \"say it in your own words\" \
+                 off and back on in settings."
+            ),
+            code: Some("embedder_unreachable"),
+        },
+        Embedder::Saved => ApiError {
+            error: ErrorKind::Network,
+            message: format!(
+                "could not reach the saved embedding server at {url} ({err}). Check that it is \
+                 running, or save another one."
+            ),
+            code: Some("saved_embedder_unreachable"),
+        },
+    }
+}
+
 fn similarity_dir(store: &DialogueStore) -> Result<PathBuf, ApiError> {
     store.artifact_dir()?.ok_or_else(|| ApiError {
         error: ErrorKind::Unsupported,
         message: "no embeddings are available; import artifact's llm-search-index first".into(),
-        code: None,
+        code: Some("no_embeddings"),
     })
 }
 

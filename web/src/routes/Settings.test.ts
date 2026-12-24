@@ -491,6 +491,20 @@ describe('the other Settings controls say why they failed', () => {
     expect(screen.getByRole('alert').textContent).toBe(t('error.code.no_dialogue'))
   })
 
+  test.each([
+    ['bad_request', 'no_embedder_url'],
+    ['unsupported', 'no_embeddings'],
+    ['network', 'saved_embedder_unreachable'],
+  ] as const)('the pack form names a %s refusal coded %s', async (kind, code) => {
+    meaning.offered = true
+    packSave.mockRejectedValueOnce(new ApiError(kind, 'English detail', code))
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.submit(screen.getByRole('button', { name: t('dialogue.packSave') }).closest('form')!)
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe(t(`error.code.${code}`))
+  })
+
   test('a failed hand-over is described only on the button that was pressed', async () => {
     shardFiles.names = ['a.tsd', 'b.tsd']
     handingOver.mockRejectedValueOnce(
