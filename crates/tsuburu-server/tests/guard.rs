@@ -595,6 +595,70 @@ async fn a_request_line_naming_this_machine_is_taken_without_a_host() {
     assert_ne!(said, StatusCode::FORBIDDEN);
 }
 
+async fn status_with_host_and_target(app: &axum::Router, host: &str, uri: &str) -> StatusCode {
+    let request =
+        Request::builder().uri(uri).header(header::HOST, host).body(Body::empty()).unwrap();
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
+/// A request names one host. When the request line (or HTTP/2
+/// `:authority`) names one beside the `Host`, a proxy in front may route by
+/// either, so the two have to name the same host and port.
+///
+/// These tests build the request shape only (an absolute URI beside a
+/// `Host`); they do not go through a connection, so they say nothing about
+/// what an HTTP/1.1 or HTTP/2 connection hands the guard.
+#[tokio::test]
+async fn a_host_that_differs_from_the_request_line_is_refused() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_reached_by(reach).await;
+        for (host, uri) in [
+            (HOST, "http://rebind.example/api/history"),
+            ("rebind.example", "http://127.0.0.1:8420/api/history"),
+            (HOST, "http://127.0.0.1:9000/api/history"),
+            ("127.0.0.1", "http://127.0.0.1:8420/api/history"),
+            (HOST, "http://127.0.0.1/api/history"),
+            ("[::1]:8420", "http://127.0.0.1:8420/api/history"),
+            ("localhost:8420", "http://127.0.0.1:8420/api/history"),
+        ] {
+            let said = status_with_host_and_target(&app, host, uri).await;
+            assert_eq!(said, StatusCode::FORBIDDEN, "{reach:?} {host} {uri}");
+        }
+    }
+    let (app, _hitomi) = app_reached_by(Reach::Network).await;
+    let said = status_with_host_and_target(
+        &app,
+        "192.168.1.5:8420",
+        "http://192.168.1.6:8420/api/history",
+    )
+    .await;
+    assert_eq!(said, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_host_that_matches_the_request_line_is_taken() {
+    for reach in [Reach::ThisMachine, Reach::Network] {
+        let (app, _hitomi) = app_reached_by(reach).await;
+        for (host, uri) in [
+            (HOST, "http://127.0.0.1:8420/api/history"),
+            ("[::1]:8420", "http://[::1]:8420/api/history"),
+            ("LocalHost:8420", "http://localhost:8420/api/history"),
+            ("localhost", "http://LOCALHOST/api/history"),
+        ] {
+            let said = status_with_host_and_target(&app, host, uri).await;
+            assert_ne!(said, StatusCode::FORBIDDEN, "{reach:?} {host} {uri}");
+        }
+    }
+    let (app, _hitomi) = app_reached_by(Reach::Network).await;
+    let said = status_with_host_and_target(
+        &app,
+        "192.168.1.5:8420",
+        "http://192.168.1.5:8420/api/history",
+    )
+    .await;
+    assert_ne!(said, StatusCode::FORBIDDEN);
+}
+
 /// IPv6 in a host is written in brackets; outside them it is no address,
 /// whatever it ends in, and no name either.
 #[tokio::test]

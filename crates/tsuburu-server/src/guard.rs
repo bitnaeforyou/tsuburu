@@ -245,8 +245,10 @@ pub(crate) async fn only_this_machine(
 /// other and judged as one, and a scheme in a `Host` is kept, so it names
 /// no host.
 ///
-/// With no `Host` the request line's authority (HTTP/2 `:authority`, or an
-/// absolute URI) is used, and with neither nothing is judged: every browser
+/// The request line's authority (HTTP/2 `:authority`, or an absolute URI)
+/// has to name the same host and port as a `Host` beside it, since a proxy
+/// in front may route by either. With no `Host` that authority is used, and
+/// with neither nothing is judged: every browser
 /// names the host it opens, so a request naming none was not sent by one,
 /// and a browser is the only thing these guards are about. That holds only
 /// while a browser's `Host` reaches this server, so a proxy in front must
@@ -263,7 +265,13 @@ fn requested_host(request: &Request) -> Result<Option<String>, &'static str> {
     if value.is_empty() {
         return Err(UNREADABLE_HOST);
     }
-    Ok(Some(value.to_ascii_lowercase()))
+    let host = value.to_ascii_lowercase();
+    if let Some(target) = request.uri().authority()
+        && !same_host_and_port(&host, &target.as_str().to_ascii_lowercase())
+    {
+        return Err(HOST_DIFFERS_FROM_TARGET);
+    }
+    Ok(Some(host))
 }
 
 const UNREADABLE_HOST: &str = "refused a request whose Host header is empty or not readable; \
@@ -271,6 +279,9 @@ const UNREADABLE_HOST: &str = "refused a request whose Host header is empty or n
 
 const REPEATED_HOST: &str = "refused a request with more than one Host header; \
      a browser names exactly one host";
+
+const HOST_DIFFERS_FROM_TARGET: &str = "refused a request whose Host header names another host \
+     or port than its request line; a browser names one host";
 
 /// Why a request for the lower-cased `host` is refused, if it is.
 fn host_refusal(admission: &Admission, host: &str) -> Option<String> {
@@ -502,16 +513,22 @@ fn open_instead_of_unspecified(authority: &str) -> String {
 
 /// The port of a `host:port`, if it names one that fits in a `u16`.
 fn port_of(authority: &str) -> Option<u16> {
+    port_text(authority).and_then(|port| port.parse().ok())
+}
+
+/// The digits after a `host:`, as written, if [`is_port`] takes them.
+fn port_text(authority: &str) -> Option<&str> {
     let after_host = match authority.rfind(']') {
         Some(end) => &authority[end + 1..],
         None => authority,
     };
-    after_host
-        .rsplit_once(':')
-        .map(|(_, port)| port)
-        // `u16::from_str` also takes a leading `+`.
-        .filter(|port| port.chars().all(|c| c.is_ascii_digit()))
-        .and_then(|port| port.parse().ok())
+    after_host.rsplit_once(':').map(|(_, port)| port).filter(|port| is_port(port))
+}
+
+/// Whether two lower-cased authorities name the same host and the same port
+/// as written, a missing port being different from any given one.
+fn same_host_and_port(one: &str, other: &str) -> bool {
+    host_of(one) == host_of(other) && port_text(one) == port_text(other)
 }
 
 /// The IP address `authority` names. An IPv6 address counts only in
@@ -631,6 +648,25 @@ mod tests {
         }
         assert!(is_address_or_localhost("192.168.1.5"));
         assert!(is_address_or_localhost("[fe80::1]"));
+    }
+
+    #[test]
+    fn a_request_line_and_a_host_name_the_same_host_and_port() {
+        assert!(same_host_and_port("127.0.0.1:8420", "127.0.0.1:8420"));
+        assert!(same_host_and_port("[::1]:8420", "[::1]:8420"));
+        assert!(same_host_and_port("localhost", "localhost"));
+        for (one, other) in [
+            ("127.0.0.1:8420", "rebind.example"),
+            ("127.0.0.1:8420", "127.0.0.1:9000"),
+            ("127.0.0.1:8420", "127.0.0.1"),
+            ("[::1]:8420", "127.0.0.1:8420"),
+            ("127.0.0.1:8420", "127.0.0.1:08420"),
+            ("tsuburu.lan", "tsuburu.lan:80"),
+            ("127.0.0.1:8420", "user@127.0.0.1:8420"),
+        ] {
+            assert!(!same_host_and_port(one, other), "{one} {other}");
+            assert!(!same_host_and_port(other, one), "{other} {one}");
+        }
     }
 
     #[test]
