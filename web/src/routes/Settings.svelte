@@ -45,6 +45,7 @@
   } | null>(null)
   let cacheBusy = $state(false)
   let cacheError = $state<unknown>(null)
+  let cacheListError = $state<unknown>(null)
   let forgetting = $state(false)
   let pack = $state<api.EmbedderSettings | null>(null)
   let packCheck = $state<api.PackCheck | null>(null)
@@ -67,19 +68,29 @@
   // for it is described by the failure.
   let handoffFailure = $state<{ cause: unknown; names: string[] } | null>(null)
 
-  /// The reader's own sentence for a failed control: the server's named
-  /// cause when the catalogue has one, else what the control could not do.
-  /// Of the kinds only `storage` says more than the control's own sentence.
+  /// The server's named cause, when the catalogue has one.
+  /// Of the kinds only `storage` says more than a control's own sentence.
   /// `bad_request` and `unsupported` are vaguer, and `network` names hitomi
   /// while `request()` also gives it to a page that never reached tsuburu
   /// and to the reader's own embedding server not answering.
-  function explainFailure(cause: unknown, fallback: Key): string {
-    if (cause instanceof api.ApiError) {
-      const named = cause.code ? (`error.code.${cause.code}` as Key) : null
-      if (named && named in MESSAGES) return t(named)
-      if (cause.kind === 'storage') return t('error.storage')
-    }
-    return t(fallback)
+  function namedCause(cause: unknown): string | null {
+    if (!(cause instanceof api.ApiError)) return null
+    const named = cause.code ? (`error.code.${cause.code}` as Key) : null
+    if (named && named in MESSAGES) return t(named)
+    if (cause.kind === 'storage') return t('error.storage')
+    return null
+  }
+
+  /// The reader's own sentence for a failed control: the named cause, else
+  /// what the control could not do.
+  const explainFailure = (cause: unknown, fallback: Key) => namedCause(cause) ?? t(fallback)
+
+  /// The control's own sentence and then the named cause, where what the
+  /// control did not do is the news: a refused delete has to say the lines
+  /// are still kept.
+  function explainRefusal(cause: unknown, sentence: Key): string {
+    const named = namedCause(cause)
+    return named ? `${t(sentence)} ${named}` : t(sentence)
   }
 
   const failureDetail = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
@@ -206,11 +217,15 @@
     void loadCache()
   })
 
+  // A list that could not be read keeps what it showed: the fault that
+  // refused a delete usually refuses the read too, and an empty list would
+  // say the read text is gone while all of it is kept.
   async function loadCache() {
     try {
       cache = await api.stored(true, 24)
-    } catch {
-      cache = null
+      cacheListError = null
+    } catch (cause) {
+      cacheListError = cause
     }
   }
 
@@ -287,7 +302,12 @@
     const kinds = status.settings.kinds.includes(kind)
       ? status.settings.kinds.filter((k) => k !== kind)
       : [...status.settings.kinds, kind]
-    if (kinds.length === 0) return
+    // The sweep needs a kind, so the last one stays ticked. Svelte does not
+    // write `checked` back while the kept list still holds it.
+    if (kinds.length === 0) {
+      box.checked = true
+      return
+    }
     await updateSetting({ kinds }, (kept) => (box.checked = kept.kinds.includes(kind)))
   }
 
@@ -499,9 +519,9 @@
 <!-- One line per failed control. The sentence is the reader's language and
      is what the control points at; the server's English stays behind
      Details for a bug report. -->
-{#snippet failure(id: string, cause: unknown, fallback: Key)}
+{#snippet failure(id: string, cause: unknown, said: string)}
   <div class="failure">
-    <p class="muted small" role="alert" {id}>{explainFailure(cause, fallback)}</p>
+    <p class="muted small" role="alert" {id}>{said}</p>
     <details class="muted small">
       <summary>{t('error.details')}</summary>
       <p lang="en">{failureDetail(cause)}</p>
@@ -610,7 +630,7 @@
           />
           {t('update.atStart')}
         </label>
-        {#if atStartError}{@render failure('at-start-failure', atStartError, 'settings.failed.atStart')}{/if}
+        {#if atStartError}{@render failure('at-start-failure', atStartError, explainFailure(atStartError, 'settings.failed.atStart'))}{/if}
       {/if}
     </section>
 
@@ -697,7 +717,7 @@
         {:else if model?.kept}
           <p class="muted small">{t('model.kept', { size: gigabytes(model.bytes) })}</p>
         {/if}
-        {#if modelError}{@render failure('model-failure', modelError, 'settings.failed.model')}{/if}
+        {#if modelError}{@render failure('model-failure', modelError, explainFailure(modelError, 'settings.failed.model'))}{/if}
     </section>
   {/if}
 
@@ -826,7 +846,11 @@
         </div>
       {/if}
       {#if indexingSettingError}
-        {@render failure('indexing-setting-failure', indexingSettingError, 'settings.failed.atStart')}
+        {@render failure(
+          'indexing-setting-failure',
+          indexingSettingError,
+          explainFailure(indexingSettingError, 'settings.failed.atStart'),
+        )}
       {/if}
       {#if statusError}
         <ErrorNote error={statusError} onretry={refreshStatus} />
@@ -931,10 +955,19 @@
               </li>
             {/each}
           </ul>
-        {:else}
+        {:else if !cacheListError}
           <p class="muted small">{t('dialogue.cacheEmpty')}</p>
         {/if}
-        {#if cacheError}{@render failure('cache-failure', cacheError, 'settings.failed.forget')}{/if}
+        {#if cacheError}
+          {@render failure('cache-failure', cacheError, explainRefusal(cacheError, 'settings.failed.forget'))}
+        {/if}
+        {#if cacheListError}
+          {@render failure(
+            'cache-list-failure',
+            cacheListError,
+            explainRefusal(cacheListError, 'settings.failed.cacheList'),
+          )}
+        {/if}
       </div>
 
     </section>
@@ -995,7 +1028,11 @@
                 : t('handoff.revealAll', { n: names.length })}
             </button>
           {/if}
-          {#if handoffFailure}{@render failure('handoff-failure', handoffFailure.cause, 'settings.failed.handoff')}{/if}
+          {#if handoffFailure}{@render failure(
+            'handoff-failure',
+            handoffFailure.cause,
+            explainFailure(handoffFailure.cause, 'settings.failed.handoff'),
+          )}{/if}
         {/if}
       </div>
     </section>
@@ -1067,7 +1104,7 @@
               })}
             </p>
           {:else if packError}
-            {@render failure('pack-failure', packError, 'settings.failed.pack')}
+            {@render failure('pack-failure', packError, explainFailure(packError, 'settings.failed.pack'))}
           {/if}
         </form>
       {/if}

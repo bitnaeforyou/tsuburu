@@ -4,7 +4,7 @@ import { tick } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render } from '@testing-library/svelte'
 import { ApiError } from '../lib/api'
-import { i18n, number, t } from '../lib/i18n.svelte'
+import { i18n, kindName, number, t } from '../lib/i18n.svelte'
 import Settings from './Settings.svelte'
 
 /// Stands in for `PUT /api/home`: answers with what it was sent.
@@ -30,6 +30,8 @@ const switching = vi.hoisted(() =>
 /// Stands in for `GET /api/dialogue/stored`; `null` leaves it unanswered.
 const kept = vi.hoisted(() => ({
   works: null as { items: never[]; total: number; bytes: number; vectors: number } | null,
+  /// When set, the list read is refused with it.
+  refusal: null as unknown,
 }))
 /// Counts how often the list of kept works is asked for.
 const listing = vi.hoisted(() => vi.fn())
@@ -87,6 +89,7 @@ vi.mock('../lib/api', async (original) => {
     setCheckAtStart: (on: boolean) => switching(on),
     stored: () => {
       listing()
+      if (kept.refusal) return Promise.reject(kept.refusal)
       return kept.works ? Promise.resolve(kept.works) : new Promise(() => {})
     },
     quitState: () =>
@@ -652,6 +655,35 @@ describe('the work being indexed', () => {
     }
   })
 
+  // The sweep needs at least one kind, so the last one cannot be unticked;
+  // the box has to say so rather than show off while it still counts.
+  test('the last ticked kind stays ticked and nothing is sent', async () => {
+    const shown = indexingStatus('A placeholder title')
+    indexing.status = {
+      ...shown,
+      settings: {
+        enabled: true,
+        language: 'korean',
+        kinds: ['doujinshi'],
+        bytes_per_second: 1024 * 1024,
+        reindex_imported: false,
+        read_indexing: true,
+      },
+    }
+    grinding.mockClear()
+    try {
+      const screen = render(Settings)
+      await settle()
+      const last = screen.getByRole('checkbox', { name: kindName('doujinshi') })
+      await fireEvent.click(last)
+      await settle()
+      expect(grinding).not.toHaveBeenCalled()
+      expect(last).toBeChecked()
+    } finally {
+      indexing.status = null
+    }
+  })
+
   // A block body loses its leading whitespace, so the separator before the
   // title has to stay in an expression for the line to read as it did.
   test.each(['en', 'ko', 'ja'] as const)('keeps the spaced dash before the title in %s', async (locale) => {
@@ -747,10 +779,48 @@ describe('deleting what reading kept', () => {
       await settle()
       expect(forgettingRead).toHaveBeenCalled()
       // Deleting goes one work at a time, so some may be gone already.
-      expect(screen.getByRole('alert').textContent).toBe(t('error.code.index_storage'))
+      expect(screen.getByRole('alert').textContent).toBe(
+        `${t('settings.failed.forget')} ${t('error.code.index_storage')}`,
+      )
       expect(listing.mock.calls.length, 'the list is read again').toBeGreaterThan(asked)
     } finally {
       kept.works = null
+    }
+  })
+
+  // The fault that refused the delete usually refuses the read too, and
+  // "Nothing yet" would say the read text is gone while all of it is kept.
+  test('a list that cannot be read again after a refused delete stays as it was', async () => {
+    kept.works = works as never
+    forgettingRead.mockClear()
+    forgettingRead.mockRejectedValueOnce(new ApiError('storage', 'disk full', 'index_storage'))
+    try {
+      const screen = render(Settings)
+      await settle()
+      kept.refusal = new ApiError('storage', 'disk full', 'index_storage')
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+      await settle()
+      expect(screen.getByRole('button', { name: t('dialogue.forget') })).toBeInTheDocument()
+      expect(screen.queryByText(t('dialogue.cacheEmpty'))).toBeNull()
+      const said = screen.getAllByRole('alert').map((alert) => alert.textContent)
+      expect(said).toContain(`${t('settings.failed.forget')} ${t('error.code.index_storage')}`)
+      expect(said).toContain(`${t('settings.failed.cacheList')} ${t('error.code.index_storage')}`)
+    } finally {
+      kept.works = null
+      kept.refusal = null
+    }
+  })
+
+  test('a list that cannot be read is not shown as empty', async () => {
+    kept.refusal = new Error('Failed to fetch')
+    try {
+      const screen = render(Settings)
+      await settle()
+      expect(screen.queryByText(t('dialogue.cacheEmpty'))).toBeNull()
+      expect(screen.getByRole('alert').textContent).toBe(t('settings.failed.cacheList'))
+    } finally {
+      kept.refusal = null
     }
   })
 })
