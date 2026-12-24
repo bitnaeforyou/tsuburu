@@ -24,8 +24,11 @@ import hashlib
 import json
 import plistlib
 import re
+import struct
 import sys
 import zipfile
+import zlib
+from datetime import datetime
 from xml.parsers.expat import ExpatError
 from pathlib import Path, PurePosixPath
 
@@ -39,7 +42,8 @@ DESCRIPTION = (
 ICON_PATH = "mobile/src-tauri/icons/icon.png"
 REPOSITORY_SHAPE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 # The shape `date -u +%Y-%m-%dT%H:%M:%SZ` writes, which AltStore decodes.
-DATE_SHAPE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+DATE_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+DATE_SHAPE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", re.ASCII)
 # Both go into URLs unescaped.
 TAG_SHAPE = re.compile(r"^v[0-9A-Za-z.+-]+$")
 IPA_NAME_SHAPE = re.compile(r"^[A-Za-z0-9._-]+\.ipa$")
@@ -53,6 +57,23 @@ PRIVACY_MARKER = "UsageDescription"
 # signature, which this does not do, and an empty list would no longer be true.
 SIGNATURE_FOLDER = "_CodeSignature"
 PROVISIONING_PROFILE = "embedded.mobileprovision"
+# AltStore reads entitlements from the signature inside the executable, which
+# a binary-only signing (`ldid -S`) or a stripped `_CodeSignature` leaves
+# behind, so the executables of the app and its extensions are read too.
+LC_CODE_SIGNATURE = 0x1D
+LOAD_COMMAND = struct.Struct("II")
+# Magic as stored -> (byte order, header size) of a single-architecture Mach-O.
+THIN_MACH_O = {
+    b"\xcf\xfa\xed\xfe": ("<", 32),
+    b"\xce\xfa\xed\xfe": ("<", 28),
+    b"\xfe\xed\xfa\xcf": (">", 32),
+    b"\xfe\xed\xfa\xce": (">", 28),
+}
+# Magic -> layout of one architecture entry in a universal binary.
+FAT_MACH_O = {
+    b"\xca\xfe\xba\xbe": struct.Struct(">iiIII"),
+    b"\xca\xfe\xba\xbf": struct.Struct(">iiQQII"),
+}
 
 
 class SourceError(Exception):
@@ -71,11 +92,15 @@ def app_folder(names):
     return apps.pop()
 
 
-def read_plist(ipa, name):
+def read_member(ipa, name):
     try:
-        content = ipa.read(name)
+        return ipa.read(name)
     except KeyError as error:
         raise SourceError(f"the IPA has no {name}") from error
+
+
+def read_plist(ipa, name):
+    content = read_member(ipa, name)
     try:
         info = plistlib.loads(content)
     except (plistlib.InvalidFileException, ValueError, ExpatError) as error:
@@ -103,33 +128,101 @@ def required(info, key):
     return value
 
 
-def privacy_permissions(ipa, app, names):
-    """Collects the usage-description keys of the app and its extensions."""
-    plists = [app + "Info.plist"] + sorted(
-        name
+def bundle_infos(ipa, app, names):
+    """Returns the Info.plist of the app and of each `PlugIns/*.appex`, keyed
+    by the bundle's folder, the app first."""
+    plugins = app + "PlugIns/"
+    extensions = sorted(
+        name[: -len("Info.plist")]
         for name in names
-        if name.startswith(app + "PlugIns/")
-        and re.fullmatch(r"[^/]+\.appex/Info\.plist", name[len(app + "PlugIns/") :])
+        if name.startswith(plugins)
+        and re.fullmatch(r"[^/]+\.appex/Info\.plist", name[len(plugins) :])
     )
+    return {
+        folder: read_plist(ipa, folder + "Info.plist") for folder in [app] + extensions
+    }
+
+
+def privacy_permissions(infos):
+    """Collects the usage-description keys of the app and its extensions."""
     privacy = {}
-    for name in plists:
-        for key, value in read_plist(ipa, name).items():
+    for info in infos.values():
+        for key, value in info.items():
             if PRIVACY_MARKER in key and isinstance(value, str):
                 privacy[key] = value
     return dict(sorted(privacy.items()))
+
+
+def thin_has_code_signature(binary, name):
+    layout = THIN_MACH_O.get(binary[:4])
+    if layout is None:
+        raise SourceError(f"{name} is not a Mach-O executable")
+    order, header_size = layout
+    command_count, commands_size = struct.unpack_from(order + "II", binary, 16)
+    end = header_size + commands_size
+    offset = header_size
+    for _ in range(command_count):
+        if offset + LOAD_COMMAND.size > end:
+            raise SourceError(f"{name} has truncated load commands")
+        command, command_size = struct.unpack_from(order + "II", binary, offset)
+        if command == LC_CODE_SIGNATURE:
+            return True
+        if command_size < LOAD_COMMAND.size:
+            raise SourceError(f"{name} has a malformed load command")
+        offset += command_size
+    return False
+
+
+def has_code_signature(binary, name):
+    """Says whether the Mach-O `binary`, or any slice of a universal one,
+    has an LC_CODE_SIGNATURE load command."""
+    try:
+        entry = FAT_MACH_O.get(binary[:4])
+        if entry is None:
+            return thin_has_code_signature(binary, name)
+        (count,) = struct.unpack_from(">I", binary, 4)
+        for index in range(count):
+            fields = entry.unpack_from(binary, 8 + index * entry.size)
+            offset, size = fields[2], fields[3]
+            if thin_has_code_signature(binary[offset : offset + size], name):
+                return True
+        return False
+    except struct.error as error:
+        raise SourceError(f"{name} is a truncated Mach-O file") from error
+
+
+def signed_executable(ipa, infos):
+    """Returns the first executable of the app or its extensions that carries
+    a code signature, or None."""
+    for folder, info in infos.items():
+        name = folder + required(info, "CFBundleExecutable")
+        if has_code_signature(read_member(ipa, name), name):
+            return name
+    return None
+
+
+def is_release_date(date):
+    if not DATE_SHAPE.fullmatch(date):
+        return False
+    try:
+        datetime.strptime(date, DATE_FORMAT)
+    except ValueError:
+        return False
+    return True
 
 
 def build_source(ipa_path, *, tag, repository, date):
     """Returns the source as a dict, for the IPA at `ipa_path` published as
     `tag` on `repository` (owner/name) at `date` (ISO 8601).
 
-    Raises SourceError when the IPA is signed, is not exactly one app, lacks
-    a version key, or carries a version other than the tag's, and when the
-    date, tag or IPA file name has another shape than the workflow gives.
+    Raises SourceError when the IPA or an executable in it is signed, is not
+    exactly one app, lacks a version key, or carries a version other than the
+    tag's, and when the date, tag or IPA file name has another shape than the
+    workflow gives.
     """
     if not REPOSITORY_SHAPE.fullmatch(repository):
         raise SourceError(f"repository must be owner/name, not {repository!r}")
-    if not DATE_SHAPE.fullmatch(date):
+    if not is_release_date(date):
         raise SourceError(f"date must be YYYY-MM-DDTHH:MM:SSZ, not {date!r}")
     if not TAG_SHAPE.fullmatch(tag):
         raise SourceError(f"tag must be v followed by a version, not {tag!r}")
@@ -143,8 +236,14 @@ def build_source(ipa_path, *, tag, repository, date):
             raise SourceError(
                 f"{app} is signed; its entitlements would have to be listed"
             )
-        info = read_plist(ipa, app + "Info.plist")
-        privacy = privacy_permissions(ipa, app, names)
+        infos = bundle_infos(ipa, app, names)
+        signed = signed_executable(ipa, infos)
+        if signed is not None:
+            raise SourceError(
+                f"{signed} carries a code signature; its entitlements would have to be listed"
+            )
+        info = infos[app]
+        privacy = privacy_permissions(infos)
 
     version = required(info, "CFBundleShortVersionString")
     if tag != f"v{version}":
@@ -215,6 +314,11 @@ def main(argv=None):
             args.output.write_text(text, encoding="utf-8")
     except (SourceError, OSError, zipfile.BadZipFile) as error:
         print(f"altstore-source: {error}", file=sys.stderr)
+        return 1
+    # What zipfile raises for an unsupported compression method, an
+    # encrypted entry and corrupt deflate data.
+    except (NotImplementedError, RuntimeError, zlib.error) as error:
+        print(f"altstore-source: cannot read the IPA: {error}", file=sys.stderr)
         return 1
     return 0
 

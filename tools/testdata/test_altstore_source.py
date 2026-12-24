@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import plistlib
+import struct
 import sys
 import tempfile
 import unittest
@@ -16,13 +17,20 @@ import zipfile
 from contextlib import redirect_stderr
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "altstore-source.py"
+TOOLS = Path(__file__).resolve().parent.parent
 # Bytecode beside the script would record its absolute path, and a stray
 # tools/__pycache__ is easy to commit.
 sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("altstore_source", SCRIPT)
-altstore_source = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(altstore_source)
+
+
+def load(module_name, file_name):
+    spec = importlib.util.spec_from_file_location(module_name, TOOLS / file_name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+altstore_source = load("altstore_source", "altstore-source.py")
 
 REPOSITORY = "example/tsuburu"
 TAG = "v1.2.3"
@@ -38,14 +46,56 @@ BASE_INFO = {
 }
 
 
-def write_ipa(folder, info, extra=None, binary_plist=True):
+LC_UUID = 0x1B
+LC_CODE_SIGNATURE = 0x1D
+
+
+def mach_o(*commands):
+    """A 64-bit little-endian Mach-O header with one 16-byte load command
+    per entry of `commands`."""
+    body = b"".join(struct.pack("<II", command, 16) + b"\0" * 8 for command in commands)
+    header = struct.pack(
+        "<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, len(commands), len(body), 0, 0
+    )
+    return header + body
+
+
+def universal(*slices):
+    """A universal binary holding `slices`, each at a 64-byte aligned offset."""
+    offset = 64
+    entries, payload = b"", b""
+    for binary in slices:
+        entries += struct.pack(
+            ">iiIII", 0x0100000C, 0, offset + len(payload), len(binary), 6
+        )
+        payload += binary + b"\0" * (-len(binary) % 64)
+    head = struct.pack(">II", 0xCAFEBABE, len(slices)) + entries
+    return head + b"\0" * (offset - len(head)) + payload
+
+
+UNSIGNED = mach_o(LC_UUID)
+SIGNED = mach_o(LC_UUID, LC_CODE_SIGNATURE)
+EXTENSION = "Payload/tsuburu.app/PlugIns/share.appex/"
+
+
+def extension_entries(info=None, executable=UNSIGNED):
+    """The entries of an unsigned share extension, with `info` added to its
+    Info.plist."""
+    plist = dict({"CFBundleExecutable": "share"}, **(info or {}))
+    return {
+        EXTENSION + "Info.plist": plistlib.dumps(plist),
+        EXTENSION + "share": executable,
+    }
+
+
+def write_ipa(folder, info, extra=None, binary_plist=True, executable=UNSIGNED):
     """Writes Payload/tsuburu.app with `info` as its Info.plist, plus `extra`
     entries (archive path -> bytes), and returns the IPA's path."""
     path = Path(folder) / "tsuburu-1.2.3-unsigned.ipa"
     fmt = plistlib.FMT_BINARY if binary_plist else plistlib.FMT_XML
     with zipfile.ZipFile(path, "w") as ipa:
         ipa.writestr("Payload/tsuburu.app/Info.plist", plistlib.dumps(info, fmt=fmt))
-        ipa.writestr("Payload/tsuburu.app/tsuburu", b"\0" * 64)
+        ipa.writestr("Payload/tsuburu.app/tsuburu", executable)
         for name, content in (extra or {}).items():
             ipa.writestr(name, content)
     return path
@@ -108,11 +158,10 @@ class BuildSource(unittest.TestCase):
         )
 
     def test_privacy_keys_of_app_extensions_are_included(self):
-        extension = plistlib.dumps({"NSMicrophoneUsageDescription": "Listen."})
         ipa = write_ipa(
             self.folder.name,
             BASE_INFO,
-            {"Payload/tsuburu.app/PlugIns/share.appex/Info.plist": extension},
+            extension_entries({"NSMicrophoneUsageDescription": "Listen."}),
         )
         self.assertEqual(
             build(ipa)["apps"][0]["appPermissions"]["privacy"],
@@ -193,6 +242,61 @@ class BuildSource(unittest.TestCase):
         with self.assertRaisesRegex(altstore_source.SourceError, "signed"):
             build(ipa)
 
+    def test_refuses_an_executable_with_a_code_signature(self):
+        big_endian = (
+            struct.pack(">IiiIIII", 0xFEEDFACE, 18, 0, 2, 1, 16, 0)
+            + struct.pack(">II", LC_CODE_SIGNATURE, 16)
+            + b"\0" * 8
+        )
+        cases = {
+            "app": SIGNED,
+            "universal app": universal(UNSIGNED, SIGNED),
+            "big-endian app": big_endian,
+        }
+        for case, executable in cases.items():
+            with self.subTest(case=case):
+                ipa = write_ipa(self.folder.name, BASE_INFO, executable=executable)
+                with self.assertRaisesRegex(
+                    altstore_source.SourceError, "tsuburu carries a code signature"
+                ):
+                    build(ipa)
+
+    def test_refuses_an_extension_executable_with_a_code_signature(self):
+        ipa = write_ipa(
+            self.folder.name, BASE_INFO, extension_entries(executable=SIGNED)
+        )
+        with self.assertRaisesRegex(
+            altstore_source.SourceError, "share.appex/share carries a code signature"
+        ):
+            build(ipa)
+
+    def test_accepts_unsigned_universal_and_extension_executables(self):
+        ipa = write_ipa(
+            self.folder.name,
+            BASE_INFO,
+            extension_entries(),
+            executable=universal(UNSIGNED, UNSIGNED),
+        )
+        self.assertEqual(build(ipa)["apps"][0]["appPermissions"]["entitlements"], [])
+
+    def test_refuses_an_executable_it_cannot_read(self):
+        cases = {
+            "not Mach-O": b"\0" * 64,
+            "truncated": SIGNED[:40],
+            "missing": None,
+        }
+        for case, executable in cases.items():
+            with self.subTest(case=case):
+                path = Path(self.folder.name) / "tsuburu-1.2.3-unsigned.ipa"
+                with zipfile.ZipFile(path, "w") as ipa:
+                    ipa.writestr(
+                        "Payload/tsuburu.app/Info.plist", plistlib.dumps(BASE_INFO)
+                    )
+                    if executable is not None:
+                        ipa.writestr("Payload/tsuburu.app/tsuburu", executable)
+                with self.assertRaisesRegex(altstore_source.SourceError, "tsuburu"):
+                    build(path)
+
     def test_refuses_a_malformed_info_plist(self):
         path = Path(self.folder.name) / "tsuburu-1.2.3-unsigned.ipa"
         with zipfile.ZipFile(path, "w") as ipa:
@@ -218,7 +322,14 @@ class BuildSource(unittest.TestCase):
 
     def test_refuses_a_date_in_another_shape(self):
         ipa = write_ipa(self.folder.name, BASE_INFO)
-        for date in ["2026-12-24", "2026-12-24T00:00:00+09:00", "yesterday"]:
+        for date in [
+            "2026-12-24",
+            "2026-12-24T00:00:00+09:00",
+            "yesterday",
+            "2026-13-01T00:00:00Z",
+            "2026-02-30T00:00:00Z",
+            "２０２６-12-24T00:00:00Z",
+        ]:
             with self.subTest(date=date):
                 with self.assertRaisesRegex(altstore_source.SourceError, "date"):
                     altstore_source.build_source(
@@ -277,6 +388,47 @@ class CommandLine(unittest.TestCase):
             with redirect_stderr(stderr):
                 self.assertEqual(altstore_source.main(args[:-1] + [str(unwritable)]), 1)
             self.assertTrue(stderr.getvalue().startswith("altstore-source: "))
+
+    def test_reports_an_archive_it_cannot_read(self):
+        # Patched in the archive after writing: zipfile has no way to write
+        # an encrypted entry or an unknown method, and corrupt deflate data
+        # only appears once the bytes are changed.
+        def unknown_method(data):
+            entry = data.index(b"PK\x01\x02")
+            return data[: entry + 10] + struct.pack("<H", 99) + data[entry + 12 :]
+
+        def encrypted(data):
+            entry = data.index(b"PK\x01\x02")
+            (flags,) = struct.unpack_from("<H", data, entry + 8)
+            return data[: entry + 8] + struct.pack("<H", flags | 1) + data[entry + 10 :]
+
+        def corrupt_deflate(data):
+            start = 30 + len("Payload/tsuburu.app/Info.plist")
+            return data[:start] + b"\xff" * 8 + data[start + 8 :]
+
+        for case, patch in {
+            "unknown compression method": unknown_method,
+            "encrypted entry": encrypted,
+            "corrupt deflate data": corrupt_deflate,
+        }.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "tsuburu-1.2.3-unsigned.ipa"
+                with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as ipa:
+                    ipa.writestr(
+                        "Payload/tsuburu.app/Info.plist", plistlib.dumps(BASE_INFO)
+                    )
+                path.write_bytes(patch(path.read_bytes()))
+                args = ["--ipa", str(path), "--tag", TAG]
+                args += ["--repository", REPOSITORY, "--date", DATE]
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    self.assertEqual(altstore_source.main(args), 1)
+                self.assertTrue(
+                    stderr.getvalue().startswith(
+                        "altstore-source: cannot read the IPA: "
+                    )
+                )
+                self.assertEqual(len(stderr.getvalue().splitlines()), 1)
 
 
 if __name__ == "__main__":
