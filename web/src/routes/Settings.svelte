@@ -63,7 +63,7 @@
   // saying so. Asked unconditionally: turning it on answers before the first
   // byte moves, so what it says at that moment is no guide to what to do next.
   $effect(() => {
-    if (!meaningSearchOffered) return
+    if (!meaningSearchOffered || stopped) return
     void refreshModel()
     const timer = setInterval(() => void refreshModel(), 1000)
     return () => clearInterval(timer)
@@ -96,14 +96,17 @@
   // The program asks once when it starts; this is only so the answer, and the
   // fetching after it, reach the screen.
   $effect(() => {
+    if (stopped) return
     void refreshUpdate()
     const timer = setInterval(() => void refreshUpdate(), 1500)
     return () => clearInterval(timer)
   })
 
   // Only the desktop program offers it; a phone or a server on a network
-  // has no window to start it from again.
+  // has no window to start it from again. Once it has stopped, the polls
+  // above stop too: there is nothing left to ask.
   let quitOffered = $state(false)
+  let quitting = $state(false)
   let quitFailed = $state(false)
   let stopped = $state(false)
 
@@ -116,12 +119,16 @@
   })
 
   async function quitNow() {
+    if (quitting) return
     quitFailed = false
+    quitting = true
     try {
       await api.quit()
       stopped = true
     } catch {
       quitFailed = true
+    } finally {
+      quitting = false
     }
   }
 
@@ -136,6 +143,7 @@
   // The status line is what makes a miss readable as "not yet" instead of
   // "does not exist", so keep it fresh while the page is open.
   $effect(() => {
+    if (stopped) return
     void refreshStatus()
     const timer = setInterval(() => void refreshStatus(), 5000)
     return () => clearInterval(timer)
@@ -437,9 +445,8 @@
     <h1>{t('quit.stopped')}</h1>
     <p class="muted">{t('quit.stoppedNote')}</p>
   </main>
-{/if}
-
-<main hidden={stopped}>
+{:else}
+<main>
   <h1>{t('nav.settings')}</h1>
 
   <!-- Its home. It used to live only in the bar at the top of every screen,
@@ -527,7 +534,7 @@
           <h2>{t('quit.title')}</h2>
           <p class="muted small">{t('quit.note')}</p>
         </div>
-        <button onclick={() => void quitNow()}>{t('quit.button')}</button>
+        <button disabled={quitting} onclick={() => void quitNow()}>{t('quit.button')}</button>
       </div>
       {#if quitFailed}
         <p class="muted small" role="alert">{t('quit.failed')}</p>
@@ -1025,6 +1032,7 @@
 
   <Backup />
 </main>
+{/if}
 
 <style>
   .tongue {

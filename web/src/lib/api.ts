@@ -742,10 +742,19 @@ export function quitState(): Promise<QuitState> {
   return request('/api/quit')
 }
 
-/// Stops tsuburu the way closing its window does. The answer comes back
-/// before the server stops.
-export function quit(): Promise<QuitState> {
-  return send('POST', '/api/quit')
+/// Stops tsuburu the way ctrl+c does. The server answers before it stops,
+/// with an empty 202, or a 403 where quitting is not offered.
+export async function quit(): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch('/api/quit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+    })
+  } catch {
+    throw new ApiError('network', 'could not reach the tsuburu server')
+  }
+  if (!response.ok) throw new ApiError('unsupported', `quitting was refused with ${response.status}`)
 }
 
 /// The model that turns a phrase into a vector: what it is doing, and whether

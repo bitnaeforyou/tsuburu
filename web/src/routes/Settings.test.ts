@@ -14,6 +14,8 @@ const hiding = vi.hoisted(() => vi.fn(async (tags: string[]) => ({ tags })))
 const hidden = vi.hoisted(() => ({ tags: [] as string[] }))
 /// Stands in for `GET /api/update`; `null` leaves it unanswered.
 const updating = vi.hoisted(() => ({ state: null as Record<string, unknown> | null }))
+/// Counts the polls of `GET /api/update`.
+const askedForUpdate = vi.hoisted(() => vi.fn())
 /// Stands in for `GET /api/dialogue/stored`; `null` leaves it unanswered.
 const kept = vi.hoisted(() => ({
   works: null as { items: never[]; total: number; bytes: number; vectors: number } | null,
@@ -21,7 +23,7 @@ const kept = vi.hoisted(() => ({
 /// Stands in for `GET /api/quit`; `null` leaves it unanswered.
 const quitting = vi.hoisted(() => ({ available: null as boolean | null }))
 /// Stands in for `POST /api/quit`.
-const quit = vi.hoisted(() => vi.fn(async () => ({ available: true })))
+const quit = vi.hoisted(() => vi.fn(async () => {}))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
@@ -43,7 +45,10 @@ vi.mock('../lib/api', async (original) => {
     setHomeTags: (tags: string[]) => saving(tags),
     hiddenTags: async () => ({ tags: hidden.tags }),
     setHiddenTags: (tags: string[]) => hiding(tags),
-    updateState: () => (updating.state ? Promise.resolve(updating.state) : new Promise(() => {})),
+    updateState: () => {
+      askedForUpdate()
+      return updating.state ? Promise.resolve(updating.state) : new Promise(() => {})
+    },
     stored: () => (kept.works ? Promise.resolve(kept.works) : new Promise(() => {})),
     quitState: () =>
       quitting.available === null
@@ -211,10 +216,11 @@ describe('meaning search', () => {
 describe('quitting', () => {
   beforeEach(() => {
     quit.mockReset()
-    quit.mockImplementation(async () => ({ available: true }))
+    quit.mockImplementation(async () => {})
   })
   afterEach(() => {
     quitting.available = null
+    vi.useRealTimers()
   })
 
   test('offers no button before the server says it may', async () => {
@@ -253,5 +259,34 @@ describe('quitting', () => {
     await settle()
     expect(screen.getByText(t('quit.failed'))).toBeTruthy()
     expect(screen.queryByRole('heading', { name: t('quit.stopped') })).toBeNull()
+  })
+
+  test('sends one quit however often the button is pressed', async () => {
+    quitting.available = true
+    let answer = () => {}
+    quit.mockImplementation(() => new Promise<void>((resolve) => (answer = resolve)))
+    const screen = render(Settings)
+    await settle()
+    const button = screen.getByRole('button', { name: t('quit.button') })
+    await fireEvent.click(button)
+    await settle()
+    expect(button).toHaveProperty('disabled', true)
+    await fireEvent.click(button)
+    expect(quit).toHaveBeenCalledTimes(1)
+    answer()
+    await settle()
+    expect(screen.getByRole('heading', { name: t('quit.stopped') })).toBeTruthy()
+  })
+
+  test('stops asking a server that has stopped', async () => {
+    vi.useFakeTimers()
+    quitting.available = true
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('quit.button') }))
+    await settle()
+    askedForUpdate.mockClear()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(askedForUpdate).not.toHaveBeenCalled()
   })
 })

@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import * as api from './api'
-import { findDownloads, refresh } from './api'
+import { ApiError, findDownloads, quit, refresh } from './api'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -32,6 +32,18 @@ describe('refreshing', () => {
     const init = fetched.mock.calls[0][1]
     expect(init?.method).toBe('POST')
     expect(new Headers(init?.headers).get('content-type')).toBe('application/json')
+  })
+})
+
+describe('quitting', () => {
+  test('takes the empty answer of a server about to stop', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 202 })))
+    await expect(quit()).resolves.toBeUndefined()
+  })
+
+  test('fails where the server refuses to quit', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('refused', { status: 403 })))
+    await expect(quit()).rejects.toBeInstanceOf(ApiError)
   })
 })
 
