@@ -89,27 +89,115 @@ function fakeResponse(path, method = 'GET', { status = 200, serverAddr = SERVER_
   }
 }
 
+const ROUTER_SOURCE = readFileSync(new URL('../../crates/tsuburu-server/src/lib.rs', import.meta.url), 'utf8')
+
+/**
+ * The router chain of lib.rs, from `Router::new()` to `.with_state(`, with
+ * comments blanked so a comment that names a handler call cannot stand in for
+ * the call itself.
+ */
+function routerChain(source) {
+  const start = source.indexOf('Router::new()')
+  const end = source.indexOf('.with_state(', start)
+  assert.ok(start >= 0 && end > start, 'the router chain in lib.rs was not found')
+  return source.slice(start, end).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ')
+}
+
+/** Every method router axum offers, so one the table does not classify still shows up. */
+const METHOD_CALL = /\b(get|post|put|delete|patch|head|options|trace|connect|any|on)\(/g
+const HANDLER_CALL = /\b(get|post|put|delete|patch|head|options|trace|connect|any)\(\s*([A-Za-z_]\w*(?:::[A-Za-z_]\w*)+)\s*\)/g
+
 /** Every `.route("path", handlers)` in the router, with the methods and `module::function` handlers it names. */
-function routerTable() {
-  const source = readFileSync(new URL('../../crates/tsuburu-server/src/lib.rs', import.meta.url), 'utf8')
-  const pieces = source.split(/\.route\(\s*"/).slice(1)
+function routerTable(source = ROUTER_SOURCE) {
+  const pieces = routerChain(source).split(/\.route\(\s*"/).slice(1)
   return pieces.map((piece) => {
     const path = piece.slice(0, piece.indexOf('"'))
     const calls = piece.split(/\.fallback\(/)[0]
-    const methods = [...calls.matchAll(/\b(get|post|put|delete|patch)\(/g)].map(([, verb]) => verb.toUpperCase())
+    const methods = [...calls.matchAll(METHOD_CALL)].map(([, verb]) => verb.toUpperCase())
+    for (const method of new Set(methods)) {
+      const count = methods.filter((named) => named === method).length
+      if (count > 1) throw new Error(`${method} named twice on ${path}`)
+    }
     const handlers = Object.fromEntries(
-      [...calls.matchAll(/\b(get|post|put|delete|patch)\(\s*([A-Za-z_]\w*(?:::[A-Za-z_]\w*)+)\s*\)/g)].map(
-        ([, verb, handler]) => [verb.toUpperCase(), handler],
-      ),
+      [...calls.matchAll(HANDLER_CALL)].map(([, verb, handler]) => [verb.toUpperCase(), handler]),
     )
-    return { path, methods: [...new Set(methods)], handlers }
+    return { path, methods, handlers }
   })
+}
+
+/** The argument of every `.layer(` and `.route_layer(` in the router chain, with spaces collapsed. */
+function routerLayers(source = ROUTER_SOURCE) {
+  const chain = routerChain(source)
+  const layers = []
+  for (const found of chain.matchAll(/\.(?:route_)?layer\(/g)) {
+    let depth = 1
+    let at = found.index + found[0].length
+    const from = at
+    while (depth > 0 && at < chain.length) {
+      if (chain[at] === '(') depth += 1
+      if (chain[at] === ')') depth -= 1
+      at += 1
+    }
+    const kind = found[0].startsWith('.route_') ? 'route_layer ' : ''
+    layers.push(kind + chain.slice(from, at - 1).replace(/\s+/g, ' ').trim())
+  }
+  return layers
 }
 
 test('the router has no nested or merged routers the table could miss', () => {
   const source = readFileSync(new URL('../../crates/tsuburu-server/src/lib.rs', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /\.(nest|nest_service|merge|route_service)\(/)
   assert.ok(routerTable().length > 50)
+})
+
+/** The layers lib.rs adds today; a new one can change what a route does, so the table must be re-read. */
+const KNOWN_LAYERS = [
+  'axum::extract::DefaultBodyLimit::max(traces::IMPORT_BODY_LIMIT)',
+  'axum::Extension(reach)',
+  'axum::extract::DefaultBodyLimit::max(SHARD_UPLOAD_LIMIT)',
+  'axum::middleware::from_fn_with_state(admission, guard::only_this_machine)',
+  'axum::middleware::map_response(guard::forbid_framing)',
+  'TraceLayer::new_for_http()',
+]
+
+function mutateRouter(from, to) {
+  const mutated = ROUTER_SOURCE.replace(from, to)
+  assert.notEqual(mutated, ROUTER_SOURCE, `mutation ${from} found nothing to change`)
+  return mutated
+}
+
+test('the router reader ignores comments that name a handler', () => {
+  const trailing = mutateRouter('get(update::state))', 'get(update::check)) // was get(update::state)')
+  assert.deepEqual(routerTable(trailing).find(({ path }) => path === '/api/update').handlers, { GET: 'update::check' })
+  const inside = mutateRouter('get(update::state))', 'get(/* get(update::state) */ update::check))')
+  assert.deepEqual(routerTable(inside).find(({ path }) => path === '/api/update').handlers, { GET: 'update::check' })
+})
+
+test('the router reader refuses a method named twice on one route', () => {
+  const twice = mutateRouter('get(update::state))', 'get(update::state).get(update::check))')
+  assert.throws(() => routerTable(twice), /GET named twice on \/api\/update/)
+})
+
+test('the router reader sees every method router, not only the five it classifies', () => {
+  for (const [call, method] of [
+    ['head(update::check)', 'HEAD'],
+    ['options(update::check)', 'OPTIONS'],
+    ['any(update::check)', 'ANY'],
+  ]) {
+    const added = mutateRouter('get(update::state))', `get(update::state).${call})`)
+    assert.deepEqual(routerTable(added).find(({ path }) => path === '/api/update').methods, ['GET', method])
+  }
+})
+
+test('lib.rs adds only the layers the table was classified with', () => {
+  assert.deepEqual(routerLayers(), KNOWN_LAYERS)
+  const onRoute = mutateRouter('get(update::state))', 'get(update::state).layer(axum::Extension(reach)))')
+  assert.notDeepEqual(routerLayers(onRoute), KNOWN_LAYERS)
+  const routeLayer = mutateRouter(
+    '.fallback(assets::serve)',
+    '.route_layer(tower::util::MapRequestLayer::new(f))\n        .fallback(assets::serve)',
+  )
+  assert.notDeepEqual(routerLayers(routeLayer), KNOWN_LAYERS)
 })
 
 test('every route and method in lib.rs is classified', () => {
