@@ -307,8 +307,36 @@ describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s inter
     expect(starting).toHaveBeenCalledWith(7)
     expect(status.textContent?.trim()).toBe(first)
     expect(status.classList.contains('quiet')).toBe(false)
+    expect(status).toHaveAttribute('aria-busy', 'true')
+    expect(status.classList.contains('stale')).toBe(true)
     answer({ id: 7, wanted: 1 })
     await pass()
     expect(status.textContent?.trim()).toBe(t('downloads.queued', { n: 1 }))
+    expect(status).not.toHaveAttribute('aria-busy')
+    expect(status.classList.contains('stale')).toBe(false)
+  })
+
+  test('says an answer again when it is worded like the last one', async () => {
+    starting.mockImplementation(async (id) => ({ id, wanted: 1 }))
+    const { screen } = await opened()
+    const box = screen.getByLabelText(t('downloads.byNumber'))
+    const status = screen.container.querySelector('.started')!
+    const submit = async (text: string) => {
+      await fireEvent.input(box, { target: { value: text } })
+      await fireEvent.submit(box.closest('form')!)
+      await pass()
+    }
+    for (const typed of ['7', 'x']) {
+      await submit(typed)
+      const first = status.textContent?.trim()
+      const changes: MutationRecord[] = []
+      const watching = new MutationObserver((records) => changes.push(...records))
+      watching.observe(status, { childList: true, characterData: true, subtree: true })
+      await submit(typed === '7' ? '8' : 'y')
+      await Promise.resolve()
+      watching.disconnect()
+      expect(status.textContent?.trim()).toBe(first)
+      expect(changes.length).toBeGreaterThan(0)
+    }
   })
 })

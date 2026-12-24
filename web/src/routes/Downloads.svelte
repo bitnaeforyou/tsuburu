@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import * as api from '../lib/api'
   import { downloaded } from '../lib/library.svelte'
   import { t, type Key } from '../lib/i18n.svelte'
@@ -259,14 +259,10 @@
   async function downloadNumbers(event: SubmitEvent) {
     event.preventDefault()
     const { ids, unknown } = galleriesNamed(asked)
-    // The last answer stays until the new one replaces both halves at once:
-    // an emptied line took its room away while the works were being started,
-    // and everything under it moved up and back down.
-    if (ids.length === 0) {
-      started = t('downloads.queuedNone')
-      notNumbers = ''
-      return
-    }
+    if (ids.length === 0) return say(t('downloads.queuedNone'), '')
+    // The last answer stays, dimmed and marked busy, until the new one
+    // replaces both halves at once: an emptied line took its room away while
+    // the works were being started, and everything under it moved.
     asking = true
     const had = new Set(items.filter((item) => item.complete).map((item) => item.id))
     // Asked before the server is, which would refuse them in English.
@@ -289,11 +285,21 @@
     const running = ids.filter((id) => busy.has(id)).length
     if (running) said.push(t('downloads.queuedBusy', { n: running }))
     if (failed.length) said.push(t('downloads.queuedFailed', { list: failed.join(', ') }))
-    started = said.join(' · ')
-    notNumbers = unknown.join(', ')
     if (begun) asked = ''
-    asking = false
+    await say(said.join(' · '), unknown.join(', '))
     await load()
+  }
+
+  /// A live region speaks only when its text changes, so an answer worded
+  /// like the last one would go unsaid. Emptied and refilled before the next
+  /// paint, it is said every time and the line never loses its height.
+  async function say(answer: string, unknown: string) {
+    started = ''
+    notNumbers = ''
+    await tick()
+    started = answer
+    notNumbers = unknown
+    asking = false
   }
 
   const size = (n: number) =>
@@ -320,7 +326,13 @@
     />
     <button type="submit" disabled={asking || !asked.trim()}>{t('downloads.byNumberButton')}</button>
   </form>
-  <p class="muted started" class:quiet={!started && !notNumbers} role="status">
+  <p
+    class="muted started"
+    class:quiet={!started && !notNumbers}
+    class:stale={asking}
+    role="status"
+    aria-busy={asking || undefined}
+  >
     {started}{#if notNumbers}{started ? ' · ' : ''}<TypedText key="downloads.queuedUnknown" name="list" text={notNumbers} />{/if}
   </p>
   <!-- Out here rather than with the list: deleting the last of them takes
@@ -688,6 +700,11 @@
   }
   .started {
     overflow-wrap: anywhere;
+  }
+  /* The last answer while the next is asked for: still there for the
+     line's height, but no longer read as what is true now. */
+  .started.stale {
+    opacity: 0.5;
   }
   /* `:global` for the one that is a component of its own: scoped styles
      stop at its edge, and it came out a size larger than its neighbours. */
