@@ -2,7 +2,7 @@
   import * as api from '../lib/api'
   import { keptThisVisit } from '../lib/kept'
   import { untrack } from 'svelte'
-  import { i18n, kindName, languageName, t, number } from '../lib/i18n.svelte'
+  import { i18n, kindName, languageName, languageTag, t, number } from '../lib/i18n.svelte'
   import ErrorNote from '../lib/ErrorNote.svelte'
   import { downloaded, library, read as readSoFar } from '../lib/library.svelte'
   import { toArtist, toGallery, toKeyword, toSearch, toSeries, toTerm } from '../lib/router'
@@ -283,7 +283,7 @@
   {#if reading}
     <!-- While the pages have the screen, the bar is the only thing left
          saying which work they belong to. -->
-    <h1>{gallery?.title ?? `#${id}`}</h1>
+    <h1 lang={languageTag(gallery?.language)}>{gallery?.title ?? `#${id}`}</h1>
   {:else}
     <span class="rest"></span>
   {/if}
@@ -354,9 +354,9 @@
       <div class="facts">
         <!-- The bar truncates a long title to one line; its own page is where
              a work gets to be called by its whole name. -->
-        <h1 class="title">{gallery.title ?? `#${id}`}</h1>
+        <h1 class="title" lang={languageTag(gallery.language)}>{gallery.title ?? `#${id}`}</h1>
         {#if gallery.japanese_title && gallery.japanese_title !== gallery.title}
-          <p class="other">{gallery.japanese_title}</p>
+          <p class="other" lang="ja">{gallery.japanese_title}</p>
         {/if}
 
         <p class="line whole-words">

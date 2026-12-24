@@ -188,6 +188,14 @@ export function languageName(language: string): string {
   return (tag && platformLanguageName(tag)) || language
 }
 
+/// A work's language as the BCP 47 tag its text is marked with, so the
+/// browser breaks and shapes it as that language rather than the
+/// interface's. Nothing for a language hitomi did not name or this table
+/// does not know: the text then inherits the interface language, as before.
+export function languageTag(language: string | null | undefined): string | undefined {
+  return language ? LANGUAGE_TAGS[language] : undefined
+}
+
 /// A word as `female:glasses` or `artist:someone`, with the namespace said
 /// in the interface language. For showing only: what is searched keeps
 /// hitomi's own prefix.

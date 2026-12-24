@@ -203,6 +203,21 @@ body {
   word-break: keep-all;
 }
 
+/* A work's title and lines carry the work's own `lang`, and break the way
+   that language is written whatever the interface is in: Korean at spaces,
+   the rest by their own rules. Japanese and Chinese have no spaces, so
+   `keep-all` would make a whole title one word. Latin breaks at spaces
+   either way. */
+:where([lang]:lang(ko)) {
+  word-break: keep-all;
+}
+:where([lang]:not(:lang(ko))) {
+  word-break: normal;
+}
+:where([lang]:lang(ja)) {
+  line-break: strict;
+}
+
 /* Headings descend by level here, so a screen only says a size when it means
    something other than its level - a title in a bar is chrome, not a heading
    that outranks the page. */

@@ -7,7 +7,7 @@
   import { split as splitTag } from './tags'
   import { view } from './view.svelte'
   import { toGallery } from './router'
-  import { languageName, t } from './i18n.svelte'
+  import { languageName, languageTag, t } from './i18n.svelte'
 
   let {
     id,
@@ -132,7 +132,7 @@
     <!-- What the work is, as one block: a row puts it beside the cover, and
          a cover puts it underneath. -->
     <div class="said">
-    <svelte:element this={`h${level}`} class="title" title={title}>{title}</svelte:element>
+    <svelte:element this={`h${level}`} class="title" title={title} lang={languageTag(language)}>{title}</svelte:element>
     <p class="meta whole-words">
       <span class="id">#{id}</span>
       &middot; {t('common.pages', { n: pages })}{said ? ` · ${said}` : ''}

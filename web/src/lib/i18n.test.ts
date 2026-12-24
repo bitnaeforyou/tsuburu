@@ -169,8 +169,12 @@ function innermostRules(css: string) {
 }
 
 // Under `keep-all` a Japanese sentence is one unbreakable word that sets the
-// width of its row; only short, whole-word things may have it there.
-const KEEP_ALL_IN_JAPANESE = [':where(:root:lang(ja)) :where(button, .whole-words)']
+// width of its row; only short, whole-word things, and text that says it is
+// Korean, may have it there.
+const KEEP_ALL_IN_JAPANESE = [
+  ':where(:root:lang(ja)) :where(button, .whole-words)',
+  ':where([lang]:lang(ko))',
+]
 
 describe('the stylesheet', () => {
   const rules = innermostRules(APP_CSS)
@@ -201,7 +205,11 @@ describe('line breaking, as computed', () => {
     document.body.innerHTML = `
       <span class="confirm whole-words">確認の文</span>
       <button>ボタンの名前</button>
-      <label class="check"><input type="checkbox" />長い説明の文</label>`
+      <label class="check"><input type="checkbox" />長い説明の文</label>
+      <h2 class="content" lang="ko">친구에게 고백하는 이야기</h2>
+      <h2 class="content" lang="ja">友達に告白する話</h2>
+      <h2 class="content" lang="en">A placeholder title</h2>
+      <button><span class="content" lang="ja">ボタンの中の題</span></button>`
   })
 
   afterEach(() => {
@@ -232,4 +240,34 @@ describe('line breaking, as computed', () => {
     expect(wordBreak(document.querySelector('button'))).toBe('keep-all')
     expect(wordBreak(document.querySelector('.whole-words'))).toBe('keep-all')
   })
+
+  const content = (lang: string | null) =>
+    [...document.querySelectorAll('h2.content')].find((element) => element.getAttribute('lang') === lang) ??
+    null
+
+  // Content says its own language, so it breaks the same under every
+  // interface: Korean at spaces, Japanese anywhere but strictly.
+  for (const locale of ['en', 'ko', 'ja'] as const) {
+    test(`breaks Korean content at spaces under the ${locale} interface`, () => {
+      i18n.set(locale)
+      expect(wordBreak(content('ko'))).toBe('keep-all')
+    })
+
+    test(`breaks Japanese content strictly under the ${locale} interface`, () => {
+      i18n.set(locale)
+      const japanese = content('ja')
+      expect(wordBreak(japanese)).toBe('normal')
+      expect(japanese && getComputedStyle(japanese).lineBreak).toBe('strict')
+      const inButton = document.querySelector('button .content')
+      expect(wordBreak(inButton)).toBe('normal')
+      expect(inButton && getComputedStyle(inButton).lineBreak).toBe('strict')
+    })
+
+    test(`leaves English content to break at spaces under the ${locale} interface`, () => {
+      i18n.set(locale)
+      // `line-break` only moves CJK punctuation, so what English inherits of
+      // it changes nothing.
+      expect(wordBreak(content('en'))).toBe('normal')
+    })
+  }
 })

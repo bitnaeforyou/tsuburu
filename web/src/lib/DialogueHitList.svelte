@@ -2,7 +2,7 @@
   import * as api from './api'
   import * as cards from './cards.svelte'
   import type { DialogueHit } from './api'
-  import { kindName, t } from './i18n.svelte'
+  import { kindName, languageTag, t } from './i18n.svelte'
   import { toGallery } from './router'
   import KeptMark from './KeptMark.svelte'
   import CopyNumber from './CopyNumber.svelte'
@@ -81,7 +81,7 @@
         </div>
 
         <a class="body" href={toGallery(hit.gallery_id, hit.page)}>
-          <strong class="title">{card?.title ?? `#${hit.gallery_id}`}</strong>
+          <strong class="title" lang={languageTag(card?.language)}>{card?.title ?? `#${hit.gallery_id}`}</strong>
 
           {#if card}
             <span class="meta whole-words">
@@ -113,7 +113,7 @@
                 </span>
               {/if}
             </span>
-            <q>{hit.snippet.join(' / ')}</q>
+            <q lang={languageTag(card?.language)}>{hit.snippet.join(' / ')}</q>
           </span>
         </a>
       </div>
