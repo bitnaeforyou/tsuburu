@@ -365,6 +365,15 @@ function compiledRuleWithin(file: string, query: string, selector: RegExp): stri
     .join(';')
 }
 
+/// The same, but only from the rules outside every `@media` block.
+function compiledRuleOutsideMedia(file: string, selector: RegExp): string {
+  let css = compiledCss(file)
+  for (const query of new Set([...css.matchAll(/@media ([^{]+?)\s*\{/g)].map((found) => found[1]))) {
+    for (const body of mediaBodies(css, query)) css = css.replace(body, '')
+  }
+  return rulesIn(css, selector)
+}
+
 function compiledCss(file: string): string {
   const source = readFileSync(new URL(file, import.meta.url), 'utf8')
   return compile(source, { filename: file, css: 'external' }).css?.code ?? ''
@@ -422,9 +431,33 @@ test('the reader bar keeps its controls on one line', () => {
   const word = /header\.reading(?:\.svelte-[\w-]+)? \.word(?::where\(\.svelte-[\w-]+\))?/
   expect(compiledRuleWithin(file, phone, word)).toMatch(/clip-path:\s*inset\(50%\)/)
   expect(compiledRule(file, word)).toBe(compiledRuleWithin(file, phone, word))
-  const button = compiledRuleWithin(file, phone, /header\.reading(?:\.svelte-[\w-]+)? > button(?::where\(\.svelte-[\w-]+\))?/)
+})
+
+// The owner's rule: 44px targets at every width, a phone held sideways and
+// a tablet included, not only under the phone breakpoint.
+test('the reader bar buttons are 44px targets at every width', () => {
+  const button = compiledRuleOutsideMedia(
+    '../routes/Gallery.svelte',
+    /header\.reading(?:\.svelte-[\w-]+)? > button(?::where\(\.svelte-[\w-]+\))?/,
+  )
   expect(button).toMatch(/min-inline-size:\s*2\.75rem/)
   expect(button).toMatch(/min-block-size:\s*2\.75rem/)
+})
+
+// At a 24px default font, three 2.75rem buttons and `1000 / 1200` were wider
+// than 320px with a title of no width. Where the bar is narrow for its text
+// the gaps and the counter give way, and the buttons keep 44px.
+test('the reader bar gives way to a large default font before it overflows', () => {
+  const file = '../routes/Gallery.svelte'
+  const narrow = '(max-width: 18em)'
+  const reading = /header\.reading(?:\.svelte-[\w-]+)?/
+  expect(compiledRuleWithin(file, narrow, reading)).toMatch(/gap:\s*0\.25rem/)
+  const button = compiledRuleWithin(file, narrow, /header\.reading(?:\.svelte-[\w-]+)? > button(?::where\(\.svelte-[\w-]+\))?/)
+  expect(button).toMatch(/min-inline-size:\s*44px/)
+  expect(button).toMatch(/min-block-size:\s*44px/)
+  expect(compiledRuleWithin(file, narrow, /header\.reading(?:\.svelte-[\w-]+)? \.counter(?::where\(\.svelte-[\w-]+\))?/)).toMatch(
+    /font-size:\s*var\(--text-xs\)/,
+  )
 })
 
 // A page count in the thousands at 320px, or a larger default font size,
@@ -444,6 +477,12 @@ test('a Settings tag chip and its text can shrink to the panel', () => {
   const file = '../routes/Settings.svelte'
   expect(compiledRule(file, /\.chips(?:\.svelte-[\w-]+)? li(?::where\(\.svelte-[\w-]+\))?/)).toMatch(/min-width:\s*0/)
   expect(compiledRule(file, /\.chips(?:\.svelte-[\w-]+)? li(?::where\(\.svelte-[\w-]+\))? > span(?::where\(\.svelte-[\w-]+\))?/)).toMatch(/min-width:\s*0/)
+})
+
+test('a Settings tag chip keeps its remove button whole', () => {
+  expect(
+    compiledRule('../routes/Settings.svelte', /\.chips(?:\.svelte-[\w-]+)? \.drop(?::where\(\.svelte-[\w-]+\))?/),
+  ).toMatch(/flex:\s*none/)
 })
 
 test('a search term chip can shrink to the row', () => {

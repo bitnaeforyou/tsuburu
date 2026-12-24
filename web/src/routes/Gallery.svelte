@@ -563,6 +563,13 @@
     text-overflow: ellipsis;
   }
 
+  /* Touch targets of at least 44px at every width: a phone held sideways
+     and a tablet are wider than the phone breakpoint and still touched. */
+  header.reading > button {
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
+  }
+
   .star.on {
     color: var(--accent);
     border-color: var(--accent);
@@ -834,8 +841,6 @@
       gap: 0.375rem;
     }
     header.reading > button {
-      min-inline-size: 2.75rem;
-      min-block-size: 2.75rem;
       padding-inline: 0.6rem;
     }
     header h1 {
@@ -892,6 +897,25 @@
     .keep button {
       font-size: var(--text-md);
       padding: 0.45rem 0.7rem;
+    }
+  }
+
+  /* An `em` in a media query is the reader's default font size, so this is
+     a bar narrow for its text: 288px at 16px, 360px at 20px, 432px at 24px.
+     Three 2.75rem buttons and a page count in the thousands no longer fit
+     there even with a title of no width, so the buttons keep 44px and no
+     more, the gaps close up and the counter takes the badge size. */
+  @media (max-width: 18em) {
+    header.reading {
+      gap: 0.25rem;
+    }
+    header.reading > button {
+      min-inline-size: 44px;
+      min-block-size: 44px;
+      padding-inline: 0.4rem;
+    }
+    header.reading .counter {
+      font-size: var(--text-xs);
     }
   }
 </style>
