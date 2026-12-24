@@ -802,7 +802,7 @@
           bind:value={importText}
           rows="3"
           aria-label={t('dialogue.importHistory')}
-          placeholder="https://hitomi.la/doujinshi/…-1234567.html"
+          placeholder="https://hitomi.la/doujinshi/…-777000777.html"
         ></textarea>
         <div class="row">
           <label class="check">

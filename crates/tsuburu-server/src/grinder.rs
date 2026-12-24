@@ -978,7 +978,7 @@ pub struct Coverage {
 }
 
 /// Pulls gallery ids out of pasted text: bare numbers or hitomi URLs
-/// such as `https://hitomi.la/doujinshi/title-korean-1234567.html`.
+/// such as `https://hitomi.la/doujinshi/title-korean-777000777.html`.
 pub fn ids_from_text(text: &str) -> Vec<i32> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -1063,9 +1063,9 @@ mod tests {
 
     #[test]
     fn extracts_ids_from_urls_and_numbers() {
-        let text = "https://hitomi.la/doujinshi/some-title-korean-1234567.html\n\
-                    hitomi.la/reader/2222222.html, 3333333 ; 3333333 junk";
-        assert_eq!(ids_from_text(text), vec![1234567, 2222222, 3333333]);
+        let text = "https://hitomi.la/doujinshi/some-title-korean-777000111.html\n\
+                    hitomi.la/reader/777000222.html, 777000333 ; 777000333 junk";
+        assert_eq!(ids_from_text(text), vec![777000111, 777000222, 777000333]);
     }
 
     #[test]

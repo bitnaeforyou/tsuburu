@@ -287,7 +287,7 @@ From the terminal:
 
 ```console
 tsuburu search "glasses -school"   # search
-tsuburu gallery 1234567            # inspect one work
+tsuburu gallery 777000777          # inspect one work
 tsuburu serve --port 9000          # pick a port (0 takes a free one)
 tsuburu serve --no-open            # do not launch a browser
 ```
