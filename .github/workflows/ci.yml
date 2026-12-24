@@ -102,6 +102,11 @@ jobs:
       - name: Check the recorded corpus list
         run: tools/sign-corpus.sh check-anchor --require
         if: matrix.os == 'ubuntu-latest'
+      # The UI check guard's test mocks the browser and reads the router, so
+      # it fails here when a route is added without being classified.
+      - name: Test the UI check guard
+        run: node --test tools/ui-check/*.test.mjs
+        if: matrix.os == 'ubuntu-latest'
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Network tests are marked ignored and stay out of CI: they depend on
       # a third-party site being up and unchanged.
