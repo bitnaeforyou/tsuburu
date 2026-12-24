@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{RwLock, Semaphore, mpsc};
 use tsuburu_dialogue::artifact::{ChunkReader, WorkGrouper};
-use tsuburu_dialogue::{DialogueStore, PageText, Priority};
+use tsuburu_dialogue::{DialogueError, DialogueStore, PageText, Priority};
 use tsuburu_fetch::HttpFetcher;
 use tsuburu_hitomi::Fetcher;
 use tsuburu_hitomi::{Config, Sort, nozomi};
@@ -26,11 +26,6 @@ use tsuburu_ocr::{Ocr, OcrError, reading_order};
 /// minute), so data installed while tsuburu runs is picked up within about a
 /// minute and a half and the queued gallery loses nothing.
 const HOLD_RECHECK: Duration = Duration::from_secs(30);
-
-/// How long the sweep waits after the dialogue store could not give it the
-/// next gallery, before it asks again. A full or broken disk fails every
-/// gallery the same way, so going on at once would ask in a loop.
-const STORE_RETRY: Duration = Duration::from_secs(10);
 
 /// Vision saturates the Neural Engine; more than this just queues.
 const OCR_WORKERS: usize = 3;
@@ -112,9 +107,10 @@ pub struct GrinderStatus {
     pub pages_per_second: f32,
     pub last_error: Option<String>,
     pub galleries_this_session: u64,
-    /// The store could not record a gallery, so the sweep has stopped until
-    /// tsuburu is started again. redb refuses every write on a handle after
-    /// one failed, and only a new process opens a new one.
+    /// The store refused a write or a read, so indexing (the sweep and pages
+    /// the reader opens) has stopped until tsuburu is started again. redb
+    /// refuses every write on a handle after one failed, and only a new
+    /// process opens a new one.
     pub needs_restart: bool,
 }
 
@@ -139,6 +135,20 @@ enum GalleryError {
         err: OcrError,
     },
     Failed(String),
+}
+
+/// Why a refill added nothing.
+#[derive(Debug)]
+enum RefillError {
+    /// hitomi's lists could not be fetched.
+    Lists(String),
+    Store(DialogueError),
+}
+
+impl From<DialogueError> for RefillError {
+    fn from(err: DialogueError) -> Self {
+        Self::Store(err)
+    }
 }
 
 impl From<String> for GalleryError {
@@ -184,21 +194,18 @@ enum Setback {
     /// Leave the gallery queued and show `status`; nothing is logged per
     /// gallery, since the missing data is logged once per language.
     Hold { status: String },
-    /// Record `reason` against the gallery and show `status`.
-    Fail { reason: String, status: String },
+    /// Record `reason` against the gallery and show it.
+    Fail { reason: String },
 }
 
 /// Decides from the error alone, so a settings change while the gallery was
 /// being fetched cannot turn a missing-data stop into a recorded failure.
-fn setback(id: i32, err: GalleryError) -> Setback {
+fn setback(err: GalleryError) -> Setback {
     match err {
         GalleryError::Unreadable { language, err } => {
             Setback::Hold { status: hold_message(&language, &err) }
         }
-        GalleryError::Failed(reason) => {
-            let status = format!("gallery {id}: {reason}");
-            Setback::Fail { reason, status }
-        }
+        GalleryError::Failed(reason) => Setback::Fail { reason },
     }
 }
 
@@ -409,6 +416,10 @@ impl Grinder {
         bytes: axum::body::Bytes,
         language: &str,
     ) {
+        // The page would be recognised only to be refused by the store.
+        if self.status.read().await.needs_restart {
+            return;
+        }
         let Ok(permit) = Arc::clone(&self.read_permits).acquire_owned().await else { return };
         let ocr = self.ocr_for(language).await;
         let store = Arc::clone(&self.store);
@@ -428,7 +439,16 @@ impl Grinder {
                 match store.merge_pages(gallery, &pages, true) {
                     Ok(0) => {}
                     Ok(_) => self.embed_read_page(gallery, page, &text).await,
-                    Err(err) => tracing::debug!(gallery, page, %err, "could not file a read page"),
+                    Err(err) if err.is_corrupt_record() => {
+                        tracing::debug!(gallery, page, %err, "could not file a read page");
+                    }
+                    Err(err) => {
+                        self.stop_for_restart(format!(
+                            "could not store page {} of {gallery}: {err}",
+                            page + 1
+                        ))
+                        .await;
+                    }
                 }
             }
             Ok(Ok(_)) => {}
@@ -504,11 +524,19 @@ impl Grinder {
             }
         };
         match tsuburu_embed::embedder::parse_embedding(&reply, config.dims) {
-            Ok(vector) => {
-                if let Err(err) = self.store.put_vector(gallery, page, &vector) {
+            Ok(vector) => match self.store.put_vector(gallery, page, &vector) {
+                Ok(()) => {}
+                Err(err) if err.is_corrupt_record() => {
                     tracing::debug!(gallery, page, %err, "could not keep a read page's vector");
                 }
-            }
+                Err(err) => {
+                    self.stop_for_restart(format!(
+                        "could not store the meaning of page {} of {gallery}: {err}",
+                        page + 1
+                    ))
+                    .await;
+                }
+            },
             Err(err) => tracing::debug!(gallery, page, %err, "read page could not be embedded"),
         }
     }
@@ -591,18 +619,19 @@ impl Grinder {
                 }
             }
 
+            // The queue is one table with no records to parse, so any error
+            // here is the database's.
             let next = match self.store.next_pending() {
                 Ok(next) => next,
                 Err(err) => {
-                    self.note_error(format!("queue unavailable: {err}")).await;
-                    tokio::time::sleep(STORE_RETRY).await;
+                    self.stop_for_restart(format!("queue unavailable: {err}")).await;
                     continue;
                 }
             };
 
             match next {
-                // A held or unstored gallery stays at the head of the queue;
-                // the next try asks the engine again before any request.
+                // A held gallery stays at the head of the queue; the next try
+                // asks the engine again before any request.
                 Some(id) => {
                     if let Some(pause) = pause_after(self.process(id).await) {
                         tokio::time::sleep(pause).await;
@@ -611,7 +640,14 @@ impl Grinder {
                 None => match self.refill().await {
                     Ok(0) => tokio::time::sleep(Duration::from_secs(30)).await,
                     Ok(_) => {}
-                    Err(err) => {
+                    Err(RefillError::Store(err)) if !err.is_corrupt_record() => {
+                        self.stop_for_restart(format!("could not refill the queue: {err}")).await;
+                    }
+                    Err(RefillError::Store(err)) => {
+                        self.note_error(format!("could not refill the queue: {err}")).await;
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                    Err(RefillError::Lists(err)) => {
                         self.note_error(format!("could not refill the queue: {err}")).await;
                         tokio::time::sleep(Duration::from_secs(30)).await;
                     }
@@ -623,19 +659,23 @@ impl Grinder {
 
     /// Pulls the next slice of the popularity list that matches the
     /// configured types and is not already done.
-    async fn refill(&self) -> Result<usize, String> {
+    ///
+    /// The store is read before hitomi is asked, so a store that refuses
+    /// reads costs no request.
+    async fn refill(&self) -> Result<usize, RefillError> {
         let settings = self.settings.read().await.clone();
         let language = settings.language.as_str();
-        let popular = self.cfg.sort_list_url(Sort::PopularYear, language);
-        let total =
-            nozomi::count(self.fetcher.as_ref(), &popular).await.map_err(|e| e.to_string())?;
-
         // With re-indexing on, only what this machine has read counts as done.
         let done = if settings.reindex_imported {
-            self.store.locally_indexed_ids().map_err(|e| e.to_string())?
+            self.store.locally_indexed_ids()?
         } else {
-            self.store.done_ids().map_err(|e| e.to_string())?
+            self.store.done_ids()?
         };
+        let popular = self.cfg.sort_list_url(Sort::PopularYear, language);
+        let total = nozomi::count(self.fetcher.as_ref(), &popular)
+            .await
+            .map_err(|e| RefillError::Lists(e.to_string()))?;
+
         let mut allowed: HashSet<i32> = HashSet::new();
         for kind in &settings.kinds {
             let url = self.cfg.type_list_url(kind, language);
@@ -650,7 +690,7 @@ impl Grinder {
         while batch.len() < REFILL_BATCH && *cursor < total {
             let ids = nozomi::page(self.fetcher.as_ref(), &popular, *cursor, REFILL_BATCH)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| RefillError::Lists(e.to_string()))?;
             if ids.is_empty() {
                 break;
             }
@@ -660,9 +700,7 @@ impl Grinder {
         if batch.is_empty() {
             return Ok(0);
         }
-        self.store
-            .enqueue_with(&batch, Priority::Background, settings.reindex_imported)
-            .map_err(|e| e.to_string())
+        Ok(self.store.enqueue_with(&batch, Priority::Background, settings.reindex_imported)?)
     }
 
     /// Logs missing recognition data the first time a language runs into it.
@@ -707,7 +745,8 @@ impl Grinder {
         Ok(ocr)
     }
 
-    /// Stops the sweep after the store refused a write, and says why.
+    /// Stops indexing after the store refused a write or a read, and says
+    /// why.
     async fn stop_for_restart(&self, message: String) {
         let message = format!("{message}; indexing stopped, restart tsuburu to go on");
         tracing::warn!("{message}");
@@ -726,7 +765,8 @@ impl Grinder {
     /// A gallery in a language with no recognition data here is left queued,
     /// and that is found out before any request is made. A gallery whose
     /// result the store could not record is left queued too, as
-    /// [`Processed::NotStored`].
+    /// [`Processed::NotStored`], and stops the sweep; one whose stored record
+    /// was damaged is recorded as failed instead.
     pub async fn process(&self, id: i32) -> Processed {
         let started = Instant::now();
         let language = self.settings.read().await.language.clone();
@@ -746,46 +786,56 @@ impl Grinder {
         let processed = match result {
             Ok(pages) => {
                 let count = pages.len() as u64;
-                if let Err(err) = self.store.complete(id, &pages) {
-                    self.stop_for_restart(format!("could not store gallery {id}: {err}")).await;
-                    Processed::NotStored
-                } else {
-                    self.pages_done.fetch_add(count, Ordering::Relaxed);
-                    self.galleries_done.fetch_add(1, Ordering::Relaxed);
-                    let mut status = self.status.write().await;
-                    let rate = count as f32 / elapsed;
-                    status.pages_per_second = if status.pages_per_second == 0.0 {
-                        rate
-                    } else {
-                        status.pages_per_second * 0.8 + rate * 0.2
-                    };
-                    status.last_error = None;
-                    Processed::Indexed
+                match self.store.complete(id, &pages) {
+                    Err(err) if err.is_corrupt_record() => {
+                        let reason = format!("could not store its text: {err}");
+                        self.fail_gallery(id, reason).await
+                    }
+                    Err(err) => {
+                        self.stop_for_restart(format!("could not store gallery {id}: {err}")).await;
+                        Processed::NotStored
+                    }
+                    Ok(()) => {
+                        self.pages_done.fetch_add(count, Ordering::Relaxed);
+                        self.galleries_done.fetch_add(1, Ordering::Relaxed);
+                        let mut status = self.status.write().await;
+                        let rate = count as f32 / elapsed;
+                        status.pages_per_second = if status.pages_per_second == 0.0 {
+                            rate
+                        } else {
+                            status.pages_per_second * 0.8 + rate * 0.2
+                        };
+                        status.last_error = None;
+                        Processed::Indexed
+                    }
                 }
             }
-            Err(err) => match setback(id, err) {
+            Err(err) => match setback(err) {
                 Setback::Hold { status } => {
                     self.show_hold(status).await;
                     Processed::Held
                 }
-                Setback::Fail { reason, status } => {
-                    tracing::warn!(id, err = %reason, "gallery failed");
-                    if let Err(store_err) = self.store.fail(id, &reason) {
-                        self.stop_for_restart(format!(
-                            "could not record failure for {id}: {store_err}"
-                        ))
-                        .await;
-                        Processed::NotStored
-                    } else {
-                        self.status.write().await.last_error = Some(status);
-                        Processed::Failed
-                    }
-                }
+                Setback::Fail { reason } => self.fail_gallery(id, reason).await,
             },
         };
 
         self.status.write().await.current = None;
         processed
+    }
+
+    /// Records `reason` against gallery `id` and takes it off the queue.
+    ///
+    /// Any refusal here stops the sweep, a damaged record included: the store
+    /// writes a fresh record over one it cannot read, so a gallery it still
+    /// cannot record would be taken from the head of the queue again at once.
+    async fn fail_gallery(&self, id: i32, reason: String) -> Processed {
+        tracing::warn!(id, err = %reason, "gallery failed");
+        if let Err(err) = self.store.fail(id, &reason) {
+            self.stop_for_restart(format!("could not record failure for {id}: {err}")).await;
+            return Processed::NotStored;
+        }
+        self.status.write().await.last_error = Some(format!("gallery {id}: {reason}"));
+        Processed::Failed
     }
 
     async fn process_inner(
@@ -908,7 +958,9 @@ impl Grinder {
             let ocr = Arc::clone(&ocr);
             tasks.spawn_blocking(move || {
                 let _permit = permit;
-                let text = ocr.recognize(&bytes).map(|mut lines| {
+                // What the sweep stores is the work's text in its language,
+                // so no other language's model may read it.
+                let text = ocr.recognize_exact(&bytes).map(|mut lines| {
                     reading_order(&mut lines);
                     lines.into_iter().map(|l| l.text).collect::<Vec<_>>()
                 });
@@ -1018,8 +1070,6 @@ pub fn ids_from_text(text: &str) -> Vec<i32> {
 mod tests {
     use super::*;
 
-    /// A reader paging through a work in a language with no recognition data
-    /// hears about it once, not once a page.
     /// A held gallery is asked about again after a pause; a store that could
     /// not record one stops the sweep instead, so it needs no pause.
     #[test]
@@ -1030,6 +1080,8 @@ mod tests {
         assert_eq!(pause_after(Processed::Failed), None);
     }
 
+    /// A reader paging through a work in a language with no recognition data
+    /// hears about it once, not once a page.
     #[test]
     fn a_message_is_logged_the_first_time_only() {
         let reported = Reported::default();
@@ -1046,7 +1098,7 @@ mod tests {
             language: "spanish".into(),
             err: OcrError::MissingLanguage(vec!["spa".into()]),
         };
-        let Setback::Hold { status } = setback(46, err) else {
+        let Setback::Hold { status } = setback(err) else {
             panic!("a missing-data stop must not be recorded as a failure");
         };
         assert_eq!(
@@ -1072,11 +1124,8 @@ mod tests {
     fn any_other_error_fails_the_gallery() {
         let err = GalleryError::Failed("no page could be recognised (3 failures)".into());
         assert_eq!(
-            setback(46, err),
-            Setback::Fail {
-                reason: "no page could be recognised (3 failures)".into(),
-                status: "gallery 46: no page could be recognised (3 failures)".into(),
-            }
+            setback(err),
+            Setback::Fail { reason: "no page could be recognised (3 failures)".into() }
         );
     }
 

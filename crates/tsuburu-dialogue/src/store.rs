@@ -85,6 +85,18 @@ pub enum DialogueError {
     OlderSchema { found: String },
 }
 
+impl DialogueError {
+    /// True when the error is about one stored record, not the database.
+    ///
+    /// The same handle still serves every other record then. Any other error
+    /// may be redb's state after a failed write, in which it refuses every
+    /// later write and every read its cache cannot answer until the database
+    /// is opened again.
+    pub fn is_corrupt_record(&self) -> bool {
+        matches!(self, Self::Corrupt(_))
+    }
+}
+
 impl From<serde_json::Error> for DialogueError {
     fn from(err: serde_json::Error) -> Self {
         DialogueError::Corrupt(err.to_string())
@@ -261,6 +273,36 @@ fn parsed_job(raw: &str) -> Option<JobRecord> {
             None
         }
     }
+}
+
+/// The job record for `id`, or `None` when there is none or it will not parse.
+///
+/// An unreadable record cannot say which queue key it holds, so every key for
+/// `id` goes with it and the caller writes a fresh record in its place.
+/// Refusing instead failed every write that touched the work, and the sweep
+/// took it from the head of the queue again each time.
+fn readable_job(
+    jobs: &redb::Table<'_, i32, &'static str>,
+    queue: &mut redb::Table<'_, (u8, u64, i32), ()>,
+    id: i32,
+) -> Result<Option<JobRecord>, DialogueError> {
+    let Some(raw) = jobs.get(id).map_err(db_err)? else { return Ok(None) };
+    let err = match serde_json::from_str(raw.value()) {
+        Ok(job) => return Ok(Some(job)),
+        Err(err) => err,
+    };
+    tracing::warn!(id, %err, "replacing a job record that could not be read");
+    let mut keys = Vec::new();
+    for row in queue.iter().map_err(db_err)? {
+        let (key, _) = row.map_err(db_err)?;
+        if key.value().2 == id {
+            keys.push(key.value());
+        }
+    }
+    for key in keys {
+        queue.remove(key).map_err(db_err)?;
+    }
+    Ok(None)
 }
 
 /// What one hit costs to hold: its own fields, and the lines it quotes.
@@ -634,10 +676,7 @@ impl DialogueStore {
             let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
             let mut queue = tx.open_table(QUEUE).map_err(db_err)?;
             for &id in ids {
-                let existing = jobs.get(id).map_err(db_err)?.map(|v| v.value().to_string());
-                let existing: Option<JobRecord> =
-                    existing.map(|s| serde_json::from_str(&s)).transpose()?;
-                match existing {
+                match readable_job(&jobs, &mut queue, id)? {
                     Some(job) if job.status == Status::Done && !force => continue,
                     Some(job) if job.status == Status::Done => {
                         // Done jobs hold no queue key; nothing to remove.
@@ -748,11 +787,7 @@ impl DialogueStore {
     ) -> Result<(), DialogueError> {
         let Outcome { status, text, pages, lines, error, source, from_reading } = outcome;
         {
-            let previous: Option<JobRecord> = jobs
-                .get(id)
-                .map_err(db_err)?
-                .map(|v| serde_json::from_str(v.value()))
-                .transpose()?;
+            let previous = readable_job(jobs, queue, id)?;
             let (priority, added_at) = previous
                 .as_ref()
                 .map(|j| (j.priority, j.added_at))
@@ -883,11 +918,7 @@ impl DialogueStore {
             if added > 0 {
                 merged.sort_unstable_by_key(|p| p.page);
 
-                let previous: Option<JobRecord> = jobs
-                    .get(id)
-                    .map_err(db_err)?
-                    .map(|v| serde_json::from_str(v.value()))
-                    .transpose()?;
+                let previous = readable_job(&jobs, &mut queue, id)?;
                 let source = previous.as_ref().and_then(|j| j.source.clone());
                 // A work counts as collected by reading only when reading is
                 // why it has text at all. Adding a page to text that was
@@ -1870,6 +1901,76 @@ mod tests {
     fn store() -> (DialogueStore, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         (DialogueStore::open(dir.path().join("d.redb")).unwrap(), dir)
+    }
+
+    /// Overwrites the job record of `id` with text that is not a record.
+    fn break_job(store: &DialogueStore, id: i32) {
+        let tx = store.db.begin_write().unwrap();
+        tx.open_table(JOBS).unwrap().insert(id, "{not a record").unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn queued(store: &DialogueStore) -> Vec<i32> {
+        let tx = store.db.begin_read().unwrap();
+        let queue = tx.open_table(QUEUE).unwrap();
+        queue.iter().unwrap().map(|row| row.unwrap().0.value().2).collect()
+    }
+
+    /// One work's damaged record is that work's problem. Refusing to record
+    /// its result left it at the head of the queue, so the sweep took it up
+    /// again for good.
+    #[test]
+    fn a_gallery_whose_record_is_unreadable_can_still_be_finished() {
+        let (store, _dir) = store();
+        store.enqueue(&[7, 8], Priority::Background).unwrap();
+        break_job(&store, 7);
+
+        store.fail(7, "no page could be recognised").unwrap();
+
+        assert_eq!(store.job(7).unwrap().unwrap().status, Status::Failed);
+        assert_eq!(queued(&store), [8], "the damaged record's queue key stays");
+
+        break_job(&store, 8);
+        store.complete(8, &[page(0, "다 읽었다")]).unwrap();
+        assert_eq!(store.job(8).unwrap().unwrap().status, Status::Done);
+        assert!(queued(&store).is_empty());
+    }
+
+    /// A refill lists hundreds of works at once, so one damaged record must
+    /// not refuse the whole batch.
+    #[test]
+    fn queueing_replaces_an_unreadable_record() {
+        let (store, _dir) = store();
+        store.enqueue(&[7], Priority::Background).unwrap();
+        break_job(&store, 7);
+
+        let added = store.enqueue(&[7, 8], Priority::Hunt).unwrap();
+
+        assert_eq!(added, 2);
+        assert_eq!(store.job(7).unwrap().unwrap().status, Status::Pending);
+        let mut ids = queued(&store);
+        ids.sort_unstable();
+        assert_eq!(ids, [7, 8], "one key per work, none left over");
+    }
+
+    /// A page read into a work whose record is damaged is kept, and the
+    /// record is written again around it.
+    #[test]
+    fn a_read_page_is_kept_beside_an_unreadable_record() {
+        let (store, _dir) = store();
+        store.enqueue(&[7], Priority::Background).unwrap();
+        break_job(&store, 7);
+
+        assert_eq!(store.merge_pages(7, &[page(2, "읽은 쪽")], true).unwrap(), 1);
+
+        assert_eq!(store.text(7).unwrap().unwrap()[0].page, 2);
+        assert!(queued(&store).is_empty());
+    }
+
+    #[test]
+    fn only_a_record_that_will_not_parse_is_one_record_s_fault() {
+        assert!(DialogueError::Corrupt("bad json".into()).is_corrupt_record());
+        assert!(!DialogueError::Database("previous I/O error".into()).is_corrupt_record());
     }
 
     fn pages(texts: &[&[&str]]) -> Vec<PageText> {

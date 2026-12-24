@@ -1197,10 +1197,187 @@ async fn the_sweep_stops_after_the_store_failed_to_record_a_gallery() {
     let said = status.last_error.expect("the store failure is shown");
     assert!(said.contains("could not record failure for 46"), "{said}");
     assert!(said.contains("restart tsuburu"), "{said}");
+    assert!(status.needs_restart, "Settings is not told to restart");
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "went round again");
 
     grinder.shutdown();
     sweep.abort();
+}
+
+/// A grinder over `disk` that reads every page as one line and counts how
+/// often it read one.
+fn grinder_on(disk: FillingDisk, cfg: Config) -> (Arc<Grinder>, Arc<DialogueStore>, Reads) {
+    let store = Arc::new(DialogueStore::open_on("filling.redb", disk).unwrap());
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let reads = Reads::default();
+    let grinder = Arc::new(Grinder::new(fetcher, cfg, Arc::clone(&store), Arc::new(reads.clone())));
+    (grinder, store, reads)
+}
+
+fn filling_disk() -> (FillingDisk, Arc<std::sync::atomic::AtomicBool>) {
+    let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let disk =
+        FillingDisk { inner: redb::backends::InMemoryBackend::new(), full: Arc::clone(&full) };
+    (disk, full)
+}
+
+/// Reads every page as one line, and counts the pages it read.
+#[derive(Debug, Default, Clone)]
+struct Reads(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Reads {
+    fn count(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl tsuburu_ocr::Ocr for Reads {
+    fn recognize(&self, _encoded: &[u8]) -> Result<Vec<tsuburu_ocr::Line>, tsuburu_ocr::OcrError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(vec![tsuburu_ocr::Line {
+            text: "읽은 줄".into(),
+            confidence: 1.0,
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 0.1,
+        }])
+    }
+
+    fn name(&self) -> &'static str {
+        "reads"
+    }
+}
+
+/// Waits, in real time, until the grinder says to restart.
+async fn until_restart_is_asked(grinder: &Grinder) -> tsuburu_server::grinder::GrinderStatus {
+    let real = std::time::Instant::now();
+    loop {
+        let status = grinder.status().await;
+        if status.needs_restart {
+            return status;
+        }
+        assert!(real.elapsed().as_secs() < 20, "never asked to restart: {status:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// An empty queue is refilled from hitomi's lists, and storing the refill is
+/// a write like any other. Refused, it used to be retried every 30 seconds
+/// for good, asking hitomi for the lists each time.
+#[tokio::test]
+async fn the_sweep_stops_after_the_store_refused_a_refill() {
+    let server = wiremock::MockServer::start().await;
+    let ids: Vec<u8> = [501i32, 502].iter().flat_map(|id| id.to_be_bytes()).collect();
+    for list in [
+        "/popular/year-korean.nozomi",
+        "/type/doujinshi-korean.nozomi",
+        "/type/manga-korean.nozomi",
+    ] {
+        wiremock::Mock::given(wiremock::matchers::path(list))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(ids.clone()))
+            .mount(&server)
+            .await;
+    }
+    let host = server.uri().trim_start_matches("http://").to_string();
+    let (disk, full) = filling_disk();
+    let cfg = Config { scheme: "http".into(), ltn_domain: host, ..Config::default() };
+    let (grinder, store, _) = grinder_on(disk, cfg);
+    let on = tsuburu_server::grinder::GrinderSettings { enabled: true, ..grinder.settings().await };
+    grinder.update_settings(on).await;
+    full.store(true, std::sync::atomic::Ordering::SeqCst);
+    let sweep = tokio::spawn(Arc::clone(&grinder).run());
+
+    let status = until_restart_is_asked(&grinder).await;
+
+    let said = status.last_error.expect("the store failure is shown");
+    assert!(said.contains("could not refill the queue"), "{said}");
+    assert!(said.contains("restart tsuburu"), "{said}");
+    let asked = server.received_requests().await.expect("requests are recorded");
+    assert!(!asked.is_empty(), "the refill never reached the store");
+    grinder.shutdown();
+    sweep.abort();
+    drop(store);
+}
+
+/// Once a write failed and redb dropped its cache, a read of the queue is
+/// refused too. That used to be retried every 10 seconds for good, with
+/// Settings showing only the English line.
+#[tokio::test(start_paused = true)]
+async fn the_sweep_stops_when_the_queue_cannot_be_read() {
+    let (disk, full) = filling_disk();
+    let cfg = Config { scheme: "nope".into(), ..Config::default() };
+    let (grinder, store, _) = grinder_on(disk, cfg);
+    let on = tsuburu_server::grinder::GrinderSettings { enabled: true, ..grinder.settings().await };
+    grinder.update_settings(on).await;
+    store.enqueue(&[46], Priority::Background).unwrap();
+    full.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Too big for the file as it is, so the write has to grow it first.
+    let wide: Vec<f32> = (0..2_000_000u32).map(|n| n as f32).collect();
+    assert!(store.put_vector(1, 0, &wide).is_err(), "the disk took the write");
+    assert!(store.next_pending().is_err(), "the queue can still be read");
+    let sweep = tokio::spawn(Arc::clone(&grinder).run());
+
+    let status = until_restart_is_asked(&grinder).await;
+
+    let said = status.last_error.expect("the store failure is shown");
+    assert!(said.contains("queue unavailable"), "{said}");
+    grinder.shutdown();
+    sweep.abort();
+}
+
+/// Pages the reader opens are filed through the same store. Once it refused
+/// one, every later page was still recognised and then refused, and Settings
+/// never said to restart.
+#[tokio::test]
+async fn reading_stops_after_the_store_refused_a_read_page() {
+    let (disk, full) = filling_disk();
+    let cfg = Config { scheme: "nope".into(), ..Config::default() };
+    let (grinder, _store, reads) = grinder_on(disk, cfg);
+    full.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    grinder.recognise_read_page(46, 0, vec![1, 2, 3].into(), "korean").await;
+
+    let status = grinder.status().await;
+    assert!(status.needs_restart, "Settings is not told to restart: {status:?}");
+    let said = status.last_error.expect("the store failure is shown");
+    assert!(said.contains("page 1 of 46"), "{said}");
+    assert!(said.contains("restart tsuburu"), "{said}");
+
+    grinder.recognise_read_page(46, 1, vec![1, 2, 3].into(), "korean").await;
+    assert_eq!(reads.count(), 1, "a page was recognised only to be refused");
+}
+
+/// One gallery's damaged record is that gallery's problem: it is recorded as
+/// failed, and the sweep goes on with the next.
+#[tokio::test(start_paused = true)]
+async fn a_damaged_record_fails_its_gallery_without_stopping_the_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dialogue.redb");
+    DialogueStore::open(&path).unwrap().enqueue(&[46, 47], Priority::Background).unwrap();
+    {
+        let db = redb::Database::create(&path).unwrap();
+        let tx = db.begin_write().unwrap();
+        let jobs: redb::TableDefinition<i32, &str> = redb::TableDefinition::new("jobs");
+        tx.open_table(jobs).unwrap().insert(46, "{not a record").unwrap();
+        tx.commit().unwrap();
+    }
+    let store = Arc::new(DialogueStore::open(&path).unwrap());
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    // A scheme no client speaks fails the gallery before any I/O.
+    let grinder = Arc::new(Grinder::new(
+        fetcher,
+        Config { scheme: "nope".into(), ..Config::default() },
+        Arc::clone(&store),
+        Arc::new(Reads::default()),
+    ));
+
+    let processed = grinder.process(46).await;
+
+    assert_eq!(processed, tsuburu_server::grinder::Processed::Failed);
+    let status = grinder.status().await;
+    assert!(!status.needs_restart, "one record stopped the sweep: {status:?}");
+    assert_eq!(store.next_pending().unwrap(), Some(47), "the gallery is still queued");
 }
 
 /// The pack form's own mistakes carry codes, so the reader is told in their
@@ -1376,4 +1553,61 @@ async fn the_running_model_not_answering_says_to_turn_it_off_and_on() {
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["code"], "embedder_unreachable", "{body}");
+}
+
+/// Reads Korean pages only with the reader's profile language, as Windows
+/// does when it has no Korean recognizer but has an English one.
+#[derive(Debug)]
+struct ProfileOnly;
+
+impl tsuburu_ocr::Ocr for ProfileOnly {
+    fn recognize(&self, _encoded: &[u8]) -> Result<Vec<tsuburu_ocr::Line>, tsuburu_ocr::OcrError> {
+        Ok(vec![tsuburu_ocr::Line {
+            text: "read in English".into(),
+            confidence: 1.0,
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 0.1,
+        }])
+    }
+
+    fn recognize_exact(
+        &self,
+        _encoded: &[u8],
+    ) -> Result<Vec<tsuburu_ocr::Line>, tsuburu_ocr::OcrError> {
+        Err(tsuburu_ocr::OcrError::MissingLanguage(vec!["ko-KR".into()]))
+    }
+
+    fn name(&self) -> &'static str {
+        "profile-only"
+    }
+}
+
+/// The sweep stores a page as text in the work's language, so it never
+/// stores what another language's recognizer made of it. A page the reader
+/// opens still gets the fallback, since some text beats none there.
+#[tokio::test]
+async fn the_sweep_never_stores_text_read_in_a_fallback_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let grinder = Arc::new(Grinder::new(
+        fetcher,
+        Config { scheme: "http".into(), ltn_domain: "127.0.0.1:9".into(), ..Config::default() },
+        Arc::clone(&store),
+        Arc::new(ProfileOnly),
+    ));
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    tx.send((0, vec![1, 2, 3])).await.unwrap();
+    drop(tx);
+    let said = grinder.recognise(&mut rx).await.expect_err("the sweep read with the fallback");
+    assert!(said.contains("ko-KR"), "names the missing language: {said}");
+
+    grinder.recognise_read_page(48, 0, vec![1, 2, 3].into(), "korean").await;
+    assert_eq!(
+        store.text(48).unwrap().expect("the read page is kept")[0].lines,
+        ["read in English"]
+    );
 }
