@@ -93,12 +93,39 @@ describe('the clear confirm', () => {
     expect(screen.queryByRole('button', { name: t('history.clear') })).toBeNull()
     expect(document.activeElement).toBe(screen.container.querySelector('main'))
   })
+
   test('gives focus back to the clear button on Escape', async () => {
     const screen = await asked()
     await fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     await settle()
     expect(screen.queryByRole('button', { name: t('common.cancel') })).toBeNull()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: t('history.clear') }))
+  })
+
+  test('stays open on an Escape pressed outside it', async () => {
+    const screen = await asked()
+    const elsewhere = document.createElement('input')
+    document.body.append(elsewhere)
+    elsewhere.focus()
+    await fireEvent.keyDown(elsewhere, { key: 'Escape' })
+    await settle()
+    expect(screen.getByRole('group', { name: t('history.confirm') })).toBeInTheDocument()
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+
+  test('ignores Escape once the clear has been answered', async () => {
+    let answer: () => void = () => {}
+    clearing.held = new Promise<void>((resolve) => (answer = resolve))
+    const screen = await asked()
+    await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await settle()
+    expect(screen.getByRole('group', { name: t('history.confirm') })).toBeInTheDocument()
+    answer()
+    await settle()
+    expect(screen.queryByRole('button', { name: t('history.clear') })).toBeNull()
+    expect(document.activeElement).toBe(screen.container.querySelector('main'))
   })
 
   test('is named by its question', async () => {

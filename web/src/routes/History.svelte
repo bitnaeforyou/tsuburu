@@ -15,21 +15,28 @@
   let confirming = $state(false)
   let clearButton = $state<HTMLButtonElement>()
   let cancelButton = $state<HTMLButtonElement>()
+  let confirmGroup = $state<HTMLElement>()
+  /// Set once "Yes, clear" is pressed: the answer is given, and Escape can
+  /// no longer take it back.
+  let clearing = false
   // A clear can answer after the screen is gone; focus then belongs to
   // whatever screen took its place.
   let destroyed = false
   onDestroy(() => (destroyed = true))
 
-  // Escape takes back the question, as it closes the reader's dialogues.
+  // Escape takes back the question while focus is in it. The rest of the
+  // screen stays live beside it, so an Escape meant for another control
+  // (closing the language list) leaves it alone.
   $effect(() => {
-    if (!confirming) return
+    const group = confirmGroup
+    if (!group) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || clearing) return
       event.preventDefault()
       void settle()
     }
-    addEventListener('keydown', onKey, { capture: true })
-    return () => removeEventListener('keydown', onKey, { capture: true })
+    group.addEventListener('keydown', onKey)
+    return () => group.removeEventListener('keydown', onKey)
   })
 
   // Coming back out of a work should land where the list was left.
@@ -73,6 +80,7 @@
   }
 
   async function clear() {
+    clearing = true
     try {
       await api.clearHistory()
       items = []
@@ -81,6 +89,7 @@
     } catch (cause) {
       error = cause
     } finally {
+      clearing = false
       await settle()
     }
   }
@@ -91,6 +100,7 @@
     {#if items.length > 0}
       {#if confirming}
         <span
+          bind:this={confirmGroup}
           class="confirm whole-words"
           role="group"
           aria-labelledby="history-confirm-question"
