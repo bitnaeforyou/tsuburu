@@ -747,15 +747,23 @@ check_anchor() { "$tools/sign-corpus.sh" check-anchor; }
 release "$A" "$B"
 case_run "check-anchor without an anchor: passes with a notice, no gh call" 0 \
   'no_gh_calls && grep -q "no signed list is recorded in tools/corpus yet" "$root/out"' check_anchor
+case_run "check-anchor --require without an anchor: fails, no gh call" 1 \
+  'no_gh_calls && grep -q "no signed list is recorded in tools/corpus of $root/repo, and --require needs one" "$root/out"' \
+  "$tools/sign-corpus.sh" check-anchor --require
 put_signed_anchor "$(expected_list "$A" "$B")
 "
 case_run "check-anchor with a valid anchor: passes, no gh call" 0 \
   'no_gh_calls && grep -q "records a signed list of 2 shards" "$root/out"' check_anchor
+case_run "check-anchor --require with a valid anchor: passes, no gh call" 0 \
+  'no_gh_calls && grep -q "records a signed list of 2 shards" "$root/out"' \
+  "$tools/sign-corpus.sh" check-anchor --require
 printf 'changed\n' >> "$anchor/SHA256SUMS"
 case_run "check-anchor with an anchor that does not verify: fails, no gh call" 1 \
-  'no_gh_calls && grep -q "anchor in tools/corpus does not verify" "$root/out"' check_anchor
+  'no_gh_calls && grep -q "anchor in tools/corpus does not verify" "$root/out" && ! grep -q -- "--clobber" "$root/out"' check_anchor
 case_run "check-anchor with an argument: usage" 1 'no_gh_calls && grep -q "usage:" "$root/out"' \
   "$tools/sign-corpus.sh" check-anchor stub/corpus
+case_run "--require with verify: usage" 1 'no_gh_calls && grep -q "usage:" "$root/out"' \
+  "$tools/sign-corpus.sh" verify stub/corpus --require
 
 # --- sign-corpus.sh verify ---
 release "$A" "$B"

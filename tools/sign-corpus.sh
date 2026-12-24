@@ -3,7 +3,7 @@
 #
 #   tools/sign-corpus.sh sign <owner/repo> [--first-signing] [--replace <shard name>]...
 #   tools/sign-corpus.sh verify <owner/repo>
-#   tools/sign-corpus.sh check-anchor
+#   tools/sign-corpus.sh check-anchor [--require]
 #
 # The corpus is checked against a signed list, like release files: a copy of
 # tsuburu fetches only the shards the release's SHA256SUMS names, each only if
@@ -64,8 +64,9 @@
 # git and committed unchanged.
 #
 # check-anchor checks only the anchor in this checkout, with no network: the
-# same checks sign and verify make before anything is fetched. It passes with
-# a notice when there is no anchor yet. CI runs it.
+# same checks sign and verify make before anything is fetched, the history
+# check included. It passes with a notice when there is no anchor yet, unless
+# --require is given; CI runs it with --require.
 #
 # Both sign and verify list the release's assets page by page and stop if
 # that count differs from the assets the release itself names.
@@ -96,7 +97,7 @@ die() {
 usage() {
   die "usage: sign-corpus.sh sign <owner/repo> [--first-signing] [--replace <shard name>]...
        sign-corpus.sh verify <owner/repo>
-       sign-corpus.sh check-anchor"
+       sign-corpus.sh check-anchor [--require]"
 }
 
 sha256_of() {
@@ -564,10 +565,13 @@ sign() {
   verify
 }
 
-# Says whether the anchor holds, for check-anchor.
+# Says whether the anchor holds, for check-anchor; with --require, stops when
+# there is none.
 report_anchor() {
   if [ "$has_anchor" -eq 1 ]; then
     echo "tools/corpus records a signed list of $(grep -c '' "$anchor_copy/$SUMS") shards that verifies with the key copies of tsuburu check with"
+  elif [ "$require_anchor" -eq 1 ]; then
+    die "no signed list is recorded in tools/corpus of $root, and --require needs one; restore tools/corpus from git."
   else
     echo "no signed list is recorded in tools/corpus yet; nothing to check" >&2
   fi
@@ -589,16 +593,22 @@ main() {
       repo="$1"
       shift
       ;;
-    check-anchor) [ $# -eq 0 ] || usage ;;
+    check-anchor) ;;
     *) usage ;;
   esac
   replace=
   first_signing=0
+  require_anchor=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --first-signing)
         [ "$action" = sign ] || usage
         first_signing=1
+        shift
+        ;;
+      --require)
+        [ "$action" = check-anchor ] || usage
+        require_anchor=1
         shift
         ;;
       --replace)
