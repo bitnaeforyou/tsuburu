@@ -91,6 +91,12 @@ jobs:
       - name: Dry-run the corpus signing script
         run: tools/testdata/dry-run-sign-corpus.sh
         if: matrix.os == 'ubuntu-latest'
+      # The committed corpus anchor would otherwise be checked only at the
+      # next signing; this needs no network and no key, only the app's key in
+      # signed.rs, and passes with a notice while no anchor is committed.
+      - name: Check the recorded corpus list
+        run: tools/sign-corpus.sh check-anchor
+        if: matrix.os == 'ubuntu-latest'
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Network tests are marked ignored and stay out of CI: they depend on
       # a third-party site being up and unchanged.

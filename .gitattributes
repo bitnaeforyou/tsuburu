@@ -1,0 +1,2 @@
+# The corpus anchor is signed byte for byte; git must never convert it.
+tools/corpus/SHA256SUMS* -text
