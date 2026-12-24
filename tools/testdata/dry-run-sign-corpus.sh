@@ -50,6 +50,8 @@ cat > "$root/bin/gh" << 'STUB_GH'
 #   $STUB/duplicate       a name the listing reports twice
 #   $STUB/cap             how many assets the release itself names, at most
 #   $STUB/skip/<name>     left out of a download
+#   $STUB/hide/<name>     left out of the page listing, still named by the release
+#   $STUB/fail-pages      the page listing prints one asset, then gh exits 1
 set -euo pipefail
 echo "gh $*" >> "$STUB/calls.log"
 mkdir -p "$STUB/assets"
@@ -69,11 +71,13 @@ asset_json() {
       browser_download_url: ("https://github.com/stub/stub/releases/download/corpus/" + $name)}'
 }
 
-# Every asset, as one page of the assets endpoint.
-assets_page() {
+# Every asset as a JSON array, leaving out the names in $STUB/hide when $1 is
+# "pages".
+assets_json() {
   {
     for file in "$STUB/assets"/*; do
       [ -e "$file" ] || continue
+      [ "${1:-}" = pages ] && [ -e "$STUB/hide/$(basename "$file")" ] && continue
       asset_json "$(basename "$file")"
     done
     [ -f "$STUB/duplicate" ] && asset_json "$(cat "$STUB/duplicate")"
@@ -85,7 +89,7 @@ assets_page() {
 release_json() {
   local cap=1000000
   [ -f "$STUB/cap" ] && cap="$(cat "$STUB/cap")"
-  assets_page | jq --argjson cap "$cap" '{id: 42, tag_name: "corpus", assets: .[:$cap]}'
+  assets_json | jq --argjson cap "$cap" '{id: 42, tag_name: "corpus", assets: .[:$cap]}'
 }
 
 case "${1:-} ${2:-}" in
@@ -98,7 +102,12 @@ case "${1:-} ${2:-}" in
     shift 2
     [ "${1:-}" = "repos/stub/corpus/releases/42/assets?per_page=100" ] || { echo "stub gh: api --paginate $*" >&2; exit 97; }
     [ "${2:-}" = --jq ] || { echo "stub gh: api without --jq" >&2; exit 97; }
-    assets_page | jq -r "$3"
+    if [ -f "$STUB/fail-pages" ]; then
+      assets_json pages | jq -r "$3" | sed -n 1p
+      echo "stub gh: the listing broke off" >&2
+      exit 1
+    fi
+    assets_json pages | jq -r "$3"
     ;;
   "release download")
     shift 2
@@ -178,7 +187,7 @@ C="$(make_shard 2 'shard c')"
 # A fresh release holding the named shards, and nothing else.
 release() {
   rm -rf "$STUB"
-  mkdir -p "$STUB/assets" "$STUB/digests" "$STUB/states" "$STUB/corrupt" "$STUB/skip"
+  mkdir -p "$STUB/assets" "$STUB/digests" "$STUB/states" "$STUB/corrupt" "$STUB/skip" "$STUB/hide"
   : > "$STUB/calls.log"
   local name
   for name in "$@"; do cp "$root/fixtures/$name" "$STUB/assets/$name"; done
@@ -204,6 +213,10 @@ release_list_verifies() {
 
 uploads() {
   grep -c '^gh release upload' "$STUB/calls.log" || true
+}
+
+nothing_fetched_or_uploaded() {
+  ! grep -q '^gh release download' "$STUB/calls.log" && [ "$(uploads)" -eq 0 ]
 }
 
 failures=0
@@ -367,6 +380,18 @@ case_run "the release names fewer assets than its pages list: sign stops" 1 \
   sign --first-signing
 
 release "$A" "$B"
+: > "$STUB/fail-pages"
+case_run "gh fails part-way through the page listing: sign stops" 1 \
+  'nothing_fetched_or_uploaded && grep -q "the listing broke off" "$root/out"' \
+  sign --first-signing
+
+release "$A" "$B"
+: > "$STUB/hide/$B"
+case_run "the page listing leaves out an asset the release names: sign stops" 1 \
+  'nothing_fetched_or_uploaded && grep -q "names 2 assets, but listing them page by page gives 1" "$root/out"' \
+  sign --first-signing
+
+release "$A" "$B"
 echo none > "$STUB/digests/$A"
 case_run "asset with no digest: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "no digest" "$root/out"' sign --first-signing
 
@@ -427,6 +452,18 @@ echo 3 > "$STUB/cap"
 case_run "verify when the release names fewer assets than its pages list: fails" 1 \
   'grep -q "names 3 assets, but listing them page by page gives 4" "$root/out"' verify
 rm "$STUB/cap"
+
+: > "$STUB/fail-pages"
+: > "$STUB/calls.log"
+case_run "verify when gh fails part-way through the page listing: fails" 1 \
+  'nothing_fetched_or_uploaded && grep -q "the listing broke off" "$root/out"' verify
+rm "$STUB/fail-pages"
+
+: > "$STUB/hide/$B"
+: > "$STUB/calls.log"
+case_run "verify when the page listing leaves out an asset the release names: fails" 1 \
+  'nothing_fetched_or_uploaded && grep -q "names 4 assets, but listing them page by page gives 3" "$root/out"' verify
+rm "$STUB/hide/$B"
 
 printf 'changed\n' >> "$STUB/assets/SHA256SUMS"
 case_run "verify a list changed after signing: fails" 1 'grep -q "signature" "$root/out" && grep -q "openssl: " "$root/out"' verify
