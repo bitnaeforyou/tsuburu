@@ -13,6 +13,7 @@ use windows::Graphics::Imaging::{
 };
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+use windows::System::UserProfile::GlobalizationPreferences;
 use windows::core::HSTRING;
 
 #[derive(Debug, Clone)]
@@ -38,10 +39,12 @@ impl WindowsOcr {
             }
         }
         OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
-            OcrError::Recognize(format!(
-                "Windows has no text recognition installed for {} ({e})",
-                self.options.languages.join(", ")
-            ))
+            self.unreadable().unwrap_or_else(|| {
+                OcrError::Recognize(format!(
+                    "Windows has no text recognition installed for {} ({e})",
+                    self.options.languages.join(", ")
+                ))
+            })
         })
     }
 
@@ -167,7 +170,41 @@ impl Ocr for WindowsOcr {
         recognize(&bitmap).map_err(|e| OcrError::Recognize(e.to_string()))
     }
 
+    /// Asks Windows which OCR languages it has, without reading a page. A
+    /// list Windows cannot give refuses nothing.
+    fn unreadable(&self) -> Option<OcrError> {
+        let lists =
+            installed_languages().and_then(|installed| Ok((installed, profile_languages()?)));
+        match lists {
+            Ok((installed, profile)) => crate::windows_languages::missing_languages(
+                &self.options.languages,
+                &profile,
+                &installed,
+            ),
+            Err(e) => {
+                tracing::debug!(detail = %e, "the OCR languages could not be listed");
+                None
+            }
+        }
+    }
+
     fn name(&self) -> &'static str {
         "windows"
     }
+}
+
+/// The languages Windows has OCR data for.
+fn installed_languages() -> windows::core::Result<Vec<String>> {
+    OcrEngine::AvailableRecognizerLanguages()?
+        .into_iter()
+        .map(|language| language.LanguageTag().map(|tag| tag.to_string_lossy()))
+        .collect()
+}
+
+/// The reader's own languages, which the engine falls back to.
+fn profile_languages() -> windows::core::Result<Vec<String>> {
+    Ok(GlobalizationPreferences::Languages()?
+        .into_iter()
+        .map(|tag| tag.to_string_lossy())
+        .collect())
 }

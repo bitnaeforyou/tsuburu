@@ -124,6 +124,10 @@ pub use vision::VisionOcr;
 
 #[cfg(windows)]
 mod winrt;
+// Built for tests everywhere, so the rule Windows is asked by is tested off
+// Windows too.
+#[cfg(any(windows, test))]
+mod windows_languages;
 #[cfg(windows)]
 pub use winrt::WindowsOcr;
 
