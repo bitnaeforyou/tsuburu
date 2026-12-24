@@ -17,3 +17,14 @@ test('a hand-edited inherited name falls back to the browser', () => {
   vi.stubGlobal('navigator', { languages: ['ja-JP'], language: 'ja-JP' })
   expect(startingLocale()).toBe('ja')
 })
+
+test('works where Object.hasOwn is missing, as in WKWebView before iOS 15.4', () => {
+  const hasOwn = Object.getOwnPropertyDescriptor(Object, 'hasOwn')
+  Reflect.deleteProperty(Object, 'hasOwn')
+  try {
+    expect(isLocale('ko')).toBe(true)
+    expect(isLocale('constructor')).toBe(false)
+  } finally {
+    if (hasOwn) Object.defineProperty(Object, 'hasOwn', hasOwn)
+  }
+})
