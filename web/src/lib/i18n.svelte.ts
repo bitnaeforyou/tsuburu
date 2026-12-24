@@ -61,6 +61,7 @@ const COUNTED_BY: Partial<Record<Key, string>> = {
   'corpus.searchable': 'works',
   'corpus.updated': 'works',
   'dialogue.cacheSummary': 'works',
+  'dialogue.forgetConfirm': 'works',
   'dialogue.huntQueued': 'found',
   'dialogue.importQueued': 'found',
   'dialogue.artifactStarted': 'chunks',

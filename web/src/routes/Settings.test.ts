@@ -32,6 +32,8 @@ const kept = vi.hoisted(() => ({
   works: null as { items: never[]; total: number; bytes: number; vectors: number } | null,
   /// When set, the list read is refused with it.
   refusal: null as unknown,
+  /// Answers handed out one per read, ahead of `refusal` and `works`.
+  answers: [] as Promise<unknown>[],
 }))
 /// Counts how often the list of kept works is asked for.
 const listing = vi.hoisted(() => vi.fn())
@@ -89,6 +91,8 @@ vi.mock('../lib/api', async (original) => {
     setCheckAtStart: (on: boolean) => switching(on),
     stored: () => {
       listing()
+      const answer = kept.answers.shift()
+      if (answer) return answer
       if (kept.refusal) return Promise.reject(kept.refusal)
       return kept.works ? Promise.resolve(kept.works) : new Promise(() => {})
     },
@@ -879,6 +883,110 @@ describe('deleting what reading kept', () => {
     } finally {
       kept.works = null
       kept.refusal = null
+    }
+  })
+
+  test('a list that was read and holds nothing says so', async () => {
+    kept.works = { items: [], total: 0, bytes: 0, vectors: 0 }
+    try {
+      const screen = render(Settings)
+      await settle()
+      expect(screen.getByText(t('dialogue.cacheEmpty'))).toBeInTheDocument()
+      expect(screen.queryByText(t('dialogue.cacheLoading'))).toBeNull()
+    } finally {
+      kept.works = null
+    }
+  })
+
+  test('the first list read says it is under way', async () => {
+    const screen = render(Settings)
+    await settle()
+    expect(screen.getByText(t('dialogue.cacheLoading'))).toBeInTheDocument()
+  })
+
+  // After the read-mark repair one press can take every work swept before
+  // the upgrade, so the confirmation says how much before it is pressed.
+  test.each(['en', 'ko', 'ja'] as const)('the delete confirmation in %s names what goes', async (locale) => {
+    i18n.set(locale)
+    kept.works = { ...works, total: 20000, bytes: 150 * 1048576 } as never
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      const asked = t('dialogue.forgetConfirm', { works: number(20000), size: '150.0 MB' })
+      expect(asked).toContain(number(20000))
+      expect(screen.getByText(asked)).toBeInTheDocument()
+    } finally {
+      kept.works = null
+      i18n.set('en')
+    }
+  })
+
+  test('a refusal in Japanese runs its two sentences together', async () => {
+    i18n.set('ja')
+    kept.works = works as never
+    forgettingRead.mockClear()
+    forgettingRead.mockRejectedValueOnce(new ApiError('storage', 'disk full', 'index_storage'))
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+      await settle()
+      expect(screen.getByRole('alert').textContent).toBe(
+        `${t('settings.failed.forget')}${t('error.code.index_storage')}`,
+      )
+    } finally {
+      kept.works = null
+      i18n.set('en')
+    }
+  })
+
+  // A slow read answered after a later one must not bring back a work the
+  // reader deleted in between.
+  test('a retry is busy while it reads, and a stale answer is dropped', async () => {
+    kept.works = works as never
+    forgettingOne.mockClear()
+    forgettingOne.mockRejectedValueOnce(new Error('Failed to fetch'))
+    const deferred = () => {
+      let answer: (value: unknown) => void = () => {}
+      const promise = new Promise<unknown>((resolve) => (answer = resolve))
+      return { promise, answer }
+    }
+    try {
+      const screen = render(Settings)
+      await settle()
+      kept.refusal = new Error('Failed to fetch')
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forget') }))
+      await settle()
+      kept.refusal = null
+      const retry = () =>
+        screen
+          .getAllByRole('button', { name: t('common.retry') })
+          .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
+      expect(retry()).toBeDefined()
+
+      const slow = deferred()
+      kept.answers.push(slow.promise)
+      await fireEvent.click(retry() as HTMLElement)
+      await settle()
+      expect((retry() as HTMLButtonElement).disabled, 'the retry is busy').toBe(true)
+
+      const quick = deferred()
+      kept.answers.push(quick.promise)
+      forgettingOne.mockResolvedValueOnce(undefined)
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forget') }))
+      await settle()
+      quick.answer({ items: [], total: 0, bytes: 0, vectors: 0 })
+      await settle()
+      slow.answer(works)
+      await settle()
+      expect(screen.queryByRole('button', { name: t('dialogue.forget') })).toBeNull()
+      expect(screen.getByText(t('dialogue.cacheEmpty'))).toBeInTheDocument()
+    } finally {
+      kept.works = null
+      kept.refusal = null
+      kept.answers.length = 0
     }
   })
 

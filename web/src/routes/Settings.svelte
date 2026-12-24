@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from '../lib/api'
-  import { MESSAGES, contentTag, kindName, t, type Key, number } from '../lib/i18n.svelte'
+  import { MESSAGES, contentTag, i18n, kindName, t, type Key, number } from '../lib/i18n.svelte'
   import AppHeader from '../lib/AppHeader.svelte'
   import LocalePicker from '../lib/LocalePicker.svelte'
   import CorpusOffer from '../lib/CorpusOffer.svelte'
@@ -46,6 +46,9 @@
   let cacheBusy = $state(false)
   let cacheError = $state<unknown>(null)
   let cacheListError = $state<unknown>(null)
+  let cacheLoading = $state(false)
+  // Each read of the list takes a number; only the latest may draw its answer.
+  let cacheReads = 0
   let forgetting = $state(false)
   let pack = $state<api.EmbedderSettings | null>(null)
   let packCheck = $state<api.PackCheck | null>(null)
@@ -90,7 +93,9 @@
   /// are still kept.
   function explainRefusal(cause: unknown, sentence: Key): string {
     const named = namedCause(cause)
-    return named ? `${t(sentence)} ${named}` : t(sentence)
+    if (!named) return t(sentence)
+    // Japanese runs one sentence into the next after 。 with no space.
+    return i18n.locale === 'ja' ? `${t(sentence)}${named}` : `${t(sentence)} ${named}`
   }
 
   const failureDetail = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
@@ -221,11 +226,18 @@
   // refused a delete usually refuses the read too, and an empty list would
   // say the read text is gone while all of it is kept.
   async function loadCache() {
+    const read = ++cacheReads
+    cacheLoading = true
     try {
-      cache = await api.stored(true, 24)
+      const answer = await api.stored(true, 24)
+      if (read !== cacheReads) return
+      cache = answer
       cacheListError = null
     } catch (cause) {
+      if (read !== cacheReads) return
       cacheListError = cause
+    } finally {
+      if (read === cacheReads) cacheLoading = false
     }
   }
 
@@ -947,7 +959,12 @@
                 : ''}
             </span>
             {#if forgetting}
-              <span class="muted small">{t('dialogue.forgetConfirm')}</span>
+              <span class="muted small">
+                {t('dialogue.forgetConfirm', {
+                  works: number(cache.total),
+                  size: formatBytes(cache.bytes),
+                })}
+              </span>
               <button onclick={forgetEverything} disabled={cacheBusy}>
                 {t('history.confirmYes')}
               </button>
@@ -973,6 +990,8 @@
           </ul>
         {:else if cache && !cacheListError}
           <p class="muted small">{t('dialogue.cacheEmpty')}</p>
+        {:else if !cache && !cacheListError}
+          <p class="muted small" role="status">{t('dialogue.cacheLoading')}</p>
         {/if}
         {#if cacheError}
           {@render failure('cache-failure', cacheError, explainRefusal(cacheError, 'settings.failed.forget'))}
@@ -983,7 +1002,9 @@
             cacheListError,
             explainRefusal(cacheListError, 'settings.failed.cacheList'),
           )}
-          <button onclick={loadCache} aria-describedby="cache-list-failure">{t('common.retry')}</button>
+          <button onclick={loadCache} disabled={cacheLoading} aria-describedby="cache-list-failure">
+            {t('common.retry')}
+          </button>
         {/if}
       </div>
 
