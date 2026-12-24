@@ -977,9 +977,11 @@ printf '# the paths\n%s\n' CLAUDE.md .claude/ docs/context/ docs/plans/ paseo.js
 git -C "$src" add -A
 git -C "$src" commit -q -m "ci: the list"
 git -C "$src" tag -a -m v1.1.0 v1.1.0
+# $1 is the tag; any further arguments are dropped as well as the five paths.
 filtered_tree() {
   git -C "$src" checkout -q --detach "$1"
-  git -C "$src" rm -r -q --cached CLAUDE.md .claude docs/context docs/plans paseo.json
+  shift
+  git -C "$src" rm -r -q --cached CLAUDE.md .claude docs/context docs/plans paseo.json "$@"
   git -C "$src" write-tree
   git -C "$src" reset -q --hard
 }
@@ -991,6 +993,9 @@ git -C "$src" checkout -q main
 echo tools/ >> "$src/.github/mirror-hidden-paths"
 git -C "$src" commit -q -am "ci: hide more"
 git -C "$src" tag -a -m v1.2.0 v1.2.0
+# The tree the first-round check accepted for that tag: the six paths gone.
+filtered_v12_six="$(filtered_tree v1.2.0 tools)"
+git -C "$src" checkout -q main
 sed 's/^CLAUDE\.md$/CLADE.md/' "$src/.github/mirror-hidden-paths" | grep -v '^tools/$' > "$src/list"
 mv "$src/list" "$src/.github/mirror-hidden-paths"
 git -C "$src" commit -q -am "ci: a typo"
@@ -998,6 +1003,19 @@ git -C "$src" tag -a -m v1.3.0 v1.3.0
 whole_v13="$(git -C "$src" rev-parse 'v1.3.0^{tree}')"
 filtered_v13="$(filtered_tree v1.3.0)"
 git -C "$src" checkout -q main
+# $1 is the tag, then the list's lines after the comment.
+tag_with_list() {
+  local tag="$1"
+  shift
+  printf '# the paths\n' > "$src/.github/mirror-hidden-paths"
+  printf '%s\n' "$@" >> "$src/.github/mirror-hidden-paths"
+  git -C "$src" commit -q -am "ci: list for $tag"
+  git -C "$src" tag -a -m "$tag" "$tag"
+}
+tag_with_list v1.4.0 $'CLAUDE.md\r' $'.claude/\r' $'docs/context/\r' $'docs/plans/\r' $'paseo.json\r'
+tag_with_list v1.5.0 CLAUDE.md .claude/ docs/context/ docs/plans/ paseo.json CLAUDE.md
+tag_with_list v1.6.0 CLAUDE.md .claude docs/context/ docs/plans/ paseo.json
+tag_with_list v1.7.0 CLAUDE.md .claude/ docs/context/ docs/plans/ 'paseo.json '
 # $1 is the tag, $2 the tree the mirror's commit holds.
 check_source_of() (
   cd "$src"
@@ -1021,12 +1039,24 @@ case_run "check_source, tag with the list, other source: refused" 1 \
   'grep -q "the release was not built from this source" "$root/out"' check_source_of v1.1.0 "$filtered_v10"
 case_run "check_source, tag with a widened list: refused, naming the line" 1 \
   'grep -q "listed there, not here: tools/" "$root/out" && ! grep -q "expected here" "$root/out"' \
-  check_source_of v1.2.0 "$filtered_v11"
+  check_source_of v1.2.0 "$filtered_v12_six"
 case_run "check_source, tag with a misspelt list: refused, naming both lines" 1 \
   'grep -q "listed there, not here: CLADE.md" "$root/out" && grep -q "expected here, not listed there: CLAUDE.md" "$root/out"' \
   check_source_of v1.3.0 "$filtered_v13"
 case_run "check_source, tag with a misspelt list, mirror whole: refused" 1 \
   'grep -q "listed there, not here: CLADE.md" "$root/out"' check_source_of v1.3.0 "$whole_v13"
+case_run "check_source, tag with a CRLF list: refused" 1 \
+  'grep -qF "listed there, not here: \$'"'"'CLAUDE.md\\r'"'"'" "$root/out" && grep -q "expected here, not listed there: CLAUDE.md" "$root/out"' \
+  check_source_of v1.4.0 "$filtered_v11"
+case_run "check_source, tag with a duplicated line: refused as a duplicate" 1 \
+  'grep -q "listed more than once: CLAUDE.md" "$root/out" && ! grep -q "listed there, not here" "$root/out" && ! grep -q "expected here" "$root/out"' \
+  check_source_of v1.5.0 "$filtered_v11"
+case_run "check_source, tag listing .claude without the slash: refused" 1 \
+  'grep -q "listed there, not here: .claude$" "$root/out" && grep -q "expected here, not listed there: .claude/" "$root/out"' \
+  check_source_of v1.6.0 "$filtered_v11"
+case_run "check_source, tag listing paseo.json with a trailing space: refused" 1 \
+  'grep -qF "listed there, not here: paseo.json\\ " "$root/out" && grep -q "expected here, not listed there: paseo.json" "$root/out"' \
+  check_source_of v1.7.0 "$filtered_v11"
 case_run "check_source, tag without the list, mirror whole: accepted" 0 \
   'checkout_untouched' check_source_of v1.0.0 "$whole_v10"
 case_run "check_source, tag without the list, mirror without the paths: refused" 1 \
