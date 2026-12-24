@@ -226,13 +226,15 @@ mod platform {
         true
     }
 
-    pub type Previous = ();
+    /// The title is kept on the terminal's own stack, not here.
+    pub struct Previous;
 
     /// Saves the title on the terminal's own stack, then sets it. A terminal
     /// that keeps no stack ignores the first sequence.
     pub fn set_title(title: &str) -> Previous {
         let title: String = title.chars().filter(|c| !c.is_control()).collect();
         write(&format!("\x1b[22;0t\x1b]0;{title}\x07"));
+        Previous
     }
 
     pub fn restore_title(_: &Previous) {
