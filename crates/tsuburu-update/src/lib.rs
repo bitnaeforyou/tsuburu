@@ -990,7 +990,7 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
 
     /// An older release's signed files offered under a newer tag.
     #[test]
-    fn a_signed_list_addressesfered_under_another_version_is_refused() {
+    fn a_signed_list_offered_under_another_version_is_refused() {
         assert!(matches!(
             belongs_to(&signed_list(&listing_for("0.6.0")), "v9.9.9", "0.6.17"),
             Err(UpdateError::NotThisVersion(_))
@@ -1139,7 +1139,7 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
     /// The corpus is signed with the same key, and its list names shards
     /// only: it can never be taken as the list of a release.
     #[test]
-    fn a_signed_list_addresses_corpus_shards_is_no_release() {
+    fn a_signed_list_of_corpus_shards_is_no_release() {
         let key = test_key();
         let listing =
             format!("{}  dialogue-0-99999-0123456789abcdef.tsd\n", "0123456789abcdef".repeat(4));
