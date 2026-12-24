@@ -113,17 +113,60 @@ jobs:
           MIRROR_EMAIL: ${{ secrets.MIRROR_EMAIL }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq git-filter-repo
+          # Not pinned: the check after the rewrite is what holds a build
+          # that reads the list differently. Logged so a change shows.
+          echo "git-filter-repo $(git filter-repo --version)"
+          list=.github/mirror-hidden-paths
+          # filter-repo matches a literal line as a path prefix, so a line
+          # that names nothing hides nothing and a folder named without its
+          # slash goes whole. Each line has to name a file at HEAD as it is,
+          # or a folder with its slash; patterns and renames are refused.
+          hidden=()
+          while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+              '' | '#'*) continue ;;
+              glob:* | regex:* | literal:* | *'==>'* | /* | ./* | *//* | *'/./'* | ../* | *'/../'* | */.. | */.)
+                echo "::error::$list: refused line: $line"
+                exit 1
+                ;;
+              */) want=tree path="${line%/}" ;;
+              *) want=blob path="$line" ;;
+            esac
+            [ "$(git cat-file -t "HEAD:$path" 2> /dev/null)" = "$want" ] || {
+              echo "::error::$list: '$line' is not a $want at HEAD"
+              exit 1
+            }
+            hidden+=("$line")
+          done < "$list"
+          [ "${#hidden[@]}" -gt 0 ] || { echo "::error::$list lists nothing"; exit 1; }
+          # The tree HEAD has to come to, built in a scratch index so the
+          # checkout's own index is not touched.
+          GIT_INDEX_FILE="$RUNNER_TEMP/expected-index" git read-tree HEAD
+          GIT_INDEX_FILE="$RUNNER_TEMP/expected-index" GIT_LITERAL_PATHSPECS=1 \
+            git rm -r -q --cached -- "${hidden[@]}" > /dev/null
+          expected="$(GIT_INDEX_FILE="$RUNNER_TEMP/expected-index" git write-tree)"
           # Read from the environment rather than interpolating into the
           # callback: a name with a quote in it would otherwise be code.
           # Deterministic, so the mirror moves forward rather than being
           # replaced: the same commits in give the same hashes out.
-          # The agents' working notes stay in the work repo; the list is
-          # shared with tools/publish-release.sh. A commit left empty by the
-          # drop is pruned.
+          # The agents' working notes stay in the work repo;
+          # tools/publish-release.sh keeps the same paths and refuses a tag
+          # whose list differs. A commit left empty by the drop is pruned.
           git filter-repo --force \
-            --invert-paths --paths-from-file .github/mirror-hidden-paths \
+            --invert-paths --paths-from-file "$list" \
             --name-callback 'import os; return os.environb[b"MIRROR_NAME"]' \
             --email-callback 'import os; return os.environb[b"MIRROR_EMAIL"]'
+          got="$(git rev-parse 'HEAD^{tree}')"
+          [ "$got" = "$expected" ] || {
+            echo "::error::the rewritten HEAD holds tree $got, not $expected (HEAD without the listed paths)"
+            exit 1
+          }
+          left="$(GIT_LITERAL_PATHSPECS=1 git log --all --format= --name-only -- "${hidden[@]}")"
+          [ -z "$left" ] || {
+            echo "::error::the rewritten history still holds listed paths:"
+            printf '%s\n' "$left" | sort -u | head -n 20
+            exit 1
+          }
 
       # What the mirror says about itself, said here. The mirror is the copy
       # people find, so leaving it blank leaves the program undescribed; and
