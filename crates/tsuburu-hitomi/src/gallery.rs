@@ -176,10 +176,12 @@ mod tests {
     fn parses_real_gallery_info() {
         let body = include_str!("../tests/fixtures/gallery.js");
         let g = parse_gallery_info(body).unwrap();
-        assert_eq!(g.artists, vec!["fernlow"]);
-        assert!(g.series.contains(&"paper comets".to_string()));
+        assert_eq!(g.artists, vec!["fernlow", "quillon"]);
+        assert_eq!(g.series, vec!["copper sails", "paper comets", "willow signal"]);
+        assert_eq!(g.tags.len(), 7);
+        assert!(g.tags.contains(&"male:hat".to_string()));
         assert!(g.groups.is_empty(), "the field is null, not an empty list");
-        assert!(!g.files.is_empty());
+        assert_eq!(g.files.len(), 212);
         assert_eq!(g.files[0].hash.len(), 64);
         assert!(g.files[0].hash.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(g.files[0].width > 0 && g.files[0].height > 0);

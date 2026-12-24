@@ -25,7 +25,7 @@ const PUBLIC_VECTORS = new Set([createHash('sha256').update('hello').digest('hex
 
 const GALLERY_PREFIX = 'var galleryinfo = '
 const INVENTED_TITLES = new Set(['Sketchbook - fernlow', '風の小箱'])
-const INVENTED_ARTISTS = new Set(['fernlow'])
+const INVENTED_ARTISTS = new Set(['fernlow', 'quillon'])
 /// The same made-up range `exampleIds.test.ts` allows.
 const MADE_UP_WORK_NUMBER = /^777000[0-9]{3}$/
 
