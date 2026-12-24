@@ -9,9 +9,11 @@
  * what the check intends to open, and blocks every local path it does not
  * know (fail closed).
  *
- * Plain JavaScript with no imports, so a check script can copy or import it
- * without adding Playwright (or anything else) to this repository.
+ * Plain JavaScript that imports only Node's own modules, so a check script can
+ * import it without adding Playwright (or anything else) to this repository.
  */
+
+import { readFileSync } from 'node:fs'
 
 /** Answered from this machine's own data; never reaches another host. */
 export const LOCAL = 'local'
@@ -19,6 +21,8 @@ export const LOCAL = 'local'
 export const CONTENT = 'content'
 /** Asks hitomi to search; allowed only with `allow: ['search']`. */
 export const SEARCH = 'search'
+/** A request that names a mocked work; only the check's own mock may answer it. */
+const MOCKED = 'mocked work'
 
 /**
  * Switches a check must not press unless it names them in `allow`.
@@ -422,10 +426,35 @@ export const EXPECTED_SETTINGS_ABORTS = expectedAborts(['GET /api/dialogue/statu
 /** Stands in for the check gallery id in everything the guard records or throws. */
 export const CHECK_GALLERY_MARK = '<check-gallery>'
 
+/** Stands in for a mocked work's id in the screens `openChecked` lists. */
+export const MOCKED_WORK_MARK = '<mocked-work>'
+
+/**
+ * The gitignored file that holds the one check gallery id (`CLAUDE.md` "Check
+ * content"). It is read beside this module, so only a checkout that carries it
+ * can give the content pass, and only to that id.
+ */
+const CHECK_GALLERY_FILE = new URL('../../.agent-data/check-gallery.txt', import.meta.url)
+
 const WEB_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:'])
 const SERVER_PROTOCOLS = new Set(['http:', 'https:'])
 const GRANTS = new Set([CONTENT, SEARCH, ...Object.keys(ACTIONS)])
 const GALLERY_ID = /^(0|[1-9]\d*)$/
+/** Methods a summary or error may name; any other method text is the request's own. */
+const KNOWN_METHODS = new Set([
+  'GET',
+  'HEAD',
+  'POST',
+  'PUT',
+  'DELETE',
+  'PATCH',
+  'OPTIONS',
+  'TRACE',
+  'CONNECT',
+  'WEBSOCKET',
+])
+const ROUTE_PATTERNS = new Set(SERVER_ROUTES.map((route) => route.path))
+const LOOPBACK_HOST = /^(?:localhost|\[::1\]|127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/
 const IMAGE_FILE = /^([0-9a-f]{64})\.[a-z0-9]+$/
 /** Answers that name the check gallery's page and cover hashes. */
 const DETAIL_ROUTES = new Set(['/api/gallery/{id}', '/api/cards'])
@@ -471,14 +500,32 @@ export function matchRoute(pathname) {
 export function classify(pathname, method) {
   const found = matchRoute(pathname)
   if (!found) return { kind: null, found: null }
-  const verb = method.toUpperCase()
-  const methods = found.route.methods
-  const kind = methods[verb] ?? (verb === 'HEAD' ? methods.GET : undefined) ?? null
+  const kind = routeKind(found.route.methods, method.toUpperCase()) ?? null
   return { kind, found }
 }
 
 function emptyPolicy() {
-  return { grants: new Set(), galleryId: null, imageHashes: new Set() }
+  return { grants: new Set(), galleryId: null, imageHashes: new Set(), mockedWorks: new Set() }
+}
+
+function decodedSegment(value) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+/**
+ * Whether a request names a mocked work, in a path parameter or in any query
+ * value (`ids=1,2` names both). Such a request may only be answered by the
+ * check's own mock, so the guard aborts every one that reaches it.
+ */
+function namesMockedWork(target, found, policy) {
+  if (policy.mockedWorks.size === 0) return false
+  const named = found.values.map(decodedSegment)
+  for (const value of target.searchParams.values()) named.push(...value.split(/[\s,]+/))
+  return named.some((value) => policy.mockedWorks.has(value.trim()))
 }
 
 function opensCheckGallery(target, found, policy) {
@@ -501,6 +548,7 @@ function opensCheckGallery(target, found, policy) {
 
 /** The reason recorded for a blocked route of this kind; route patterns only, so it carries no id. */
 function ruleReason(kind, path) {
+  if (kind === MOCKED) return `mocked work: ${path}`
   if (kind === CONTENT) return `content: ${path}`
   if (kind === SEARCH) return `search: ${path}`
   return `action ${kind}: ${path}`
@@ -512,9 +560,13 @@ function ruleReason(kind, path) {
  * @param {string} url the request URL
  * @param {string} method the HTTP method
  * @param {URL} server the local tsuburu server's address
- * @param {{ grants: Set<string>, galleryId: string | null, imageHashes: Set<string> }} [policy]
+ * @param {{ grants: Set<string>, galleryId: string | null, imageHashes: Set<string>, mockedWorks: Set<string> }} [policy]
  *   what the check allowed; omitted means nothing beyond local routes
  * @returns {string | null}
+ *
+ * Only the URL's path decides the route: the query and fragment are dropped,
+ * and a path that is not exactly a known route (a trailing or doubled slash,
+ * an encoded slash between segments) is unclassified and blocked.
  */
 export function blockReason(url, method, server, policy = emptyPolicy()) {
   let target
@@ -529,6 +581,7 @@ export function blockReason(url, method, server, policy = emptyPolicy()) {
   const { kind, found } = classify(target.pathname, verb)
   if (!found) return `unclassified path ${target.pathname}`
   if (kind === null) return `unclassified method ${verb} on ${found.route.path}`
+  if (namesMockedWork(target, found, policy)) return ruleReason(MOCKED, found.route.path)
   if (kind === LOCAL) return null
   if (kind === CONTENT) return opensCheckGallery(target, found, policy) ? null : ruleReason(kind, found.route.path)
   return policy.grants.has(kind) ? null : ruleReason(kind, found.route.path)
@@ -562,30 +615,86 @@ export function maskGalleryId(text, galleryId) {
 export function expectedAborts(names) {
   if (!Array.isArray(names)) throw new Error('expectedAborts takes an array of names')
   return Object.freeze(
-    names.map((name) => {
-      const [method, path, ...rest] = String(name).split(' ')
+    names.map((name, index) => {
+      const [method, path, ...rest] = typeof name === 'string' ? name.split(' ') : []
       const route = rest.length === 0 ? SERVER_ROUTES.find((entry) => entry.path === path) : undefined
-      const kind = route?.methods[method]
+      const kind = route === undefined ? undefined : routeKind(route.methods, method)
       if (kind === undefined || kind === LOCAL) {
-        throw new Error(`not an expected abort: ${JSON.stringify(name)}; name a blocked method and route pattern`)
+        // The name is not repeated: a rejected name may carry a concrete id.
+        throw new Error(
+          `not an expected abort: name ${index + 1} is not a blocked method and route pattern of SERVER_ROUTES`,
+        )
       }
       return Object.freeze({ method, reason: ruleReason(kind, path) })
     }),
   )
 }
 
-/** Reasons that quote the request itself, cut to the part that does not. */
-const QUOTING_REASONS = ['unclassified path', 'detail fetch failed']
+/** The kind a route gives a method; `HEAD` follows `GET`, as in {@link classify}. */
+function routeKind(methods, method) {
+  if (Object.hasOwn(methods, method)) return methods[method]
+  if (method === 'HEAD' && Object.hasOwn(methods, 'GET')) return methods.GET
+  return undefined
+}
 
-function quotableReason(reason) {
-  return QUOTING_REASONS.find((prefix) => reason.startsWith(prefix)) ?? reason
+/** Reasons whose rest quotes the request or an error, cut to these words. */
+const CUT_REASONS = ['unclassified path', 'unclassified method', 'detail fetch failed', 'unparsable URL']
+/** Stands in for a reason or method the allowlist does not know. */
+const UNKNOWN_REASON = 'other reason'
+const UNKNOWN_METHOD = 'other method'
+const RULE_REASON = /^(?:content|search|mocked work|action ([a-z]+(?:\.[a-z]+)?)): (\S+)$/
+const METHOD_REASON = /^unclassified method ([A-Z]+) on (\S+)$/
+const PROTOCOL_REASON = /^protocol [a-z][a-z0-9+.-]*:$/
+
+function loopbackHost(url) {
+  try {
+    const target = new URL(url)
+    return LOOPBACK_HOST.test(target.hostname) ? target.host : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A reason as a summary or error may quote it. Allowlist: reasons built from
+ * fixed words, route patterns of the table and action names pass; a foreign
+ * host or protocol keeps its value only for a loopback address; every other
+ * reason is cut to its fixed words or becomes {@link UNKNOWN_REASON}.
+ *
+ * @param {string} reason a reason the guard recorded
+ * @param {string} url the URL it was recorded for
+ */
+function quotableReason(reason, url) {
+  const ruled = RULE_REASON.exec(reason)
+  if (ruled) {
+    const [, action, path] = ruled
+    const knownAction = action === undefined || Object.hasOwn(ACTIONS, action)
+    return knownAction && ROUTE_PATTERNS.has(path) ? reason : UNKNOWN_REASON
+  }
+  const method = METHOD_REASON.exec(reason)
+  if (method && KNOWN_METHODS.has(method[1]) && ROUTE_PATTERNS.has(method[2])) return reason
+  if (reason.startsWith('foreign host ')) {
+    const host = loopbackHost(url)
+    return host === null ? 'foreign host' : `foreign host ${host}`
+  }
+  if (reason.startsWith('protocol ')) {
+    return PROTOCOL_REASON.test(reason) && loopbackHost(url) !== null ? reason : 'protocol'
+  }
+  const cut = (words) => reason === words || reason.startsWith(`${words} `) || reason.startsWith(`${words}:`)
+  return CUT_REASONS.find(cut) ?? UNKNOWN_REASON
+}
+
+function quotableMethod(method) {
+  return KNOWN_METHODS.has(method) ? method : UNKNOWN_METHOD
 }
 
 /**
  * Counts `aborted` or `leaked` entries by method and reason (and `mocked`,
  * for `leaked`), in the order they first appear. A URL can carry another
- * work's id or a cover hash, and so can the reasons that quote a path or an
- * error, so the summary keeps neither: quote it in reports, not the lists.
+ * work's id or a cover hash, and so can the reasons that quote a path, a host
+ * or an error, so the summary keeps only an allowlist: fixed words, route
+ * patterns, action names and known methods, and the host of a loopback
+ * address. Quote it in reports, not the lists.
  *
  * @param {{ method: string, reason: string, mocked?: boolean }[]} entries
  * @returns {{ method: string, reason: string, mocked?: boolean, count: number }[]}
@@ -593,7 +702,7 @@ function quotableReason(reason) {
 export function summarize(entries) {
   const groups = new Map()
   for (const entry of entries) {
-    const line = { method: entry.method, reason: quotableReason(entry.reason) }
+    const line = { method: quotableMethod(entry.method), reason: quotableReason(entry.reason, entry.url) }
     if (entry.mocked !== undefined) line.mocked = entry.mocked
     const key = JSON.stringify(line)
     const group = groups.get(key) ?? { ...line, count: 0 }
@@ -629,7 +738,34 @@ function parseServer(serverUrl) {
   return server
 }
 
-function makePolicy(allow, galleryId) {
+/**
+ * The check gallery id from {@link CHECK_GALLERY_FILE}.
+ *
+ * @throws {Error} when the file is missing or does not hold one work number
+ */
+function readCheckGallery() {
+  let text
+  try {
+    text = readFileSync(CHECK_GALLERY_FILE, 'utf8')
+  } catch (error) {
+    const code = error.code ?? 'unreadable'
+    throw new Error(`allow: ['content'] needs .agent-data/check-gallery.txt in this checkout (${code})`)
+  }
+  const id = text.trim()
+  if (!GALLERY_ID.test(id)) throw new Error('.agent-data/check-gallery.txt does not hold one work number')
+  return id
+}
+
+function workNumbers(mockedWorks) {
+  if (!Array.isArray(mockedWorks)) throw new Error('mockedWorks must be an array of work numbers')
+  const ids = mockedWorks.map((value) => String(value).trim())
+  if (!ids.every((id) => GALLERY_ID.test(id))) {
+    throw new Error('mockedWorks must hold work numbers only (the values are not shown)')
+  }
+  return new Set(ids)
+}
+
+function makePolicy(allow, galleryId, mockedWorks) {
   if (!Array.isArray(allow)) throw new Error('allow must be an array of names')
   for (const name of allow) {
     if (!GRANTS.has(name)) {
@@ -637,14 +773,24 @@ function makePolicy(allow, galleryId) {
     }
   }
   const grants = new Set(allow)
+  const mocked = workNumbers(mockedWorks)
   const wantsContent = grants.has(CONTENT)
   if (wantsContent !== (galleryId !== undefined)) {
     throw new Error("allow: ['content'] and galleryId go together: pass both or neither")
   }
-  if (!wantsContent) return { grants, galleryId: null, imageHashes: new Set() }
+  if (!wantsContent) return { grants, galleryId: null, imageHashes: new Set(), mockedWorks: mocked }
   const id = String(galleryId).trim()
   if (!GALLERY_ID.test(id)) throw new Error('galleryId must be a work number (the value is not shown)')
-  return { grants, galleryId: id, imageHashes: new Set() }
+  // A fixture or placeholder id given the content pass would let every request
+  // a mock misses reach the server, so the pass goes to the check file's id only.
+  if (id !== readCheckGallery()) {
+    throw new Error(
+      'galleryId is not the id in .agent-data/check-gallery.txt (the values are not shown); ' +
+        'open a fixture id with mockedWorks instead',
+    )
+  }
+  if (mocked.has(id)) throw new Error('the check gallery cannot also be a mocked work')
+  return { grants, galleryId: id, imageHashes: new Set(), mockedWorks: mocked }
 }
 
 function learnsImages(url, server, policy) {
@@ -664,6 +810,8 @@ function errorText(error) {
  * the guard. Both send the request on without passing the guard's own
  * handler, so without this a check's handler could reach any route.
  * `fulfill` with a `response` marks the request as answered by a server.
+ * `fallback` needs nothing: it hands the request, overrides included, to the
+ * next handler and finally to the guard's.
  */
 function checkedRoute(route, rules) {
   const request = route.request()
@@ -679,7 +827,9 @@ function checkedRoute(route, rules) {
   const overrides = {
     fetch: async (options) => {
       const reason = await refuse(options)
-      if (reason !== null) throw new Error(`the guard refused route.fetch: ${rules.mask(reason)}`)
+      if (reason !== null) {
+        throw new Error(`the guard refused route.fetch: ${quotableReason(reason, options?.url ?? request.url())}`)
+      }
       rules.answeredByServer.add(request)
       return route.fetch(options)
     },
@@ -701,27 +851,64 @@ function checkedRoute(route, rules) {
 }
 
 /**
- * Makes every handler later added with `target.route` (a context or a page)
- * get a {@link checkedRoute}. Playwright runs the newest handler first, so a
- * check's handler always runs before the guard's.
+ * A WebSocket route for a handler the check added, whose `connectToServer`
+ * obeys the guard: a blocked socket is closed and recorded, and the call throws.
+ */
+function checkedSocket(socket, rules) {
+  const connectToServer = () => {
+    const url = socket.url()
+    const reason = blockReason(url, 'GET', rules.server, rules.policy)
+    if (reason === null) return socket.connectToServer()
+    rules.recordAbort(url, 'WEBSOCKET', reason)
+    socket.close()
+    throw new Error(`the guard refused connectToServer: ${quotableReason(reason, url)}`)
+  }
+  return new Proxy(socket, {
+    get(target, name) {
+      if (name === 'connectToServer') return connectToServer
+      const value = Reflect.get(target, name)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
+/** Whether two `url` arguments of `route` are the same, as Playwright compares them for `unroute`. */
+function sameRouteUrl(left, right) {
+  if (!(left instanceof RegExp) || !(right instanceof RegExp)) return left === right
+  return left.source === right.source && left.flags === right.flags
+}
+
+/**
+ * Makes every handler later added with `target.route` or
+ * `target.routeWebSocket` (a context or a page) get a {@link checkedRoute} or
+ * {@link checkedSocket}. Playwright runs the newest handler first, so a
+ * check's handler always runs before the guard's. `unroute` and `unrouteAll`
+ * remove only handlers added this way, never the guard's own.
  */
 function guardLaterRoutes(target, rules) {
   if (rules.targets.has(target)) return
   rules.targets.add(target)
   const route = target.route.bind(target)
   const unroute = target.unroute.bind(target)
-  const wrappers = new WeakMap()
-  const wrap = (handler) => {
-    if (!wrappers.has(handler)) {
-      wrappers.set(handler, (routed, request) => handler(checkedRoute(routed, rules), request))
-    }
-    return wrappers.get(handler)
+  const routeWebSocket = target.routeWebSocket.bind(target)
+  let owned = []
+  const removeOwned = async (removed) => {
+    owned = owned.filter((entry) => !removed.includes(entry))
+    for (const entry of removed) await unroute(entry.url, entry.wrapper)
   }
-  target.route = (url, handler, options) => route(url, wrap(handler), options)
+  target.route = (url, handler, options) => {
+    const wrapper = (routed, request) => handler(checkedRoute(routed, rules), request)
+    owned.push({ url, handler, wrapper })
+    return route(url, wrapper, options)
+  }
   target.unroute = (url, handler) => {
-    if (handler === undefined) return unroute(url)
-    return unroute(url, wrappers.get(handler) ?? handler)
+    const matches = (entry) => sameRouteUrl(entry.url, url) && (handler === undefined || entry.handler === handler)
+    return removeOwned(owned.filter(matches))
   }
+  // Playwright's own unrouteAll would also drop the guard's handler; removing
+  // the check's handlers one by one leaves it, so `behavior` has nothing to wait for.
+  target.unrouteAll = () => removeOwned(owned)
+  target.routeWebSocket = (url, handler) => routeWebSocket(url, (socket) => handler(checkedSocket(socket, rules)))
 }
 
 /**
@@ -729,22 +916,26 @@ function guardLaterRoutes(target, rules) {
  * Prefer {@link newGuardedContext}, which also blocks service workers.
  *
  * @param {import('playwright').BrowserContext} context a context with no pages yet
- * @param {{ serverUrl: string, allow?: string[], galleryId?: string | number }} options
+ * @param {{ serverUrl: string, allow?: string[], galleryId?: string | number, mockedWorks?: (string | number)[] }} options
  *   `serverUrl` is the address printed on the "tsuburu is running at" line.
  *   `allow` names what this check really tests: `content` (with `galleryId`,
- *   the id read at run time from the gitignored check file), `search`, or
- *   names from {@link ACTIONS}.
+ *   the id read at run time from the gitignored check file, which the guard
+ *   reads too and compares), `search`, or names from {@link ACTIONS}.
+ *   `mockedWorks` are fixture ids `openChecked` may open as `#/g/<id>`; every
+ *   request naming one is aborted unless the check's own mock answers it.
  * @returns {Promise<{ aborted: object[], leaked: object[] }>} live lists of
  *   blocked requests and of responses that arrived although the guard would
  *   block them (`mocked: true` when a route handler answered from a fixture,
  *   without a real response); a check asserts both. The check gallery id is
- *   masked in both. Handlers the check adds later with `route` on the context
- *   or a page cannot `fetch` or `continue` a blocked request.
+ *   masked in both. Handlers the check adds later with `route` or
+ *   `routeWebSocket` on the context or a page cannot `fetch`, `continue` or
+ *   connect a blocked request, and `unroute` or `unrouteAll` cannot remove
+ *   the guard.
  * @throws {Error} if the context already has a page or was guarded before,
- *   Playwright has no `routeWebSocket`, `serverUrl` is not an http(s) URL, or
- *   `allow` names something unknown
+ *   Playwright has no `routeWebSocket`, `serverUrl` is not an http(s) URL,
+ *   `allow` names something unknown, or `galleryId` is not the check file's id
  */
-export async function guardContext(context, { serverUrl, allow = [], galleryId } = {}) {
+export async function guardContext(context, { serverUrl, allow = [], galleryId, mockedWorks = [] } = {}) {
   if (context.pages().length > 0) {
     throw new Error('guardContext must run before any page is opened in the context')
   }
@@ -753,7 +944,7 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId }
     throw new Error('this Playwright has no routeWebSocket, so WebSockets cannot be guarded; use 1.48 or later')
   }
   const server = parseServer(serverUrl)
-  const policy = makePolicy(allow, galleryId)
+  const policy = makePolicy(allow, galleryId, mockedWorks)
   const mask = (text) => maskGalleryId(text, policy.galleryId)
   const aborted = []
   const leaked = []
@@ -803,17 +994,24 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId }
     if (url.startsWith('data:') || url.startsWith('blob:')) return
     const reason = blockReason(url, request.method(), server, policy)
     if (reason === null) return
-    const entry = { url: mask(url), method: request.method(), status: response.status(), reason: mask(reason) }
+    // Listed at once and as not mocked until proven, so a check that reads
+    // the list while the server address is still being read errs on the safe side.
+    const entry = {
+      url: mask(url),
+      method: request.method(),
+      status: response.status(),
+      reason: mask(reason),
+      mocked: false,
+    }
+    leaked.push(entry)
     try {
       // A response a route fulfilled has no server address. That proves only
       // that a handler answered, so a handler that took a real response
       // (checkedRoute marks those) does not count.
       entry.mocked = !rules.answeredByServer.has(request) && (await response.serverAddr()) === null
-    } catch (error) {
-      entry.mocked = false
-      entry.note = mask(`server address unreadable: ${errorText(error)}`)
+    } catch {
+      entry.note = 'server address unreadable; counted as not mocked'
     }
-    leaked.push(entry)
   })
   guardLaterRoutes(context, rules)
   context.on('page', (page) => guardLaterRoutes(page, rules))
@@ -826,15 +1024,15 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId }
  * 'block' })` with {@link guardContext} installed before any page exists.
  *
  * @param {import('playwright').Browser} browser
- * @param {{ serverUrl: string, allow?: string[], galleryId?: string | number } & object} options
+ * @param {{ serverUrl: string, allow?: string[], galleryId?: string | number, mockedWorks?: (string | number)[] } & object} options
  *   the guard's options; everything else goes to `browser.newContext`
  * @returns {Promise<{ context: import('playwright').BrowserContext, aborted: object[], leaked: object[] }>}
  * @throws {Error} as {@link guardContext}; the context is closed first
  */
-export async function newGuardedContext(browser, { serverUrl, allow, galleryId, ...options } = {}) {
+export async function newGuardedContext(browser, { serverUrl, allow, galleryId, mockedWorks, ...options } = {}) {
   const context = await browser.newContext({ ...options, serviceWorkers: 'block' })
   try {
-    const lists = await guardContext(context, { serverUrl, allow, galleryId })
+    const lists = await guardContext(context, { serverUrl, allow, galleryId, mockedWorks })
     return { context, ...lists }
   } catch (error) {
     await context.close()
@@ -846,23 +1044,25 @@ export async function newGuardedContext(browser, { serverUrl, allow, galleryId, 
  * The screens a policy lets a check open, as hash routes; the check gallery
  * appears as {@link CHECK_GALLERY_MARK}.
  *
- * @param {{ grants: Set<string>, galleryId: string | null }} [policy]
+ * @param {{ grants: Set<string>, galleryId: string | null, mockedWorks: Set<string> }} [policy]
  * @returns {string[]}
  */
 export function openableScreens(policy = emptyPolicy()) {
   const screens = OPENABLE_HASH_ROUTES.map((path) => `#${path}`)
   if (policy.grants.has(SEARCH)) screens.push('#/')
   if (policy.galleryId !== null) screens.push(`#/g/${CHECK_GALLERY_MARK}`)
+  if (policy.mockedWorks.size > 0) screens.push(`#/g/${MOCKED_WORK_MARK}`)
   return screens
 }
 
 /**
  * Whether a check may open this address. Without grants only
  * {@link OPENABLE_HASH_ROUTES}; `content` adds the check gallery's screen
- * (`#/g/<galleryId>`), `search` adds the search screen (`#/`).
+ * (`#/g/<galleryId>`), `search` adds the search screen (`#/`), and each
+ * mocked work adds its screen (`#/g/<id>`), whose requests stay blocked.
  *
  * @param {string} url
- * @param {{ grants: Set<string>, galleryId: string | null }} [policy]
+ * @param {{ grants: Set<string>, galleryId: string | null, mockedWorks: Set<string> }} [policy]
  * @returns {boolean}
  */
 export function isOpenable(url, policy = emptyPolicy()) {
@@ -875,7 +1075,9 @@ export function isOpenable(url, policy = emptyPolicy()) {
   const [path] = target.hash.replace(/^#/, '').split('?', 1)
   if (OPENABLE_HASH_ROUTES.includes(path)) return true
   if (policy.grants.has(SEARCH) && (path === '' || path === '/')) return true
-  return policy.galleryId !== null && path === `/g/${policy.galleryId}`
+  if (policy.galleryId !== null && path === `/g/${policy.galleryId}`) return true
+  const work = /^\/g\/(\d+)$/.exec(path)
+  return work !== null && policy.mockedWorks.has(work[1])
 }
 
 /**
@@ -912,8 +1114,9 @@ export async function openChecked(context, url) {
     await page.goto(url)
   } catch (error) {
     await page.close()
-    const reason = maskGalleryId(errorText(error), record.policy.galleryId)
-    throw new Error(`openChecked could not open the screen: ${reason}`)
+    // Playwright's message quotes the address, which can name a work.
+    const kind = error instanceof Error && /^\w+$/.test(error.name) ? ` (${error.name})` : ''
+    throw new Error(`openChecked could not open the screen${kind}`)
   }
   return page
 }
