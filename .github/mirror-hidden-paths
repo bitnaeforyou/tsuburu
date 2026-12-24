@@ -1,0 +1,11 @@
+# Paths the Mirror workflow drops from every commit it publishes, read by
+# `git filter-repo --invert-paths --paths-from-file` there and by
+# tools/publish-release.sh, which compares the mirror's tree with this
+# checkout's tree minus these paths. One literal path per line: a file, or a
+# directory and everything under it. These are the agents' working notes,
+# which the published program does not need.
+CLAUDE.md
+.claude/
+docs/context/
+docs/plans/
+paseo.json

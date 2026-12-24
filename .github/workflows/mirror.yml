@@ -1,9 +1,10 @@
 name: Mirror
 
 # Pushes this repository to a second one under a different account, with the
-# authorship rewritten on the way. Nothing about that account is written down
-# here: the address, the token and the name to sign with all come from
-# secrets, so the source stays silent about where it goes.
+# authorship rewritten and the paths in .github/mirror-hidden-paths dropped on
+# the way. Nothing about that account is written down here: the address, the
+# token and the name to sign with all come from secrets, so the source stays
+# silent about where it goes.
 #
 # Set up with:
 #   gh secret set MIRROR_REPO   # owner/name of the target repository
@@ -105,7 +106,7 @@ jobs:
             > "$RUNNER_TEMP/tag.txt"
           echo "carrying $(wc -c < "$RUNNER_TEMP/tag.txt") characters of notes across"
 
-      - name: Rewrite the authorship
+      - name: Rewrite the authorship and drop the working notes
         if: steps.configured.outputs.yes == 'true'
         env:
           MIRROR_NAME: ${{ secrets.MIRROR_NAME }}
@@ -116,7 +117,11 @@ jobs:
           # callback: a name with a quote in it would otherwise be code.
           # Deterministic, so the mirror moves forward rather than being
           # replaced: the same commits in give the same hashes out.
+          # The agents' working notes stay in the work repo; the list is
+          # shared with tools/publish-release.sh. A commit left empty by the
+          # drop is pruned.
           git filter-repo --force \
+            --invert-paths --paths-from-file .github/mirror-hidden-paths \
             --name-callback 'import os; return os.environb[b"MIRROR_NAME"]' \
             --email-callback 'import os; return os.environb[b"MIRROR_EMAIL"]'
 

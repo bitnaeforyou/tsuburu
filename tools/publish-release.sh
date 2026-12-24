@@ -34,7 +34,8 @@
 #
 # Before anything is signed or uploaded, the tag on owner/repo is checked to
 # hold the same source as the tag in the checkout this runs in (the mirror
-# rewrites authorship only, so the trees match), and every file SHA256SUMS
+# rewrites authorship and drops the paths in .github/mirror-hidden-paths, so
+# its tree is this tag's tree without those paths), and every file SHA256SUMS
 # lists, apart from the Android package made here, is downloaded and checked
 # to come to what the list says and to carry a build provenance attestation
 # from the release workflow of owner/repo, run for that commit and tag. The
@@ -116,21 +117,63 @@ release_commit() {
   printf '%s\n' "$sha"
 }
 
-# Stops unless the commit $1 on $repo carries the same tree as $tag in this
-# checkout. The mirror rewrites authorship only, so the commits differ but the
-# trees do not; a tag moved to other source on the mirror shows up here.
+# The list of paths the Mirror workflow drops from what it publishes, as the
+# tagged commit has it: the run for that tag reads the list from there.
+hidden_paths_file=.github/mirror-hidden-paths
+
+# Prints the tree $tag in this checkout comes to once the paths the tagged
+# commit's $hidden_paths_file names are dropped, the tree the mirror's copy of
+# the tag holds. Prints nothing when that commit has no such list: a tag from
+# before the list was mirrored whole. The tree is built in a scratch index, so
+# the checkout's own index and work tree are not touched.
+mirrored_tree() {
+  local list="$work/hidden-paths" index="$work/mirror-index" line
+  local -a hidden=()
+  git cat-file -e "refs/tags/$tag^{commit}:$hidden_paths_file" 2> /dev/null || return 0
+  git show "refs/tags/$tag^{commit}:$hidden_paths_file" > "$list" || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      '' | '#'*) ;;
+      # filter-repo reads these as patterns or renames; this check only
+      # knows literal paths, so a list using them has to be taught here first.
+      glob:* | regex:* | *'==>'*)
+        echo "$hidden_paths_file in $tag has a line this script cannot follow: $line" >&2
+        return 1
+        ;;
+      *) hidden+=("${line#literal:}") ;;
+    esac
+  done < "$list"
+  GIT_INDEX_FILE="$index" git read-tree "refs/tags/$tag^{tree}" || return 1
+  if [ "${#hidden[@]}" -gt 0 ]; then
+    GIT_INDEX_FILE="$index" GIT_LITERAL_PATHSPECS=1 \
+      git rm -r -q -f --cached --ignore-unmatch -- "${hidden[@]}" > /dev/null || return 1
+  fi
+  GIT_INDEX_FILE="$index" git write-tree
+}
+
+# Stops unless the commit $1 on $repo carries the same source as $tag in this
+# checkout. The mirror rewrites authorship and drops the paths in
+# $hidden_paths_file, so the commits differ and the tree is $tag's tree minus
+# those paths; a tag mirrored before the list existed holds $tag's tree whole.
+# A tag moved to other source on the mirror shows up here.
 check_source() {
-  local commit="$1" remote_tree local_tree
+  local commit="$1" remote_tree local_tree filtered_tree
   local_tree="$(git rev-parse --verify --quiet "refs/tags/$tag^{tree}")" || {
     echo "$tag is not a tag in this checkout; run this from the checkout the release was tagged in" >&2
     return 1
   }
+  filtered_tree="$(mirrored_tree)" || return 1
   remote_tree="$(gh api "repos/$repo/git/commits/$commit" --jq .tree.sha)" || return 1
-  [ "$remote_tree" = "$local_tree" ] || {
-    echo "$tag on $repo (commit $commit) holds tree $remote_tree," >&2
-    echo "but $tag here holds tree $local_tree: the release was not built from this source." >&2
-    return 1
-  }
+  [ "$remote_tree" = "$local_tree" ] && return 0
+  [ -n "$filtered_tree" ] && [ "$remote_tree" = "$filtered_tree" ] && return 0
+  echo "$tag on $repo (commit $commit) holds tree $remote_tree," >&2
+  if [ -n "$filtered_tree" ]; then
+    echo "but $tag here holds tree $local_tree, or $filtered_tree without the paths in $hidden_paths_file:" >&2
+  else
+    echo "but $tag here holds tree $local_tree:" >&2
+  fi
+  echo "the release was not built from this source." >&2
+  return 1
 }
 
 # Stops unless the BUILD-INFO that tools/build-apk.sh keeps beside the APK
