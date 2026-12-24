@@ -30,6 +30,7 @@
   import SearchBar from '../lib/SearchBar.svelte'
   import Terms from '../lib/Terms.svelte'
   import AllResults from '../lib/AllResults.svelte'
+  import NothingFound from '../lib/NothingFound.svelte'
   import DialogueHitList from '../lib/DialogueHitList.svelte'
   import CorpusOffer from '../lib/CorpusOffer.svelte'
   import FirstRun from '../lib/FirstRun.svelte'
@@ -516,7 +517,7 @@
     // Said by the heading below as well; this is what is read out.
     if (dialogueEmpty) return t('search.dialogueEmptyTitle')
     if (total > 0) {
-      const said = [t('search.results', { n: number(total) })]
+      const said = [total === 1 ? t('search.result') : t('search.results', { n: number(total) })]
       if (params.scope === 'local') said.push(t('search.fromSnapshot'))
       if (narrowed) said.push(t('search.narrowed'))
       else if (!params.query && !filtering) said.push(t('search.browsingAll'))
@@ -627,6 +628,10 @@
     <p class="count" class:quiet={!counted} class:sr-only={dialogueEmpty} role="status">{counted}</p>
     {#if !dialogueEmpty}{@render orderControl()}{/if}
   </div>
+
+  {#if params.scope !== 'dialogue' && !loading && !error && total === 0}
+    <NothingFound {params} {terms} />
+  {/if}
 
   {#if slowSort}
     <p class="count">{t('search.slowSort')}</p>

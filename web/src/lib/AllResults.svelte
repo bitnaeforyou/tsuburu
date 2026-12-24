@@ -6,6 +6,7 @@
   import Card from './Card.svelte'
   import DialogueHitList from './DialogueHitList.svelte'
   import Grid from './Grid.svelte'
+  import NothingFound from './NothingFound.svelte'
 
   // 한 검색어를 세 곳에 동시에 던지고, 도착하는 대로 구획을 채운다. 태그
   // 교집합과 대사 유사도는 같은 자로 잴 수 없으므로 한 줄로 섞지 않는다.
@@ -41,6 +42,9 @@
   let dialogue = $state<Section<api.DialogueHit>>({ state: 'loading', total: 0, items: [] })
   let titles = $state<Section<number>>({ state: 'loading', total: 0, items: [] })
   let tags = $state<Section<number>>({ state: 'loading', total: 0, items: [] })
+  /// What the tag index made of the query, for what to offer when nothing
+  /// was found.
+  let terms = $state<api.Term[]>([])
 
   let controller: AbortController | null = null
 
@@ -53,6 +57,7 @@
     dialogue = { state: dialogueAvailable ? 'loading' : 'done', total: 0, items: [] }
     titles = { state: localAvailable ? 'loading' : 'done', total: 0, items: [] }
     tags = { state: 'loading', total: 0, items: [] }
+    terms = []
 
     if (dialogueAvailable) void loadDialogue(signal)
     if (localAvailable) void loadTitles(signal)
@@ -108,6 +113,7 @@
         signal,
       )
       tags = { state: 'done', total: page.total, items: page.ids }
+      terms = page.terms
     } catch {
       tags = { state: 'failed', total: 0, items: [] }
     }
@@ -142,7 +148,9 @@
       <span class="muted">
         {section.capped
           ? t('search.atLeast', { n: number(section.total) })
-          : t('search.results', { n: number(section.total) })}
+          : section.total === 1
+            ? t('search.result')
+            : t('search.results', { n: number(section.total) })}
       </span>
       <a class="more" {href}>{t('search.narrow')}</a>
     {/if}
@@ -180,6 +188,7 @@
 
 {#if empty}
   <p class="muted">{t('search.noResultsFor', { query: params.query })}</p>
+  <NothingFound {params} {terms} />
 {/if}
 
 <style>

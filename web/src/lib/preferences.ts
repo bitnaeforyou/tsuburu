@@ -62,12 +62,36 @@ const chosen: Partial<Stored> = read()
 
 export const preferred: Stored = { ...DEFAULTS, ...chosen }
 
+/// The filters a reader has picked since the program opened. One standing
+/// from the defaults or from an earlier launch is still in force, but it is
+/// not something they chose for the search in front of them, so a search
+/// it empties says so.
+export const pickedThisVisit = new Set<'language' | 'kind'>()
+
+type Filtered = { language: string; kind: string }
+
+/// The filters narrowing this search that the reader did not set for it:
+/// the address does not name them, they did not pick them this time, and
+/// they narrow at all.
+export function unpickedFilters(state: Filtered): ('language' | 'kind')[] {
+  return (['language', 'kind'] as const).filter(
+    (field) =>
+      state[field] !== 'all' && state[field] === preferred[field] && !pickedThisVisit.has(field),
+  )
+}
+
 /// Merges onto what is stored at write time, not at load, so a tab opened
 /// earlier cannot drop a filter another tab saved since.
 export function remember(next: Partial<Stored>) {
   const picked: Partial<Stored> = {}
-  if (next.language !== undefined) picked.language = next.language
-  if (next.kind !== undefined) picked.kind = next.kind
+  if (next.language !== undefined) {
+    picked.language = next.language
+    pickedThisVisit.add('language')
+  }
+  if (next.kind !== undefined) {
+    picked.kind = next.kind
+    pickedThisVisit.add('kind')
+  }
   if (next.order !== undefined) picked.order = next.order
   Object.assign(chosen, read(), picked)
   Object.assign(preferred, chosen)

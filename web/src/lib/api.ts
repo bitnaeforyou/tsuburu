@@ -54,6 +54,11 @@ export type Term = {
   excluded: boolean
   /** Dictionary phrases containing a Korean word it does not have. */
   nearby?: { used: string; korean: string }[]
+  /**
+   * For a namespaced tag one edit away from one the dictionary has, that
+   * tag as it would be typed. Offered, never searched in its place.
+   */
+  meant?: string
 }
 
 export type SearchResponse = {

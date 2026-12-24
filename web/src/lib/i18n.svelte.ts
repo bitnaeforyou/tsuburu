@@ -68,3 +68,20 @@ export function kindName(kind: string): string {
   const key = `kind.${kind}` as Key
   return key in MESSAGES ? t(key) : kind
 }
+
+/// A language in the interface language. hitomi names them in lowercase
+/// English; one it adds before the catalogue catches up is shown that way.
+export function languageName(language: string): string {
+  const key = `lang.${language}` as Key
+  return key in MESSAGES ? t(key) : language
+}
+
+/// A word as `female:glasses` or `artist:someone`, with the namespace said
+/// in the interface language. For showing only: what is searched keeps
+/// hitomi's own prefix.
+export function namespaced(word: string): string {
+  const [namespace, rest] = word.split(/:(.*)/s, 2)
+  if (rest === undefined) return word
+  const key = `namespace.${namespace}` as Key
+  return key in MESSAGES ? `${t(key)}:${rest}` : word
+}

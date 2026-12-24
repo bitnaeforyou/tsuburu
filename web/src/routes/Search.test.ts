@@ -3,13 +3,14 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render, waitFor } from '@testing-library/svelte'
 import { number, t } from '../lib/i18n.svelte'
-import { preferred, remember } from '../lib/preferences'
+import { pickedThisVisit, preferred, remember } from '../lib/preferences'
 import { forget } from '../lib/results.svelte'
 import { defaultSearch, parse, type SearchState } from '../lib/router'
 import { FIRST_RUN_OVER } from '../lib/firstRun'
 import { byTouch } from '../lib/reader.svelte'
 import { built, stub } from '../testing/CorpusOfferStub.svelte'
 import Search from './Search.svelte'
+import type * as api from '../lib/api'
 
 const asked = vi.hoisted(() => ({ search: vi.fn(), dialogue: vi.fn(), local: vi.fn(), meaning: vi.fn() }))
 const index = vi.hoisted(() => ({
@@ -214,6 +215,147 @@ describe('nothing found', () => {
   })
 })
 
+describe('one result', () => {
+  test('is counted as one', async () => {
+    asked.search.mockReturnValueOnce({ ids: [4], terms: [], total: 1, narrowed: false })
+    const screen = opened({ scope: 'hitomi', query: 'glasses' })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(t('search.result')))
+    expect(screen.getByRole('status')).not.toHaveTextContent(t('search.results', { n: number(1) }))
+  })
+})
+
+const typo: api.Term = {
+  input: 'female:glases',
+  used: 'female:glases',
+  alternatives: [],
+  translated: false,
+  excluded: false,
+  meant: 'female:glasses',
+}
+
+describe('a tag one edit away from one that exists', () => {
+  beforeEach(() => {
+    location.hash = ''
+  })
+
+  test('is offered, and only searched when the reader follows it', async () => {
+    asked.search.mockReturnValue({ ids: [], terms: [typo], total: 0, narrowed: false })
+    const screen = opened({ scope: 'hitomi', query: 'glasses female:glases' })
+    const offer = await screen.findByRole('link', { name: 'female:glasses' })
+    expect(offer.closest('p')).toHaveTextContent(
+      t('search.didYouMean', { word: 'female:glasses' }),
+    )
+    expect(asked.search).toHaveBeenCalledTimes(1)
+    expect(asked.search.mock.lastCall?.[0].q).toBe('glasses female:glases')
+    expect(location.hash).toBe('')
+
+    const to = new URLSearchParams(offer.getAttribute('href')?.split('?')[1])
+    expect(to.get('q')).toBe('glasses female:glasses')
+    expect(to.get('scope')).toBe('hitomi')
+    asked.search.mockReset()
+  })
+
+  test('keeps the minus of an exclusion', async () => {
+    const excluded = { ...typo, input: '-female:glases', excluded: true }
+    asked.search.mockReturnValue({ ids: [], terms: [excluded], total: 0, narrowed: false })
+    const screen = opened({ scope: 'hitomi', query: 'glasses -female:glases' })
+    const offer = await screen.findByRole('link', { name: 'female:glasses' })
+    const to = new URLSearchParams(offer.getAttribute('href')?.split('?')[1])
+    expect(to.get('q')).toBe('glasses -female:glasses')
+    asked.search.mockReset()
+  })
+
+  test('is offered by an everywhere search that found nothing', async () => {
+    asked.search.mockReturnValue({ ids: [], terms: [typo], total: 0, narrowed: false })
+    const screen = opened({ scope: 'all', query: 'female:glases' })
+    expect(await screen.findByRole('link', { name: 'female:glasses' })).toBeInTheDocument()
+    asked.search.mockReset()
+  })
+
+  test('is not offered over results', async () => {
+    asked.search.mockReturnValue({ ids: [1], terms: [typo], total: 1, narrowed: false })
+    const screen = opened({ scope: 'hitomi', query: 'female:glases' })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(t('search.result')))
+    expect(screen.queryByRole('link', { name: 'female:glasses' })).toBeNull()
+    asked.search.mockReset()
+  })
+})
+
+describe('a search that found nothing under a filter the reader did not set', () => {
+  const nothing = { ids: [], terms: [], total: 0, narrowed: false }
+  // The interface language chose it, as a first launch in Korean does.
+  beforeEach(() => {
+    pickedThisVisit.clear()
+    preferred.language = 'korean'
+  })
+
+  const wayOut = (screen: ReturnType<typeof opened>) =>
+    screen.queryByRole('link', { name: t('search.allLanguages') })
+
+  test('offers the same search in every language', async () => {
+    asked.search.mockReturnValue(nothing)
+    const screen = opened({ scope: 'hitomi', query: 'glasses', language: 'korean' })
+    await waitFor(() => expect(wayOut(screen)).toBeInTheDocument())
+    expect(screen.getByText(t('search.onlyLanguage', { language: t('lang.korean') }))).toBeInTheDocument()
+    const to = new URLSearchParams(wayOut(screen)?.getAttribute('href')?.split('?')[1])
+    expect(to.get('q')).toBe('glasses')
+    expect(to.get('language')).toBe('all')
+    expect(to.get('scope')).toBe('hitomi')
+    asked.search.mockReset()
+  })
+
+  test('names both when the type was not set either', async () => {
+    preferred.kind = 'manga'
+    asked.search.mockReturnValue(nothing)
+    const screen = opened({ scope: 'hitomi', query: 'glasses', language: 'korean', kind: 'manga' })
+    const link = await screen.findByRole('link', { name: t('search.allLanguagesKinds') })
+    const to = new URLSearchParams(link.getAttribute('href')?.split('?')[1])
+    expect(to.get('language')).toBe('all')
+    expect(to.get('kind')).toBe('all')
+    asked.search.mockReset()
+  })
+
+  test('offers it under an everywhere search too', async () => {
+    asked.search.mockReturnValue(nothing)
+    const screen = opened({ scope: 'all', query: 'glasses', language: 'korean' })
+    await waitFor(() => expect(wayOut(screen)).toBeInTheDocument())
+    asked.search.mockReset()
+  })
+
+  test('is not offered for a filter the reader picked', async () => {
+    remember({ language: 'korean' })
+    asked.search.mockReturnValue(nothing)
+    const screen = opened({ scope: 'hitomi', query: 'glasses', language: 'korean' })
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(
+        t('search.noResultsFor', { query: 'glasses' }),
+      ),
+    )
+    expect(wayOut(screen)).toBeNull()
+    asked.search.mockReset()
+  })
+
+  test('is not offered for a filter the address names', async () => {
+    asked.search.mockReturnValue(nothing)
+    const screen = opened({ scope: 'hitomi', query: 'glasses', language: 'japanese' })
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(
+        t('search.noResultsFor', { query: 'glasses' }),
+      ),
+    )
+    expect(screen.queryByRole('link', { name: t('search.allLanguages') })).toBeNull()
+    asked.search.mockReset()
+  })
+
+  test('is not offered over results', async () => {
+    const screen = opened({ scope: 'hitomi', query: 'glasses', language: 'korean' })
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(t('search.results', { n: number(3) })),
+    )
+    expect(wayOut(screen)).toBeNull()
+  })
+})
+
 const offers = (screen: ReturnType<typeof opened>) =>
   screen.queryAllByTestId('corpus-offer').map((offer) => offer.dataset.ask)
 
@@ -364,7 +506,7 @@ describe('the dialogue with nothing in it', () => {
     const screen = opened({ scope: 'dialogue', query: '좋아' })
     await waitFor(() => expect(asked.dialogue).toHaveBeenCalledTimes(1))
     await waitFor(() =>
-      expect(screen.getByRole('status')).toHaveTextContent(t('search.results', { n: number(1) })),
+      expect(screen.getByRole('status')).toHaveTextContent(t('search.result')),
     )
     index.done = 110000
     await fireEvent.click(screen.getByRole('button', { name: 'stub: corpus ready' }))

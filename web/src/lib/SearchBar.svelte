@@ -3,7 +3,7 @@
   import type { Mode, Scope, Sort, SearchState } from './router'
   import * as api from './api'
   import { meaningSearchOffered } from './meaning'
-  import { kindName, number, t, type Key } from './i18n.svelte'
+  import { kindName, namespaced, number, t, type Key } from './i18n.svelte'
   import ViewToggle from './ViewToggle.svelte'
   import { forget, recent, remember as rememberSearch } from './recent'
 
@@ -217,7 +217,9 @@
               aria-selected={i === at}
               onclick={() => take(row.used)}
             >
-              <span class="said">{row.shown}</span>
+              <!-- Who a word is about, said in the reader's language; what
+                   is searched keeps hitomi's prefix. -->
+              <span class="said">{row.was ? row.shown : namespaced(row.shown)}</span>
               <!-- What hitomi calls it, when that is not what is shown. -->
               {#if row.shown !== row.used}<span class="orig">{row.used}</span>{/if}
               <!-- How many works it has: the reason this one is above that

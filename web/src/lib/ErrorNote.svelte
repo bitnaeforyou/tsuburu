@@ -31,15 +31,22 @@
   <strong>
     {formatChanged ? t('error.changed') : t('error.generic')}
   </strong>
-  {#if explanation}
+  {#if formatChanged}
+    <p>{t('error.changedHint')}</p>
+  {:else if explanation}
     <p>{explanation}</p>
-    <p class="muted">{detail}</p>
   {:else}
     <p>{detail}</p>
   {/if}
-  {#if formatChanged}
-    <p class="muted">{t('error.changedHint')}</p>
-  {:else if onretry}
+  <!-- The server's English is a diagnostic, for a bug report or the command
+       line, not something a reader has to get through to know what to do. -->
+  {#if formatChanged || explanation}
+    <details class="muted">
+      <summary>{t('error.details')}</summary>
+      <p>{detail}</p>
+    </details>
+  {/if}
+  {#if onretry && !formatChanged}
     <button onclick={onretry}>{t('common.retry')}</button>
   {/if}
 </div>
@@ -55,4 +62,6 @@
   }
   p { margin: 0.4rem 0; }
   .muted { color: var(--muted); font-size: var(--text-md); }
+  details { margin: 0.4rem 0; }
+  summary { cursor: pointer; width: fit-content; }
 </style>

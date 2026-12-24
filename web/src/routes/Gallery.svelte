@@ -2,7 +2,7 @@
   import * as api from '../lib/api'
   import { keptThisVisit } from '../lib/kept'
   import { untrack } from 'svelte'
-  import { i18n, kindName, t, number } from '../lib/i18n.svelte'
+  import { i18n, kindName, languageName, t, number } from '../lib/i18n.svelte'
   import ErrorNote from '../lib/ErrorNote.svelte'
   import { downloaded, library, read as readSoFar } from '../lib/library.svelte'
   import { toArtist, toGallery, toKeyword, toSearch, toSeries, toTerm } from '../lib/router'
@@ -365,7 +365,7 @@
                copies it. -->
           <span class="id"><CopyNumber {id} label={`#${id}`} /></span>
           &middot; {t('common.pages', { n: number(gallery.pages.length) })}
-          {#if gallery.language}&middot; {gallery.language}{/if}
+          {#if gallery.language}&middot; {languageName(gallery.language)}{/if}
           {#if kindOf(gallery.kind)}&middot; {kindOf(gallery.kind)}{/if}
           {#if gallery.date}&middot; {gallery.date.slice(0, 10)}{/if}
         </p>

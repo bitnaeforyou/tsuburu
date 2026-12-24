@@ -7,7 +7,7 @@
   import { split as splitTag } from './tags'
   import { view } from './view.svelte'
   import { toGallery } from './router'
-  import { MESSAGES, t, type Key } from './i18n.svelte'
+  import { languageName, t } from './i18n.svelte'
 
   let {
     id,
@@ -45,13 +45,7 @@
   /// hitomi names languages in lowercase English. The filter beside this on
   /// the same screen says them in the reader's own, and one concept written
   /// two ways on one screen reads as two.
-  const said = $derived.by(() => {
-    if (!language) return ''
-    const key = `lang.${language}` as Key
-    // A language hitomi adds that the catalogue has not caught up with is
-    // better said in its own words than not at all.
-    return key in MESSAGES ? t(key) : language
-  })
+  const said = $derived(language ? languageName(language) : '')
   const favorited = $derived(library.has(id))
   /// What the work is, in the three words a card has room for. Namespaced
   /// tags say female:/male:; the part after the colon is the word.

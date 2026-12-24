@@ -2,15 +2,17 @@
 /// found before anything has been read.
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { render } from '@testing-library/svelte'
-import { t } from './i18n.svelte'
+import { fireEvent, render } from '@testing-library/svelte'
+import { i18n, t } from './i18n.svelte'
 import { defaultSearch } from './router'
 import SearchBar from './SearchBar.svelte'
 
 vi.mock('./ViewToggle.svelte', () => ({ default: () => {} }))
+const offered = vi.hoisted(() => ({ words: [] as { used: string; shown: string; works?: number }[] }))
+
 vi.mock('./api', async (original) => ({
   ...(await original<typeof import('./api')>()),
-  words: async () => [],
+  words: async () => offered.words,
 }))
 
 beforeEach(() => {
@@ -23,6 +25,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  offered.words = []
+  i18n.set('en')
 })
 
 const bar = (dialogueSupported: boolean) =>
@@ -37,4 +41,19 @@ test('offers the dialogue wherever it can be searched, with nothing in it yet', 
 test('does not offer it where it cannot be searched', () => {
   const screen = bar(false)
   expect(screen.queryByRole('option', { name: t('search.scopeDialogue') })).toBeNull()
+})
+
+test('says the namespace of a suggestion in the interface language and searches hitomi\'s', async () => {
+  i18n.set('ko')
+  offered.words = [{ used: 'female:glasses', shown: 'female:안경', works: 5 }]
+  const onchange = vi.fn()
+  const screen = render(SearchBar, { params: defaultSearch, onchange, dialogueSupported: false })
+  const box = screen.getByRole('combobox', { name: t('nav.search') })
+  await fireEvent.focus(box)
+  await fireEvent.input(box, { target: { value: 'gla' } })
+
+  const option = await screen.findByRole('option', { name: /여성:안경/ })
+  expect(option).not.toHaveTextContent('female:안경')
+  await fireEvent.click(option)
+  expect(onchange).toHaveBeenLastCalledWith({ query: 'female:glasses' })
 })
