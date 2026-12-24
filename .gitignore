@@ -17,3 +17,8 @@
 
 # Per-worktree data for agent runs, so nothing touches the real per-user folder.
 /.agent-data
+
+# Python bytecode records the absolute path of its source, and tracked files
+# are public.
+__pycache__/
+*.pyc
