@@ -1097,3 +1097,107 @@ async fn an_unreadable_saved_server_is_a_storage_error() {
         assert_ne!(body["code"], "no_embedder", "{uri}: {body}");
     }
 }
+
+/// Storage that takes writes until it is told to refuse them, like a disk
+/// that fills up while tsuburu runs.
+#[derive(Debug)]
+struct FillingDisk {
+    inner: redb::backends::InMemoryBackend,
+    full: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FillingDisk {
+    fn refuse_if_full(&self) -> Result<(), std::io::Error> {
+        if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("no space left on device"));
+        }
+        Ok(())
+    }
+}
+
+impl redb::StorageBackend for FillingDisk {
+    fn len(&self) -> Result<u64, std::io::Error> {
+        self.inner.len()
+    }
+
+    fn read(&self, offset: u64, len: usize) -> Result<Vec<u8>, std::io::Error> {
+        self.inner.read(offset, len)
+    }
+
+    fn set_len(&self, len: u64) -> Result<(), std::io::Error> {
+        self.refuse_if_full()?;
+        self.inner.set_len(len)
+    }
+
+    fn sync_data(&self, eventual: bool) -> Result<(), std::io::Error> {
+        self.inner.sync_data(eventual)
+    }
+
+    fn write(&self, offset: u64, data: &[u8]) -> Result<(), std::io::Error> {
+        self.refuse_if_full()?;
+        self.inner.write(offset, data)
+    }
+}
+
+/// Always readable, and counts how often it was asked.
+struct CountingReader(Arc<std::sync::atomic::AtomicUsize>);
+
+impl tsuburu_ocr::Ocr for CountingReader {
+    fn recognize(&self, _encoded: &[u8]) -> Result<Vec<tsuburu_ocr::Line>, tsuburu_ocr::OcrError> {
+        Ok(Vec::new())
+    }
+
+    fn unreadable(&self) -> Option<tsuburu_ocr::OcrError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    }
+
+    fn name(&self) -> &'static str {
+        "counting"
+    }
+}
+
+/// A store that cannot record a gallery's result is asked again only after
+/// a pause, so the same gallery is not downloaded over and over. The engine
+/// is asked twice per gallery taken (once by the sweep, once for the
+/// gallery) and once more each time round, so its count shows how often the
+/// sweep went round.
+#[tokio::test(start_paused = true)]
+async fn the_sweep_pauses_after_the_store_failed_to_record_a_gallery() {
+    let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let disk =
+        FillingDisk { inner: redb::backends::InMemoryBackend::new(), full: Arc::clone(&full) };
+    let store = Arc::new(DialogueStore::open_on("filling.redb", disk).unwrap());
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // A scheme no client speaks fails the gallery before any I/O, so the
+    // paused clock moves only by the sweep's own waits and the fetch retries.
+    let grinder = Arc::new(Grinder::new(
+        fetcher,
+        Config { scheme: "nope".into(), ..Config::default() },
+        Arc::clone(&store),
+        Arc::new(CountingReader(Arc::clone(&asked))),
+    ));
+    let on = tsuburu_server::grinder::GrinderSettings { enabled: true, ..grinder.settings().await };
+    grinder.update_settings(on).await;
+    store.enqueue(&[46], Priority::Background).unwrap();
+    full.store(true, std::sync::atomic::Ordering::SeqCst);
+    let sweep = tokio::spawn(Arc::clone(&grinder).run());
+
+    // The gallery fails at once, and recording that fails.
+    let real = std::time::Instant::now();
+    while asked.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+        assert!(real.elapsed().as_secs() < 30, "the gallery was never taken up");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let said = grinder.status().await.last_error.expect("the store failure is shown");
+    assert!(said.contains("could not record failure for 46"), "{said}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "went round without a pause");
+
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 2, "never asked again");
+
+    grinder.shutdown();
+    sweep.abort();
+}

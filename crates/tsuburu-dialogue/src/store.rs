@@ -381,14 +381,32 @@ fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
 impl DialogueStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DialogueError> {
         let path = path.as_ref().to_path_buf();
+        let file = open_private(&path).map_err(|e| DialogueError::Open(e.to_string()))?;
+        let backend = redb::backends::FileBackend::new(file)
+            .map_err(|e| DialogueError::Open(e.to_string()))?;
+        Self::open_on(path, backend)
+    }
+
+    /// Opens the store over `backend` instead of a file of its own, so the
+    /// storage underneath can be a fake that fails. `path` is only what
+    /// [`Self::path`] reports.
+    ///
+    /// # Errors
+    ///
+    /// [`DialogueError::Open`] when redb cannot open `backend`, and the
+    /// schema errors of [`Self::open`].
+    pub fn open_on(
+        path: impl Into<PathBuf>,
+        backend: impl redb::StorageBackend,
+    ) -> Result<Self, DialogueError> {
+        let path = path.into();
         // redb sizes its page cache from the machine's memory, which for a
         // corpus this large means a search leaves a gigabyte resident. The
         // scan reads the codes table straight through, so a cache big enough
         // to hold a working set is all it can use.
-        let file = open_private(&path).map_err(|e| DialogueError::Open(e.to_string()))?;
         let db = Database::builder()
             .set_cache_size(CACHE_BYTES)
-            .create_file(file)
+            .create_with_backend(backend)
             .map_err(|e| DialogueError::Open(e.to_string()))?;
         let store = Self {
             db,
