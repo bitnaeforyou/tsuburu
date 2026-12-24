@@ -9,7 +9,8 @@
 use crate::{Line, Ocr, OcrError, OcrOptions};
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// How a converter hands the page back: on its stdout, or at a second path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,13 +55,49 @@ pub fn missing() -> Vec<&'static str> {
     out
 }
 
-/// The recognition data tesseract can load, asked for once per process.
+/// How long a listing that lacks a requested model is trusted.
 ///
-/// `None` when tesseract would not say, in which case nothing is refused
-/// up front and its own error stands.
-fn installed_languages() -> Option<&'static [String]> {
-    static INSTALLED: OnceLock<Option<Vec<String>>> = OnceLock::new();
-    INSTALLED.get_or_init(list_installed).as_deref()
+/// Long enough that a work tesseract cannot read does not start it once a
+/// page; short enough that data installed while tsuburu runs is picked up
+/// without a restart.
+const RELIST_AFTER: Duration = Duration::from_secs(60);
+
+/// What `tesseract --list-langs` said, and when.
+#[derive(Debug)]
+struct Listing {
+    /// `None` when tesseract would not say, in which case nothing is
+    /// refused up front and its own error stands.
+    languages: Option<Vec<String>>,
+    taken: Instant,
+}
+
+impl Listing {
+    fn take(now: Instant) -> Self {
+        Self { languages: list_installed(), taken: now }
+    }
+
+    /// The models to name when none of `languages` is installed, asking
+    /// tesseract again first if the listing that says so is stale.
+    fn refused(
+        &mut self,
+        languages: &str,
+        now: Instant,
+        relist: impl FnOnce() -> Option<Vec<String>>,
+    ) -> Option<Vec<String>> {
+        refused(languages, self.languages.as_deref()?)?;
+        if now.duration_since(self.taken) >= RELIST_AFTER {
+            *self = Self { languages: relist(), taken: now };
+        }
+        refused(languages, self.languages.as_deref()?)
+    }
+}
+
+/// The models to name when this system can read none of `languages`.
+fn refused_here(languages: &str) -> Option<Vec<String>> {
+    static LISTING: Mutex<Option<Listing>> = Mutex::new(None);
+    let now = Instant::now();
+    let mut held = LISTING.lock().expect("tesseract listing lock poisoned");
+    held.get_or_insert_with(|| Listing::take(now)).refused(languages, now, list_installed)
 }
 
 fn list_installed() -> Option<Vec<String>> {
@@ -86,13 +123,16 @@ fn parse_listing(listing: &str) -> Option<Vec<String>> {
     Some(lines.map(str::trim).filter(|line| !line.is_empty()).map(String::from).collect())
 }
 
-/// The models in a `-l` argument that are not installed.
-fn absent(languages: &str, installed: &[String]) -> Vec<String> {
-    languages
-        .split('+')
-        .filter(|name| !installed.iter().any(|have| have == name))
-        .map(String::from)
-        .collect()
+/// Every model in a `-l` argument, when none of them is installed.
+///
+/// Tesseract skips a model it cannot load and fails only when none loads,
+/// so a list with any installed model is left to it, as before.
+fn refused(languages: &str, installed: &[String]) -> Option<Vec<String>> {
+    let wanted: Vec<&str> = languages.split('+').collect();
+    if wanted.iter().any(|name| installed.iter().any(|have| have == name)) {
+        return None;
+    }
+    Some(wanted.into_iter().map(String::from).collect())
 }
 
 /// A directory that removes itself. The converters need real files.
@@ -247,11 +287,8 @@ impl Ocr for TesseractOcr {
         // Checked before the page is converted: without the data no page in
         // this language can be read, and tesseract's own "Failed loading
         // language" does not tell a reader what to do about it.
-        if let Some(installed) = installed_languages() {
-            let missing = absent(&languages, installed);
-            if !missing.is_empty() {
-                return Err(OcrError::MissingLanguage(missing));
-            }
+        if let Some(missing) = refused_here(&languages) {
+            return Err(OcrError::MissingLanguage(missing));
         }
         let png = self.to_png(encoded)?;
         let (width, height) =
@@ -482,12 +519,60 @@ mod tests {
         assert_eq!(parse_listing(""), None);
     }
 
+    /// Tesseract loads what it can of a `+` list and gives up only when
+    /// nothing loads, so a page is refused only then.
     #[test]
-    fn only_the_models_that_are_not_installed_are_named() {
+    fn a_page_is_refused_only_when_no_requested_model_is_installed() {
         let installed: Vec<String> = ["eng", "kor", "chi_sim"].map(String::from).to_vec();
-        assert!(absent("kor", &installed).is_empty());
-        assert_eq!(absent("spa", &installed), ["spa"]);
-        assert_eq!(absent("chi_sim+chi_tra", &installed), ["chi_tra"]);
+        assert_eq!(refused("kor", &installed), None, "none missing");
+        assert_eq!(refused("chi_sim+chi_tra", &installed), None, "partly missing reads as before");
+        assert_eq!(refused("spa", &installed), Some(vec!["spa".to_string()]));
+        assert_eq!(
+            refused("spa+fra", &installed),
+            Some(vec!["spa".to_string(), "fra".to_string()]),
+            "all missing names every one"
+        );
+    }
+
+    fn listing(languages: &[&str], taken: Instant) -> Listing {
+        Listing { languages: Some(languages.iter().map(|l| l.to_string()).collect()), taken }
+    }
+
+    /// Data installed while tsuburu runs is seen within a minute, without
+    /// asking tesseract again on every page of a work it cannot read.
+    #[test]
+    fn a_miss_asks_tesseract_again_at_most_once_a_minute() {
+        let start = Instant::now();
+        let mut held = listing(&["eng"], start);
+        let installed_now = || Some(vec!["eng".to_string(), "spa".to_string()]);
+
+        let soon = start + Duration::from_secs(5);
+        let relisted = std::cell::Cell::new(false);
+        let answer = held.refused("spa", soon, || {
+            relisted.set(true);
+            installed_now()
+        });
+        assert_eq!(answer, Some(vec!["spa".to_string()]));
+        assert!(!relisted.get(), "asked again within a minute");
+
+        let later = start + RELIST_AFTER + Duration::from_secs(1);
+        assert_eq!(held.refused("spa", later, installed_now), None, "the new data is seen");
+        assert_eq!(held.taken, later);
+    }
+
+    #[test]
+    fn a_hit_never_asks_tesseract_again() {
+        let start = Instant::now();
+        let mut held = listing(&["kor"], start);
+        let later = start + RELIST_AFTER * 10;
+        assert_eq!(held.refused("kor", later, || panic!("relisted on a hit")), None);
+    }
+
+    #[test]
+    fn an_unreadable_listing_refuses_nothing() {
+        let start = Instant::now();
+        let mut held = Listing { languages: None, taken: start };
+        assert_eq!(held.refused("spa", start, || None), None);
     }
 
     #[test]
@@ -550,6 +635,10 @@ mod tests {
     #[test]
     #[ignore = "requires tesseract without Spanish data and a blank image"]
     fn a_language_without_recognition_data_is_named() {
+        if list_installed().is_some_and(|installed| installed.iter().any(|l| l == "spa")) {
+            println!("skipped: this machine has Spanish recognition data");
+            return;
+        }
         let path = std::env::var("TSUBURU_OCR_BLANK").expect("TSUBURU_OCR_BLANK");
         let bytes = std::fs::read(path).unwrap();
         let ocr = TesseractOcr::new(OcrOptions::for_language("spanish"))
