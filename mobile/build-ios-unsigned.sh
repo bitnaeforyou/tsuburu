@@ -53,7 +53,26 @@ rm -rf src-tauri/gen/apple/build
 # want of a team, which is the point at which this stops. Everything before it
 # has to have worked, and the archive it leaves is checked below rather than
 # the exit code, which reports that expected failure.
-npx tauri ios build --target aarch64 --export-method debugging --ci || true
+#
+# `tauri ios build` starts xcodebuild with the environment cleared down to a
+# few variables of its own, so a TSUBURU_RELEASES set here never reaches the
+# cargo build that Xcode runs. What follows `--` does: Tauri hands it to that
+# cargo build, and cargo's `[env]` sets the variable for the compiler.
+set --
+if [ -n "${TSUBURU_RELEASES:-}" ]; then
+  # It is written into TOML below, so only what a repository name can hold.
+  case "$TSUBURU_RELEASES" in
+    */*/* | *[!A-Za-z0-9._/-]*) shape=bad ;;
+    ?*/?*) shape=good ;;
+    *) shape=bad ;;
+  esac
+  [ "$shape" = good ] || {
+    echo "TSUBURU_RELEASES must be owner/repository, not \"$TSUBURU_RELEASES\""
+    exit 1
+  }
+  set -- -- --config "env.TSUBURU_RELEASES=\"$TSUBURU_RELEASES\""
+fi
+npx tauri ios build --target aarch64 --export-method debugging --ci "$@" || true
 
 [ -d "$app" ] || {
   echo
@@ -61,6 +80,17 @@ npx tauri ios build --target aarch64 --export-method debugging --ci || true
   echo "\"teamID should be non-empty\" line at the end is expected and is not it."
   exit 1
 }
+# Where it was published from is baked in at compile time, and a build that
+# was not told can never offer an update or the corpus. A cached build from
+# before the variable was set would pass the steps above just the same.
+if [ -n "${TSUBURU_RELEASES:-}" ]; then
+  binary="$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
+  grep -qaF "$TSUBURU_RELEASES" "$binary" || {
+    echo "The app does not know where it was published from: $TSUBURU_RELEASES"
+    echo "is not in $binary."
+    exit 1
+  }
+fi
 codesign -dv "$app" 2>&1 | grep -q "not signed at all" \
   || echo "note: the app carries a signature; sideloading will replace it"
 
