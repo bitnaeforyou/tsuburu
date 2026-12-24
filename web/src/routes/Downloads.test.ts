@@ -316,6 +316,9 @@ describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s inter
     expect(status.classList.contains('stale')).toBe(false)
   })
 
+  // Screen readers hear what the accessibility tree reports, in batches; a
+  // text node emptied and refilled in one task reads as unchanged there. A
+  // new node in the live region is an addition every browser reports.
   test('says an answer again when it is worded like the last one', async () => {
     starting.mockImplementation(async (id) => ({ id, wanted: 1 }))
     const { screen } = await opened()
@@ -326,9 +329,12 @@ describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s inter
       await fireEvent.submit(box.closest('form')!)
       await pass()
     }
+    const spoken = () => [...status.childNodes].filter((node) => node.textContent?.trim())
     for (const typed of ['7', 'x']) {
       await submit(typed)
       const first = status.textContent?.trim()
+      const before = spoken()
+      expect(before).toHaveLength(1)
       const changes: MutationRecord[] = []
       const watching = new MutationObserver((records) => changes.push(...records))
       watching.observe(status, { childList: true, characterData: true, subtree: true })
@@ -336,7 +342,13 @@ describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s inter
       await Promise.resolve()
       watching.disconnect()
       expect(status.textContent?.trim()).toBe(first)
-      expect(changes.length).toBeGreaterThan(0)
+      expect(before[0].isConnected).toBe(false)
+      const after = spoken()
+      expect(after).toHaveLength(1)
+      expect(after[0]).not.toBe(before[0])
+      const added = changes.flatMap((record) => (record.target === status ? [...record.addedNodes] : []))
+      expect(added).toContain(after[0])
+      expect(changes.filter((record) => record.type === 'characterData')).toEqual([])
     }
   })
 })

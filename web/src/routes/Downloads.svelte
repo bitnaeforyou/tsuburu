@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte'
+  import { untrack } from 'svelte'
   import * as api from '../lib/api'
   import { downloaded } from '../lib/library.svelte'
   import { t, type Key } from '../lib/i18n.svelte'
@@ -253,6 +253,8 @@
   let started = $state('')
   /// What in that list was not a work number, said after the rest as typed.
   let notNumbers = $state('')
+  /// One more for every answer, so each is a new node in the live region.
+  let answers = $state(0)
 
   /// Starts every work a pasted list names, one after another, and says how
   /// that went: started, already here, or refused and why.
@@ -286,19 +288,18 @@
     if (running) said.push(t('downloads.queuedBusy', { n: running }))
     if (failed.length) said.push(t('downloads.queuedFailed', { list: failed.join(', ') }))
     if (begun) asked = ''
-    await say(said.join(' · '), unknown.join(', '))
+    say(said.join(' · '), unknown.join(', '))
     await load()
   }
 
-  /// A live region speaks only when its text changes, so an answer worded
-  /// like the last one would go unsaid. Emptied and refilled before the next
-  /// paint, it is said every time and the line never loses its height.
-  async function say(answer: string, unknown: string) {
-    started = ''
-    notNumbers = ''
-    await tick()
+  /// Screen readers hear the accessibility tree's changes, not the DOM's: a
+  /// text node emptied and refilled in one task, or set to the words it had,
+  /// is no change there. Each answer is a new node instead, so an answer
+  /// worded like the last one is said again, and the line never empties.
+  function say(answer: string, unknown: string) {
     started = answer
     notNumbers = unknown
+    answers += 1
     asking = false
   }
 
@@ -333,7 +334,7 @@
     role="status"
     aria-busy={asking || undefined}
   >
-    {started}{#if notNumbers}{started ? ' · ' : ''}<TypedText key="downloads.queuedUnknown" name="list" text={notNumbers} />{/if}
+    {#key answers}<span>{started}{#if notNumbers}{started ? ' · ' : ''}<TypedText key="downloads.queuedUnknown" name="list" text={notNumbers} />{/if}</span>{/key}
   </p>
   <!-- Out here rather than with the list: deleting the last of them takes
        the list away, and the screen still has to say what happened. -->
