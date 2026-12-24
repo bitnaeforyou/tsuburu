@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import * as api from './api'
   import { MESSAGES, t, number, type Key } from './i18n.svelte'
   import { keep, kept } from './kept'
@@ -15,10 +16,15 @@
     /// Settings: always there, saying what is in and offering whatever has
     /// been published since, rather than gone once the corpus is in.
     standing = false,
-    /// Told when a fetch started here has finished, so the screen can ask
+    /// Told when a fetch this offer is watching makes dialogue searchable:
+    /// the first works coming in, and the fetch ending. The screen asks
     /// again whether there is dialogue to search.
     onready,
-  }: { ask?: boolean; standing?: boolean; onready?: () => void } = $props()
+    /// Whether the offer is on screen offering something, so a screen that
+    /// points at it can stop pointing when it is not there. Left unset until
+    /// the offer knows.
+    offering = $bindable(),
+  }: { ask?: boolean; standing?: boolean; onready?: () => void; offering?: boolean } = $props()
 
   const ASKED = 'tsuburu.corpus.asked'
 
@@ -33,32 +39,40 @@
     if (ask) keep(ASKED, 'yes')
   }
 
-  function asked(): boolean {
-    return ask && kept(ASKED) === 'yes'
-  }
+  // Read once: a reader who said yes here goes on seeing how far the fetch
+  // has got, and only an answer from an earlier visit puts the offer away.
+  const answeredBefore = kept(ASKED) === 'yes'
+
+  $effect(() => {
+    if (ask && answeredBefore) dismissed = true
+  })
+
+  /// Asked once, and then watched only while something is arriving.
+  const watching = $derived(
+    !dismissed && !(ask && answeredBefore) && (!corpus || corpus.state === 'fetching'),
+  )
 
   // Watched only while there is something to watch. The poll's one
   // dependency used to be a prop that never changes, so pressing "not now",
   // or the corpus finishing, hid the banner and left a request a second
   // running for as long as the screen was open - two of them on the search
-  // screen, which mounts this twice.
+  // screen, which mounts this twice. It then hung off the state itself, and
+  // every answer started the watch over with another request at once, so a
+  // fetch was asked about back to back rather than once a second.
   $effect(() => {
-    if (asked()) {
-      dismissed = true
-      return
-    }
-    // Asked once, and then watched only while something is arriving.
-    if (dismissed || (corpus && corpus.state !== 'fetching')) return
-    void look()
+    if (!watching) return
+    void untrack(look)
     const timer = setInterval(() => void look(), 1000)
     return () => clearInterval(timer)
   })
 
   async function look() {
     try {
-      const was = corpus?.state
+      const was = corpus
       corpus = await api.corpusState()
-      if (was === 'fetching' && corpus.state !== 'fetching') onready?.()
+      const ended = was?.state === 'fetching' && corpus.state !== 'fetching'
+      const arrived = corpus.state === 'fetching' && !(was?.works ?? 0) && (corpus.works ?? 0) > 0
+      if (ended || arrived) onready?.()
     } catch {
       dismissed = true
     }
@@ -116,18 +130,21 @@
 
   // Nothing to offer if the build cannot fetch, or the corpus is already in -
   // except in settings, which is where to look for what is in.
-  const offering = $derived(
+  const offers = $derived(
     !dismissed &&
       corpus?.available === true &&
       (standing || (corpus.state !== 'ready' && !had)),
   )
+  $effect(() => {
+    if (corpus || dismissed) offering = offers
+  })
 </script>
 
-{#if offering && corpus && tucked && corpus.state === 'fetching'}
+{#if offers && corpus && tucked && corpus.state === 'fetching'}
   <div class="meter alone" style:--done={`${share * 100}%`} role="status">
     <span>{t('corpus.titleShort')} · {progress}</span>
   </div>
-{:else if offering && corpus}
+{:else if offers && corpus}
   <div class="offer" role="status">
     <div class="what">
       <strong>{t('corpus.title')}</strong>
