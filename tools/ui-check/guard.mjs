@@ -518,7 +518,7 @@ function decodedSegment(value) {
 
 /**
  * Whether a request names a mocked work, in a path parameter or in any query
- * value (`ids=1,2` names both). Such a request may only be answered by the
+ * value (`ids=777000777,777000778` names both). Such a request may only be answered by the
  * check's own mock, so the guard aborts every one that reaches it.
  */
 function namesMockedWork(target, found, policy) {
@@ -730,10 +730,15 @@ function parseServer(serverUrl) {
   try {
     server = new URL(serverUrl)
   } catch {
-    throw new Error(`serverUrl is not a URL: ${serverUrl}`)
+    throw new Error('serverUrl is not a URL (the value is not shown)')
   }
   if (!SERVER_PROTOCOLS.has(server.protocol)) {
-    throw new Error(`serverUrl must start with http:// or https://, got ${serverUrl}`)
+    throw new Error('serverUrl must start with http:// or https:// (the value is not shown)')
+  }
+  // The server binds loopback and the browser runs beside it; any other host
+  // taken as the server would get the app shell and every local route.
+  if (!LOOPBACK_HOST.test(server.hostname)) {
+    throw new Error('serverUrl must be a loopback address: localhost, 127.x.x.x or [::1] (the value is not shown)')
   }
   return server
 }
@@ -749,7 +754,10 @@ function readCheckGallery() {
     text = readFileSync(CHECK_GALLERY_FILE, 'utf8')
   } catch (error) {
     const code = error.code ?? 'unreadable'
-    throw new Error(`allow: ['content'] needs .agent-data/check-gallery.txt in this checkout (${code})`)
+    throw new Error(
+      `allow: ['content'] needs .agent-data/check-gallery.txt in this checkout (${code}); ` +
+        'copy or mount it read-only from the checkout that holds it, never write one, and open a fixture id with mockedWorks',
+    )
   }
   const id = text.trim()
   if (!GALLERY_ID.test(id)) throw new Error('.agent-data/check-gallery.txt does not hold one work number')
@@ -767,11 +775,12 @@ function workNumbers(mockedWorks) {
 
 function makePolicy(allow, galleryId, mockedWorks) {
   if (!Array.isArray(allow)) throw new Error('allow must be an array of names')
-  for (const name of allow) {
+  allow.forEach((name, index) => {
     if (!GRANTS.has(name)) {
-      throw new Error(`unknown allow name ${JSON.stringify(name)}; known: ${[...GRANTS].join(', ')}`)
+      // Named by position: a slip can put an id where a name belongs.
+      throw new Error(`unknown allow name at position ${index + 1}; known: ${[...GRANTS].join(', ')}`)
     }
-  }
+  })
   const grants = new Set(allow)
   const mocked = workNumbers(mockedWorks)
   const wantsContent = grants.has(CONTENT)
@@ -860,7 +869,7 @@ function checkedSocket(socket, rules) {
     const reason = blockReason(url, 'GET', rules.server, rules.policy)
     if (reason === null) return socket.connectToServer()
     rules.recordAbort(url, 'WEBSOCKET', reason)
-    socket.close()
+    closeBlockedSocket(socket)
     throw new Error(`the guard refused connectToServer: ${quotableReason(reason, url)}`)
   }
   return new Proxy(socket, {
@@ -870,6 +879,15 @@ function checkedSocket(socket, rules) {
       return typeof value === 'function' ? value.bind(target) : value
     },
   })
+}
+
+/**
+ * Closes a socket the guard refused without awaiting it. The close rejects
+ * when its page is already gone, and then the socket is gone with it, so that
+ * rejection is dropped instead of ending the check as unhandled.
+ */
+function closeBlockedSocket(socket) {
+  Promise.resolve(socket.close()).catch(() => {})
 }
 
 /** Whether two `url` arguments of `route` are the same, as Playwright compares them for `unroute`. */
@@ -923,17 +941,20 @@ function guardLaterRoutes(target, rules) {
  *   reads too and compares), `search`, or names from {@link ACTIONS}.
  *   `mockedWorks` are fixture ids `openChecked` may open as `#/g/<id>`; every
  *   request naming one is aborted unless the check's own mock answers it.
- * @returns {Promise<{ aborted: object[], leaked: object[] }>} live lists of
- *   blocked requests and of responses that arrived although the guard would
- *   block them (`mocked: true` when a route handler answered from a fixture,
- *   without a real response); a check asserts both. The check gallery id is
+ * @returns {Promise<{ aborted: object[], leaked: object[], settled: () => Promise<void> }>}
+ *   live lists of blocked requests and of responses that arrived although the
+ *   guard would block them (`mocked: true` when a route handler answered from
+ *   a fixture, without a real response); a check awaits `settled()`, which
+ *   finishes the `mocked` marking of every response that has arrived, and then
+ *   asserts both. The check gallery id is
  *   masked in both. Handlers the check adds later with `route` or
  *   `routeWebSocket` on the context or a page cannot `fetch`, `continue` or
  *   connect a blocked request, and `unroute` or `unrouteAll` cannot remove
  *   the guard.
  * @throws {Error} if the context already has a page or was guarded before,
  *   Playwright has no `routeWebSocket`, `serverUrl` is not an http(s) URL,
- *   `allow` names something unknown, or `galleryId` is not the check file's id
+ *   or not loopback, `allow` names something unknown, or `galleryId` is not
+ *   the check file's id
  */
 export async function guardContext(context, { serverUrl, allow = [], galleryId, mockedWorks = [] } = {}) {
   if (context.pages().length > 0) {
@@ -948,6 +969,7 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId, 
   const mask = (text) => maskGalleryId(text, policy.galleryId)
   const aborted = []
   const leaked = []
+  const addressReads = new Set()
   const recordAbort = (url, method, reason) => aborted.push({ url: mask(url), method, reason: mask(reason) })
   const rules = { server, policy, mask, recordAbort, answeredByServer: new WeakSet(), targets: new WeakSet() }
 
@@ -986,14 +1008,14 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId, 
       return
     }
     recordAbort(socket.url(), 'WEBSOCKET', reason)
-    socket.close()
+    closeBlockedSocket(socket)
   })
-  context.on('response', async (response) => {
+  context.on('response', (response) => {
     const request = response.request()
     const url = request.url()
-    if (url.startsWith('data:') || url.startsWith('blob:')) return
+    if (url.startsWith('data:') || url.startsWith('blob:')) return undefined
     const reason = blockReason(url, request.method(), server, policy)
-    if (reason === null) return
+    if (reason === null) return undefined
     // Listed at once and as not mocked until proven, so a check that reads
     // the list while the server address is still being read errs on the safe side.
     const entry = {
@@ -1004,19 +1026,26 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId, 
       mocked: false,
     }
     leaked.push(entry)
-    try {
-      // A response a route fulfilled has no server address. That proves only
-      // that a handler answered, so a handler that took a real response
-      // (checkedRoute marks those) does not count.
-      entry.mocked = !rules.answeredByServer.has(request) && (await response.serverAddr()) === null
-    } catch {
-      entry.note = 'server address unreadable; counted as not mocked'
-    }
+    const reading = (async () => {
+      try {
+        // A response a route fulfilled has no server address. That proves only
+        // that a handler answered, so a handler that took a real response
+        // (checkedRoute marks those) does not count.
+        entry.mocked = !rules.answeredByServer.has(request) && (await response.serverAddr()) === null
+      } catch {
+        entry.note = 'server address unreadable; counted as not mocked'
+      }
+    })()
+    addressReads.add(reading)
+    return reading.then(() => addressReads.delete(reading))
   })
   guardLaterRoutes(context, rules)
   context.on('page', (page) => guardLaterRoutes(page, rules))
   guarded.set(context, { server, policy, rules })
-  return { aborted, leaked }
+  const settled = async () => {
+    while (addressReads.size > 0) await Promise.all([...addressReads])
+  }
+  return { aborted, leaked, settled }
 }
 
 /**
@@ -1026,7 +1055,7 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId, 
  * @param {import('playwright').Browser} browser
  * @param {{ serverUrl: string, allow?: string[], galleryId?: string | number, mockedWorks?: (string | number)[] } & object} options
  *   the guard's options; everything else goes to `browser.newContext`
- * @returns {Promise<{ context: import('playwright').BrowserContext, aborted: object[], leaked: object[] }>}
+ * @returns {Promise<{ context: import('playwright').BrowserContext, aborted: object[], leaked: object[], settled: () => Promise<void> }>}
  * @throws {Error} as {@link guardContext}; the context is closed first
  */
 export async function newGuardedContext(browser, { serverUrl, allow, galleryId, mockedWorks, ...options } = {}) {

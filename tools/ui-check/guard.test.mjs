@@ -220,6 +220,11 @@ test('the router has no nested or merged routers the table could miss', () => {
   assert.ok(routerTable().length > 50)
 })
 
+test('the binary adds no route, layer or router to the one lib.rs builds', () => {
+  const main = readFileSync(new URL('../../crates/tsuburu/src/main.rs', import.meta.url), 'utf8')
+  assert.doesNotMatch(withoutComments(main), /\.(?:route|layer|route_layer|merge|nest|nest_service)\(|\.fallback/)
+})
+
 test('lib.rs adds no route, layer or fallback outside the chain the reader reads', () => {
   assert.equal(ROUTER_SOURCE.split('Router::new()').length, 2, 'lib.rs must build exactly one router')
   assert.doesNotMatch(outsideChain(ROUTER_SOURCE), ROUTER_CALL)
@@ -367,7 +372,26 @@ test('throws when Playwright cannot guard websockets', async () => {
 
 test('refuses a serverUrl without an http scheme', async () => {
   for (const serverUrl of ['localhost:41234', 'ftp://127.0.0.1/', 'not a url']) {
-    await assert.rejects(guardContext(fakeContext(), { serverUrl }), /serverUrl/, serverUrl)
+    await assert.rejects(guardContext(fakeContext(), { serverUrl }), (error) => {
+      assert.match(error.message, /serverUrl/)
+      assert.ok(!error.message.includes(serverUrl), serverUrl)
+      return true
+    })
+  }
+})
+
+test('refuses a serverUrl that is not loopback, without quoting it', async () => {
+  for (const serverUrl of ['http://example.com:8420/', 'http://10.20.30.40:8420/', 'https://192.168.1.2/', 'http://127.example/']) {
+    const context = fakeContext()
+    await assert.rejects(guardContext(context, { serverUrl }), (error) => {
+      assert.match(error.message, /serverUrl must be a loopback address/)
+      assert.ok(!error.message.includes(new URL(serverUrl).hostname), serverUrl)
+      return true
+    })
+    assert.equal(context.routes.length, 0)
+  }
+  for (const serverUrl of ['http://localhost:8420/', 'http://127.0.0.1:8420/', 'http://127.1.2.3/', 'http://[::1]:8420/']) {
+    await guardContext(fakeContext(), { serverUrl })
   }
 })
 
@@ -635,6 +659,11 @@ test('allow opens only the named action and rejects unknown names', async () => 
   assert.equal((await send(backup, '/api/dialogue/import?name=x', 'POST')).passed, true)
   assert.equal((await send(backup, '/api/dialogue/import-artifact', 'POST')).aborted, 'blockedbyclient')
   await assert.rejects(guardContext(fakeContext(), { serverUrl: SERVER, allow: ['update'] }), /unknown allow name/)
+  await assert.rejects(guardContext(fakeContext(), { serverUrl: SERVER, allow: ['update.apply', FIXTURE] }), (error) => {
+    assert.match(error.message, /unknown allow name at position 2/)
+    assert.ok(!error.message.includes(FIXTURE))
+    return true
+  })
   await assert.rejects(guardContext(fakeContext(), { serverUrl: SERVER, allow: 'quit' }), /array/)
 })
 
@@ -1003,6 +1032,52 @@ test('a leaked entry is listed as soon as its response arrives, as not mocked un
   answer(null)
   await done
   assert.equal(leaked[0].mocked, true)
+})
+
+test('settled waits until every arrived response is marked', async () => {
+  const context = fakeContext()
+  const { leaked, settled } = await guardContext(context, { serverUrl: SERVER })
+  const answers = []
+  for (const path of ['/tn/abc.webp', '/api/gallery/777000777']) {
+    const response = fakeResponse(path)
+    response.serverAddr = () => new Promise((resolve) => answers.push(resolve))
+    context.listeners.response(response)
+  }
+  let done = false
+  const waiting = settled().then(() => (done = true))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(done, false)
+  for (const answer of answers) answer(null)
+  await waiting
+  assert.deepEqual(
+    leaked.map((entry) => entry.mocked),
+    [true, true],
+  )
+  await settled()
+})
+
+test('a refused socket whose close rejects leaves no unhandled rejection', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const context = fakeContext()
+    await guardContext(context, { serverUrl: SERVER })
+    const page = fakePage()
+    context.listeners.page(page)
+    const socket = {
+      url: () => 'wss://example.com/live',
+      close: () => Promise.reject(new Error('page closed')),
+      connectToServer: () => {},
+    }
+    context.sockets[0].handler(socket)
+    await page.routeWebSocket(/.*/, (ws) => assert.throws(() => ws.connectToServer(), /refused connectToServer/))
+    page.sockets[0].handler(socket)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(unhandled, [])
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
 })
 
 test('an idle Settings page aborts only the expected background requests', async () => {
