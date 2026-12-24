@@ -136,6 +136,12 @@ async fn serve(listener: tokio::net::TcpListener, key: Option<LaunchKey>) {
     .and_then(|assembled| assembled.map_err(|e| e.to_string()));
     match assembled {
         Ok(state) => {
+            // Asked once, as the desktop program does, and only asked: the
+            // installer opens only when the reader presses the button. Here,
+            // inside the runtime, because the check is a spawned task, and
+            // before the router is handed over, so the first answer to the
+            // window already says it is looking.
+            tsuburu_server::update::check_at_start(&state);
             // Loopback only. A launch key, where there is one, is checked in
             // front of this router.
             let router = tsuburu_server::router(

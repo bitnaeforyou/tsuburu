@@ -122,6 +122,7 @@ describe('every request that changes something', () => {
     checkUpdate: () => api.checkUpdate(),
     applyUpdate: () => api.applyUpdate(),
     allowInstalling: () => api.allowInstalling(),
+    setCheckAtStart: () => api.setCheckAtStart(false),
     quitState: () => api.quitState(),
     quit: () => api.quit(),
     modelState: () => api.modelState(),

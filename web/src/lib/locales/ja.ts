@@ -8,6 +8,7 @@ export const ja: Messages = {
   'nav.history': '履歴',
   'nav.locale': '表示言語',
   'nav.skip': '本文へスキップ',
+  'nav.updateFound': '新しいバージョンがあります',
 
   'update.title': 'アップデート',
   'update.here': '現在 {version}',
@@ -27,6 +28,7 @@ export const ja: Messages = {
   'update.allow': '許可の画面を開く',
   'update.failed': '取得できませんでした: {error}',
   'update.unpublished': 'ダウンロードしたものではなく自分でビルドした複製なので、更新元がありません。',
+  'update.atStart': '起動時にアップデートを確認',
 
   'quit.title': 'tsuburu を終了',
   'quit.note': 'tsuburu のウィンドウを閉じるのと同じです。また使うときは tsuburu をもう一度起動してください。',

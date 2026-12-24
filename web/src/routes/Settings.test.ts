@@ -16,6 +16,16 @@ const hidden = vi.hoisted(() => ({ tags: [] as string[] }))
 const updating = vi.hoisted(() => ({ state: null as Record<string, unknown> | null }))
 /// Counts the polls of `GET /api/update`.
 const askedForUpdate = vi.hoisted(() => vi.fn())
+/// Stands in for `PUT /api/update/settings`: answers with the switch as sent.
+const switching = vi.hoisted(() =>
+  vi.fn(async (on: boolean) => ({
+    state: 'current',
+    here: '0.6.18',
+    published: true,
+    platform: 'android',
+    check_at_start: on,
+  })),
+)
 /// Stands in for `GET /api/dialogue/stored`; `null` leaves it unanswered.
 const kept = vi.hoisted(() => ({
   works: null as { items: never[]; total: number; bytes: number; vectors: number } | null,
@@ -49,6 +59,7 @@ vi.mock('../lib/api', async (original) => {
       askedForUpdate()
       return updating.state ? Promise.resolve(updating.state) : new Promise(() => {})
     },
+    setCheckAtStart: (on: boolean) => switching(on),
     stored: () => (kept.works ? Promise.resolve(kept.works) : new Promise(() => {})),
     quitState: () =>
       quitting.available === null
@@ -133,7 +144,7 @@ describe('adding hidden tags', () => {
 })
 
 describe('the update panel', () => {
-  const published = { here: '0.6.18', published: true, platform: 'android' }
+  const published = { here: '0.6.18', published: true, platform: 'android', check_at_start: true }
 
   beforeEach(() => {
     stored.tags = []
@@ -169,6 +180,22 @@ describe('the update panel', () => {
   test('a state it does not know does not say this is the newest', async () => {
     const screen = await panel({ state: 'some_later_state' })
     expect(screen.queryByText(t('update.none'))).toBeNull()
+  })
+
+  test('the check at start can be turned off, and says it is on until then', async () => {
+    switching.mockClear()
+    const screen = await panel({ state: 'current' })
+    const toggle = screen.getByRole('checkbox', { name: t('update.atStart') }) as HTMLInputElement
+    expect(toggle.checked).toBe(true)
+    await fireEvent.click(toggle)
+    await settle()
+    expect(switching).toHaveBeenCalledWith(false)
+    expect(toggle.checked).toBe(false)
+  })
+
+  test('a copy that was built rather than downloaded has no switch to offer', async () => {
+    const screen = await panel({ state: 'idle', published: false })
+    expect(screen.queryByRole('checkbox', { name: t('update.atStart') })).toBeNull()
   })
 
   test('says nothing has been asked before a check', async () => {

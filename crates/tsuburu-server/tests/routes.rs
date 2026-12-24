@@ -60,6 +60,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/update/check", &["POST"]),
     ("/api/update/apply", &["POST"]),
     ("/api/update/allow", &["POST"]),
+    ("/api/update/settings", &["PUT"]),
     ("/api/quit", &["GET", "POST"]),
     ("/api/model", &["GET"]),
     ("/api/model/enable", &["POST"]),
@@ -100,7 +101,7 @@ fn allowed(methods: &[&str]) -> BTreeSet<String> {
 async fn every_route_refuses_patch_and_names_the_methods_it_takes() {
     let fixture = Fixture::new().await;
     let app = app(fixture.bare());
-    assert_eq!(ROUTES.len(), 61);
+    assert_eq!(ROUTES.len(), 62);
     for (path, methods) in ROUTES {
         let reply = send(&app, PROBE, path).await;
         assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED, "{path}");

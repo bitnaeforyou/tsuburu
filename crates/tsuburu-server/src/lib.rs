@@ -103,6 +103,7 @@ pub fn router_with_allowed_hosts(
         .route("/api/update/check", post(update::check))
         .route("/api/update/apply", post(update::apply))
         .route("/api/update/allow", post(update::allow))
+        .route("/api/update/settings", put(update::set_settings))
         .route("/api/quit", get(quit::state).post(quit::ask).layer(axum::Extension(reach)))
         .route("/api/model", get(dialogue::get_model))
         .route("/api/model/enable", post(dialogue::enable_model))

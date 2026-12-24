@@ -14,7 +14,7 @@ use axum::Router;
 use tsuburu_server::boot::{self, BootError};
 use tsuburu_server::guard::{AllowedHosts, Reach};
 use tsuburu_server::launch_key::LaunchKey;
-use tsuburu_server::{AppState, router, router_with_allowed_hosts};
+use tsuburu_server::{AppState, router, router_with_allowed_hosts, update};
 
 /// Pins the argument and output of `boot::assemble` without calling it, so
 /// no store is opened whatever shape the function takes.
@@ -33,6 +33,7 @@ fn what_the_shell_names_still_compiles() {
         Ok(router(Arc::clone(&state), Reach::ThisMachine))
     };
     let _warm = |state: Arc<AppState>| async move { state.warm(2).await };
+    let _check_at_start: fn(&Arc<AppState>) = update::check_at_start;
     let _generate: fn() -> std::io::Result<LaunchKey> = LaunchKey::generate;
     let _entry = |key: Option<LaunchKey>| {
         key.as_ref().map_or_else(|| "/".to_string(), LaunchKey::entry_path)

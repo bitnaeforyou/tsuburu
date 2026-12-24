@@ -70,6 +70,9 @@ WORKDIR /home/tsuburu
 # Where `directories` puts a Linux data directory, and so where the databases,
 # the model and anything imported live. Mount this to keep them.
 ENV XDG_DATA_HOME=/data
+# Tells the program its update button cannot work here: the binary belongs to
+# root and goes with the image. Updating is pulling a newer image.
+ENV TSUBURU_CONTAINER=1
 VOLUME ["/data"]
 
 EXPOSE 8420

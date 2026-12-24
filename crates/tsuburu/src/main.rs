@@ -345,7 +345,7 @@ async fn serve(
     tsuburu_update::sweep();
     // Asked once, at the start, and only asked: nothing is replaced until
     // somebody presses the button.
-    state.updater.check_at_start();
+    tsuburu_server::update::check_at_start(&state);
     let listener = bind(host, port).await?;
     let addr = listener.local_addr().context("could not read the local address")?;
     let reach = reach_of(addr);

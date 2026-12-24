@@ -23,6 +23,8 @@ const HISTORY: TableDefinition<i32, &str> = TableDefinition::new("history");
 /// Artist name (lower case) -> when it was followed.
 const ARTISTS: TableDefinition<&str, u64> = TableDefinition::new("artists");
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
+/// The `META` key of the update panel's "check on start" switch.
+const CHECK_UPDATES_AT_START: &str = "check_updates_at_start";
 /// Gallery id -> the card the server built for it, and when.
 const CARDS: TableDefinition<i32, &str> = TableDefinition::new("cards");
 /// What hitomi carries a word under, learned by asking once.
@@ -1803,6 +1805,26 @@ impl Store {
         Ok(cleaned)
     }
 
+    // --- updates ---
+
+    /// Whether tsuburu asks for a newer version as it starts. On until the
+    /// reader turns it off: the asking is one request and fetches nothing.
+    pub fn checks_for_updates_at_start(&self) -> Result<bool, StoreError> {
+        let tx = self.db.begin_read().map_err(db_err)?;
+        let Ok(t) = tx.open_table(META) else { return Ok(true) };
+        Ok(t.get(CHECK_UPDATES_AT_START).map_err(db_err)?.is_none_or(|v| v.value() != "off"))
+    }
+
+    pub fn set_checks_for_updates_at_start(&self, on: bool) -> Result<(), StoreError> {
+        let tx = begin_write(&self.db)?;
+        {
+            let mut t = tx.open_table(META).map_err(db_err)?;
+            t.insert(CHECK_UPDATES_AT_START, if on { "on" } else { "off" }).map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
     // --- remembered cards ---
 
     /// What a work looked like the last time it was drawn.
@@ -2576,6 +2598,23 @@ mod tests {
         );
         assert!(store.set_hidden_tags(&[]).unwrap().is_empty());
         assert!(store.hidden_tags().unwrap().is_empty());
+    }
+
+    /// On until the reader turns it off, and the answer outlives the run.
+    #[test]
+    fn checking_for_updates_at_start_is_on_until_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.redb");
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(store.checks_for_updates_at_start().unwrap());
+            store.set_checks_for_updates_at_start(false).unwrap();
+            assert!(!store.checks_for_updates_at_start().unwrap());
+        }
+        let store = Store::open(&path).unwrap();
+        assert!(!store.checks_for_updates_at_start().unwrap());
+        store.set_checks_for_updates_at_start(true).unwrap();
+        assert!(store.checks_for_updates_at_start().unwrap());
     }
 
     /// The two lists sit side by side and mean opposite things, so writing

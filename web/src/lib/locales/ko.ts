@@ -8,6 +8,7 @@ export const ko: Messages = {
   'nav.history': '기록',
   'nav.locale': '표시 언어',
   'nav.skip': '본문으로 건너뛰기',
+  'nav.updateFound': '새 버전이 있습니다',
 
   'update.title': '업데이트',
   'update.here': '지금 {version}',
@@ -27,6 +28,7 @@ export const ko: Messages = {
   'update.allow': '허용 화면 열기',
   'update.failed': '받지 못했습니다: {error}',
   'update.unpublished': '받아온 것이 아니라 직접 빌드한 복사본이라, 업데이트할 곳이 없습니다.',
+  'update.atStart': '시작할 때 업데이트 확인',
 
   'quit.title': 'tsuburu 끄기',
   'quit.note': 'tsuburu 창을 닫는 것과 같습니다. 다시 쓰려면 tsuburu를 다시 실행하세요.',

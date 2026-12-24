@@ -711,8 +711,11 @@ export type UpdateState = {
   here: string
   published: boolean
   /// What becoming the newer version means here: a computer is started again,
-  /// a phone opens its installer.
+  /// a phone opens its installer. `container` in the container image, whose
+  /// update button cannot work.
   platform: string
+  /// Whether tsuburu asks for a newer version as it starts.
+  check_at_start: boolean
 }
 
 export function updateState(): Promise<UpdateState> {
@@ -725,6 +728,11 @@ export function checkUpdate(): Promise<UpdateState> {
 
 export function applyUpdate(): Promise<UpdateState> {
   return send('POST', '/api/update/apply')
+}
+
+/// Turns the check at start on or off; kept with the library.
+export function setCheckAtStart(on: boolean): Promise<UpdateState> {
+  return send('PUT', '/api/update/settings', { check_at_start: on })
 }
 
 /// Opens the phone's screen for allowing tsuburu to install applications,

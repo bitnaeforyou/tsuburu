@@ -4,6 +4,7 @@
   import { keptThisVisit } from './kept'
   import { t } from './i18n.svelte'
   import LocalePicker from './LocalePicker.svelte'
+  import { updateOffered, watchForUpdate } from './updateNotice.svelte'
 
   // 화면 이동은 전부 여기 모은다. 예전에는 검색 실행 버튼과 Search 탭이 나란히
   // 붙어 있어서, 생김새가 같은 두 개가 서로 다른 일을 했다. 위 줄은 이동만,
@@ -23,6 +24,10 @@
     document.body.classList.add('has-tabs')
     return () => document.body.classList.remove('has-tabs')
   })
+
+  // Settings is the only place that says a newer version is out, and few
+  // people open it, so the tab that leads there says so too.
+  $effect(() => watchForUpdate())
 
   // In the order they are reached for: looking for something, then the things
   // you kept, then what you read, then what is on disk. Settings last, where
@@ -86,6 +91,9 @@
           <path d={MARKS[tab.id]} />
         </svg>
         <span>{t(tab.key)}</span>
+        {#if tab.id === 'settings' && updateOffered()}
+          <span class="dot" aria-hidden="true"></span>{' '}<span class="sr-only">{t('nav.updateFound')}</span>
+        {/if}
       </a>
     {/each}
   </nav>
@@ -143,6 +151,31 @@
 
   nav a:hover {
     color: var(--text);
+  }
+
+  /* Beside the word on a desktop and on the corner of the picture on a
+     phone: in the way of neither, and the same place on every screen. */
+  nav a {
+    position: relative;
+  }
+
+  .dot {
+    position: absolute;
+    inset-block-start: 0.2rem;
+    inset-inline-end: 0.2rem;
+    inline-size: 0.45rem;
+    block-size: 0.45rem;
+    border-radius: 50%;
+    background: var(--accent);
+    pointer-events: none;
+  }
+
+  /* A forced palette drops backgrounds, and with it the whole dot. */
+  @media (forced-colors: active) {
+    .dot {
+      forced-color-adjust: none;
+      background: LinkText;
+    }
   }
 
   /* A line of links in a strip of chrome. A picture beside each word here is
@@ -212,6 +245,12 @@
       padding: 0.35rem 0.2rem;
       font-size: var(--text-xs);
       border-radius: 0;
+    }
+
+    .dot {
+      inset-block-start: 0.35rem;
+      inset-inline-end: auto;
+      inset-inline-start: calc(50% + 0.45rem);
     }
 
     .mark {

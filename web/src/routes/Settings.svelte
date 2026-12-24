@@ -11,6 +11,7 @@
   import { meaningSearchOffered } from '../lib/meaning'
   import { forget as forgetResults } from '../lib/results.svelte'
   import { splitTags } from '../lib/tags'
+  import { noteUpdate } from '../lib/updateNotice.svelte'
 
   const LANGUAGES = ['all', 'korean', 'japanese', 'english']
   const KINDS = ['all', 'doujinshi', 'manga']
@@ -134,9 +135,24 @@
 
   async function refreshUpdate() {
     try {
-      update = await api.updateState()
+      showUpdate(await api.updateState())
     } catch {
       // Nothing to say if the question itself could not be asked.
+    }
+  }
+
+  /// Every answer about the update also reaches the dot on the Settings tab.
+  function showUpdate(next: api.UpdateState) {
+    update = next
+    noteUpdate(next)
+  }
+
+  async function setCheckAtStart(on: boolean) {
+    try {
+      showUpdate(await api.setCheckAtStart(on))
+    } catch {
+      // The switch goes back to what is kept; the next poll redraws it.
+      void refreshUpdate()
     }
   }
 
@@ -499,7 +515,7 @@
                Saying what to do is all there is to offer. -->
           <p class="muted small">{t('update.resign')}</p>
         {:else if update?.state === 'found'}
-          <button class="primary" onclick={() => void api.applyUpdate().then((u) => (update = u))}>
+          <button class="primary" onclick={() => void api.applyUpdate().then(showUpdate)}>
             {t('update.get', { version: update.version ?? '' })}
           </button>
         {:else if update?.state === 'blocked'}
@@ -509,12 +525,12 @@
                granted. -->
           <button
             class="primary"
-            onclick={() => void api.allowInstalling().then((u) => (update = u))}
+            onclick={() => void api.allowInstalling().then(showUpdate)}
           >
             {t('update.allow')}
           </button>
         {:else if update?.published && update.state !== 'fetching' && update.state !== 'ready'}
-          <button onclick={() => void api.checkUpdate().then((u) => (update = u))}>
+          <button onclick={() => void api.checkUpdate().then(showUpdate)}>
             {t('update.check')}
           </button>
         {/if}
@@ -524,6 +540,17 @@
            read. -->
       {#if update?.here}
         <p class="muted small">{t('update.here', { version: update.here })}</p>
+      {/if}
+      <!-- A copy built from source never asks, so it has nothing to turn off. -->
+      {#if update?.published}
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={update.check_at_start}
+            onchange={(e) => void setCheckAtStart(e.currentTarget.checked)}
+          />
+          {t('update.atStart')}
+        </label>
       {/if}
     </section>
 

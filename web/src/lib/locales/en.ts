@@ -8,6 +8,7 @@ export const en = {
   'nav.history': 'History',
   'nav.locale': 'Interface language',
   'nav.skip': 'Skip to content',
+  'nav.updateFound': 'A new version is out',
 
   'update.title': 'Updates',
   'update.here': 'Running {version}',
@@ -27,6 +28,7 @@ export const en = {
   'update.allow': 'Open the setting',
   'update.failed': 'It could not be fetched: {error}',
   'update.unpublished': 'This copy was built rather than downloaded, so there is nowhere to update from.',
+  'update.atStart': 'Check for updates on start',
 
   'quit.title': 'Quit tsuburu',
   'quit.note': 'The same as closing its window. Start tsuburu again to come back.',
