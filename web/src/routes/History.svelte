@@ -53,8 +53,10 @@
       {#if confirming}
         <span class="confirm whole-words">
           {t('history.confirm')}
-          <button onclick={clear}>{t('history.confirmYes')}</button>
-          <button onclick={() => (confirming = false)}>{t('common.cancel')}</button>
+          <span class="choices">
+            <button onclick={clear}>{t('history.confirmYes')}</button>
+            <button onclick={() => (confirming = false)}>{t('common.cancel')}</button>
+          </span>
         </span>
       {:else}
         <button onclick={() => (confirming = true)}>{t('history.clear')}</button>
@@ -89,12 +91,22 @@
   h1 {
     margin: 0.25rem 0 1rem;
   }
+  /* Wraps so that where the row runs short the question takes a line of its
+     own instead of pushing the buttons past the edge; the two answers stay
+     together on the next. */
   .confirm {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 0.5rem;
     align-items: center;
     color: var(--muted);
     font-size: var(--text-md);
+  }
+  .choices {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
   }
   main {
     max-width: var(--page);
