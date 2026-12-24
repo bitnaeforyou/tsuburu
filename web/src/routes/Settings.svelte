@@ -26,10 +26,6 @@
   // Kept apart from `statusError`, which the next status poll clears: a
   // change that was not saved has to stay said until the next change.
   let indexingSettingError = $state<unknown>(null)
-  // Bumped when a change was refused, to draw the controls again from the
-  // kept settings: Svelte does not write `checked` or `value` back when the
-  // kept value has not changed.
-  let indexingControlsDrawn = $state(0)
 
   let importText = $state('')
   let importForce = $state(false)
@@ -218,15 +214,17 @@
     }
   }
 
+  // The list is read again after a refusal too: the delete goes one work at
+  // a time, so some may be gone already.
   async function forgetOne(id: number) {
     cacheBusy = true
     cacheError = null
     try {
       await api.forget(id)
-      await loadCache()
     } catch (cause) {
       cacheError = cause
     } finally {
+      await loadCache()
       cacheBusy = false
     }
   }
@@ -236,11 +234,11 @@
     cacheError = null
     try {
       await api.forgetRead()
-      await loadCache()
       forgetting = false
     } catch (cause) {
       cacheError = cause
     } finally {
+      await loadCache()
       cacheBusy = false
     }
   }
@@ -265,25 +263,32 @@
     await updateSetting({ enabled: !status.settings.enabled })
   }
 
-  async function updateSetting(changes: Partial<api.GrinderSettings>) {
+  /// `putBack` writes the kept value into the control that fired after a
+  /// refusal: Svelte does not write `checked` or `value` back when the kept
+  /// value has not changed, and drawing the control again would move focus.
+  async function updateSetting(
+    changes: Partial<api.GrinderSettings>,
+    putBack: (kept: api.GrinderSettings) => void = () => {},
+  ) {
     if (!status?.settings) return
+    const kept = status.settings
     try {
-      await api.updateGrinder({ ...status.settings, ...changes })
+      await api.updateGrinder({ ...kept, ...changes })
       indexingSettingError = null
     } catch (cause) {
       indexingSettingError = cause
-      indexingControlsDrawn += 1
+      putBack(kept)
     }
     await refreshStatus()
   }
 
-  async function toggleKind(kind: string) {
+  async function toggleKind(kind: string, box: HTMLInputElement) {
     if (!status?.settings) return
     const kinds = status.settings.kinds.includes(kind)
       ? status.settings.kinds.filter((k) => k !== kind)
       : [...status.settings.kinds, kind]
     if (kinds.length === 0) return
-    await updateSetting({ kinds })
+    await updateSetting({ kinds }, (kept) => (box.checked = kept.kinds.includes(kind)))
   }
 
   async function submitImport(event: SubmitEvent) {
@@ -759,50 +764,66 @@
         {/if}
       {/if}
       {#if settings}
-        {#key indexingControlsDrawn}
-          <div class="row small muted">
-            <span>
-              {t('dialogue.types')}
-              {#each KINDS.filter((k) => k !== 'all') as kind (kind)}
-                <label class="check">
-                  <input
-                    type="checkbox"
-                    checked={settings.kinds.includes(kind)}
-                    onchange={() => toggleKind(kind)}
-                  />
-                  {kindName(kind)}
-                </label>
+        <div class="row small muted">
+          <span>
+            {t('dialogue.types')}
+            {#each KINDS.filter((k) => k !== 'all') as kind (kind)}
+              <label class="check">
+                <input
+                  type="checkbox"
+                  checked={settings.kinds.includes(kind)}
+                  onchange={(e) => toggleKind(kind, e.currentTarget)}
+                />
+                {kindName(kind)}
+              </label>
+            {/each}
+          </span>
+          <label class="check">
+            <input
+              type="checkbox"
+              checked={settings.read_indexing}
+              onchange={(e) => {
+                const box = e.currentTarget
+                void updateSetting(
+                  { read_indexing: box.checked },
+                  (kept) => (box.checked = kept.read_indexing),
+                )
+              }}
+            />
+            {t('dialogue.readIndexing')}
+          </label>
+          <label class="check">
+            <input
+              type="checkbox"
+              checked={settings.reindex_imported}
+              onchange={(e) => {
+                const box = e.currentTarget
+                void updateSetting(
+                  { reindex_imported: box.checked },
+                  (kept) => (box.checked = kept.reindex_imported),
+                )
+              }}
+            />
+            {t('dialogue.reindexImported')}
+          </label>
+          <label>
+            {t('dialogue.downloadCap')}
+            <select
+              value={settings.bytes_per_second}
+              onchange={(e) => {
+                const select = e.currentTarget
+                void updateSetting(
+                  { bytes_per_second: Number(select.value) },
+                  (kept) => (select.value = String(kept.bytes_per_second)),
+                )
+              }}
+            >
+              {#each CAPS as cap (cap.value)}
+                <option value={cap.value}>{cap.label}</option>
               {/each}
-            </span>
-            <label class="check">
-              <input
-                type="checkbox"
-                checked={settings.read_indexing}
-                onchange={(e) => updateSetting({ read_indexing: e.currentTarget.checked })}
-              />
-              {t('dialogue.readIndexing')}
-            </label>
-            <label class="check">
-              <input
-                type="checkbox"
-                checked={settings.reindex_imported}
-                onchange={(e) => updateSetting({ reindex_imported: e.currentTarget.checked })}
-              />
-              {t('dialogue.reindexImported')}
-            </label>
-            <label>
-              {t('dialogue.downloadCap')}
-              <select
-                value={settings.bytes_per_second}
-                onchange={(e) => updateSetting({ bytes_per_second: Number(e.currentTarget.value) })}
-              >
-                {#each CAPS as cap (cap.value)}
-                  <option value={cap.value}>{cap.label}</option>
-                {/each}
-              </select>
-            </label>
-          </div>
-        {/key}
+            </select>
+          </label>
+        </div>
       {/if}
       {#if indexingSettingError}
         {@render failure('indexing-setting-failure', indexingSettingError, 'settings.failed.atStart')}

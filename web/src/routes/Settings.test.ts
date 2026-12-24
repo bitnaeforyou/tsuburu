@@ -31,6 +31,8 @@ const switching = vi.hoisted(() =>
 const kept = vi.hoisted(() => ({
   works: null as { items: never[]; total: number; bytes: number; vectors: number } | null,
 }))
+/// Counts how often the list of kept works is asked for.
+const listing = vi.hoisted(() => vi.fn())
 /// Stands in for `GET /api/quit`; `null` leaves it unanswered.
 const quitting = vi.hoisted(() => ({ available: null as boolean | null }))
 /// Stands in for `POST /api/quit`.
@@ -83,7 +85,10 @@ vi.mock('../lib/api', async (original) => {
       return updating.state ? Promise.resolve(updating.state) : new Promise(() => {})
     },
     setCheckAtStart: (on: boolean) => switching(on),
-    stored: () => (kept.works ? Promise.resolve(kept.works) : new Promise(() => {})),
+    stored: () => {
+      listing()
+      return kept.works ? Promise.resolve(kept.works) : new Promise(() => {})
+    },
     quitState: () =>
       quitting.available === null
         ? new Promise(() => {})
@@ -627,7 +632,9 @@ describe('the work being indexed', () => {
       },
     }
     grinding.mockClear()
-    grinding.mockRejectedValueOnce(new ApiError('storage', 'could not write: disk full'))
+    grinding.mockRejectedValueOnce(
+      new ApiError('storage', 'could not write: disk full', 'index_storage'),
+    )
     try {
       const screen = render(Settings)
       await settle()
@@ -636,8 +643,10 @@ describe('the work being indexed', () => {
       await settle()
 
       expect(grinding).toHaveBeenCalledWith(expect.objectContaining({ read_indexing: false }))
-      expect(screen.getByRole('checkbox', { name: t('dialogue.readIndexing') })).toBeChecked()
-      expect(screen.getByText(t('error.storage'))).toBeInTheDocument()
+      // The same box, put back, so keyboard focus stays where the reader left it.
+      expect(screen.getByRole('checkbox', { name: t('dialogue.readIndexing') })).toBe(reading)
+      expect(reading).toBeChecked()
+      expect(screen.getByText(t('error.code.index_storage'))).toBeInTheDocument()
     } finally {
       indexing.status = null
     }
@@ -714,10 +723,12 @@ describe('deleting what reading kept', () => {
     try {
       const screen = render(Settings)
       await settle()
+      const asked = listing.mock.calls.length
       await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forget') }))
       await settle()
       expect(forgettingOne).toHaveBeenCalledWith(1)
       expect(screen.getByRole('alert').textContent).toBe(t('settings.failed.forget'))
+      expect(listing.mock.calls.length, 'the list is read again').toBeGreaterThan(asked)
     } finally {
       kept.works = null
     }
@@ -726,15 +737,18 @@ describe('deleting what reading kept', () => {
   test('a store that refuses to delete everything says what failed', async () => {
     kept.works = works as never
     forgettingRead.mockClear()
-    forgettingRead.mockRejectedValueOnce(new ApiError('storage', 'disk full'))
+    forgettingRead.mockRejectedValueOnce(new ApiError('storage', 'disk full', 'index_storage'))
     try {
       const screen = render(Settings)
       await settle()
+      const asked = listing.mock.calls.length
       await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
       await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
       await settle()
       expect(forgettingRead).toHaveBeenCalled()
-      expect(screen.getByRole('alert').textContent).toBe(t('error.storage'))
+      // Deleting goes one work at a time, so some may be gone already.
+      expect(screen.getByRole('alert').textContent).toBe(t('error.code.index_storage'))
+      expect(listing.mock.calls.length, 'the list is read again').toBeGreaterThan(asked)
     } finally {
       kept.works = null
     }
