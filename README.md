@@ -461,8 +461,10 @@ beside your favorites. Needs the metadata snapshot.
 choice; the switch sits at the end of the navigation bar and beside the
 reader's header.
 
-Until you pick a search language yourself, a Korean interface searches Korean
-works and a Japanese one Japanese works; English starts on all of them.
+Until you choose a language in the search filters, the Korean interface shows
+only Korean works and the Japanese interface shows only Japanese works. The
+English interface shows works in every language. The filter is set when tsuburu
+opens, so a change of interface language applies from the next launch.
 
 Only the wording is translated — titles, tags and dialogue stay in whatever
 language hitomi holds them in. Numbers are grouped the way the chosen language
