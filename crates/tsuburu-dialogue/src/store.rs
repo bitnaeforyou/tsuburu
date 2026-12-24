@@ -44,6 +44,13 @@ const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 /// refill retried kept the sweep's priority up to 0.6.21. Nothing in such a
 /// record tells it from a real sweep, so every work holding text recognised
 /// here before this key was set is taken as the reader's.
+///
+/// Only works with text are covered. A hunt the refill demoted that held no
+/// text at the upgrade stays the sweep's once swept; the share then shows
+/// only that the work is in the sweep's own list, which the refill had
+/// already put it in. Builds before this one ignore the key, so a store they
+/// write to after this one opened it gets unmarked records that this repair
+/// does not visit again.
 const READ_MARK_REPAIRED: &str = "read_mark_repaired";
 
 /// The source a record names for text whose origin no record could say: kept
@@ -410,7 +417,8 @@ fn readable_job(
 }
 
 /// Marks as read every work whose record names no source and has text beside
-/// it, and returns how many it marked. See [`READ_MARK_REPAIRED`].
+/// it, whatever its status, and returns how many it marked. See
+/// [`READ_MARK_REPAIRED`] for what it leaves out.
 ///
 /// A record that will not parse is left alone: every write and every reader
 /// of provenance already counts it as read.
@@ -423,7 +431,12 @@ fn mark_local_text_as_read(
         let (key, value) = row.map_err(db_err)?;
         let id = key.value();
         let Some(mut job) = parsed_job(value.value()) else { continue };
-        if job.from_reading || job.source.is_some() || texts.get(id).map_err(db_err)?.is_none() {
+        if job.from_reading || job.source.is_some() {
+            continue;
+        }
+        // A done record always has text; looking it up would load every
+        // swept work's whole text inside the boot transaction.
+        if job.status != Status::Done && texts.get(id).map_err(db_err)?.is_none() {
             continue;
         }
         job.from_reading = true;
@@ -435,14 +448,53 @@ fn mark_local_text_as_read(
     Ok(marked.len())
 }
 
+/// The tables one work's data lives in, open in one write transaction, so
+/// many works can be removed under a single commit.
+struct WorkTables<'tx> {
+    jobs: redb::Table<'tx, i32, &'static str>,
+    queue: redb::Table<'tx, (u8, u64, i32), ()>,
+    texts: redb::Table<'tx, i32, &'static [u8]>,
+    codes: redb::Table<'tx, i32, &'static [u8]>,
+    vectors: redb::Table<'tx, (i32, u16), &'static [u8]>,
+}
+
+impl<'tx> WorkTables<'tx> {
+    fn open(tx: &'tx redb::WriteTransaction) -> Result<Self, DialogueError> {
+        Ok(Self {
+            jobs: tx.open_table(JOBS).map_err(db_err)?,
+            queue: tx.open_table(QUEUE).map_err(db_err)?,
+            texts: tx.open_table(TEXT).map_err(db_err)?,
+            codes: tx.open_table(CODES).map_err(db_err)?,
+            vectors: tx.open_table(VECTORS).map_err(db_err)?,
+        })
+    }
+
+    /// Removes record, text, codes, vectors and every queue key of `id`, and
+    /// says whether it had a record.
+    fn remove(&mut self, id: i32) -> Result<bool, DialogueError> {
+        // A damaged record must not keep its work from being deleted;
+        // `readable_job` drops every queue key such a record might hold.
+        let previous = readable_job(&self.jobs, &mut self.queue, id)?;
+        if let Some(job) = previous.record() {
+            self.queue.remove((job.priority.key(), job.added_at, id)).map_err(db_err)?;
+        }
+        self.texts.remove(id).map_err(db_err)?;
+        self.codes.remove(id).map_err(db_err)?;
+        self.jobs.remove(id).map_err(db_err)?;
+        // Vectors are keyed per page, so they go by range.
+        self.vectors.retain_in((id, 0)..=(id, u16::MAX), |_, _| false).map_err(db_err)?;
+        Ok(!matches!(previous, FoundJob::Missing))
+    }
+}
+
 /// Every work "delete what I read" takes, with its record when it parses.
 ///
 /// That is every work marked as read, whatever its status (one queued again
 /// still holds the text reading kept), and every work with text whose record
 /// will not parse: nothing says it was not read.
 fn read_works(
-    jobs: &redb::ReadOnlyTable<i32, &'static str>,
-    texts: &redb::ReadOnlyTable<i32, &'static [u8]>,
+    jobs: &impl ReadableTable<i32, &'static str>,
+    texts: &impl ReadableTable<i32, &'static [u8]>,
 ) -> Result<Vec<(i32, Option<JobRecord>)>, DialogueError> {
     let mut works = Vec::new();
     for entry in jobs.iter().map_err(db_err)? {
@@ -1215,48 +1267,38 @@ impl DialogueStore {
     /// Removes everything stored for one gallery.
     pub fn forget(&self, id: i32) -> Result<bool, DialogueError> {
         let tx = begin_write(&self.db)?;
-        let existed = {
-            let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
-            let mut queue = tx.open_table(QUEUE).map_err(db_err)?;
-            let mut texts = tx.open_table(TEXT).map_err(db_err)?;
-            let mut codes = tx.open_table(CODES).map_err(db_err)?;
-            // A damaged record must not keep its work from being deleted;
-            // `readable_job` drops every queue key such a record might hold.
-            let previous = readable_job(&jobs, &mut queue, id)?;
-            if let Some(job) = previous.record() {
-                queue.remove((job.priority.key(), job.added_at, id)).map_err(db_err)?;
-            }
-            texts.remove(id).map_err(db_err)?;
-            codes.remove(id).map_err(db_err)?;
-            jobs.remove(id).map_err(db_err)?;
-            // Vectors are keyed per page, so they go by range.
-            let mut vectors = tx.open_table(VECTORS).map_err(db_err)?;
-            vectors.retain_in((id, 0)..=(id, u16::MAX), |_, _| false).map_err(db_err)?;
-            !matches!(previous, FoundJob::Missing)
-        };
+        let existed = WorkTables::open(&tx)?.remove(id)?;
         tx.commit().map_err(db_err)?;
         self.changed();
         Ok(existed)
     }
 
     /// Forgets every gallery whose text was read off pages the user opened,
-    /// as `read_works` counts them.
+    /// as `read_works` counts them, in one commit.
+    ///
+    /// After the read-mark repair the list can hold every work swept before
+    /// the upgrade; a commit per work made that thousands of durable writes
+    /// with the sweep queued behind each one.
     pub fn forget_read(&self) -> Result<usize, DialogueError> {
-        let ids = self.read_ids()?;
-        let mut gone = 0;
-        for id in ids {
-            if self.forget(id)? {
-                gone += 1;
+        let tx = begin_write(&self.db)?;
+        let gone = {
+            let ids: Vec<i32> = {
+                let jobs = tx.open_table(JOBS).map_err(db_err)?;
+                let texts = tx.open_table(TEXT).map_err(db_err)?;
+                read_works(&jobs, &texts)?.into_iter().map(|(id, _)| id).collect()
+            };
+            let mut tables = WorkTables::open(&tx)?;
+            let mut gone = 0;
+            for id in ids {
+                if tables.remove(id)? {
+                    gone += 1;
+                }
             }
-        }
+            gone
+        };
+        tx.commit().map_err(db_err)?;
+        self.changed();
         Ok(gone)
-    }
-
-    fn read_ids(&self) -> Result<Vec<i32>, DialogueError> {
-        let tx = self.db.begin_read().map_err(db_err)?;
-        let jobs = tx.open_table(JOBS).map_err(db_err)?;
-        let texts = tx.open_table(TEXT).map_err(db_err)?;
-        Ok(read_works(&jobs, &texts)?.into_iter().map(|(id, _)| id).collect())
     }
 
     /// What this machine is keeping, newest first.
@@ -2410,6 +2452,35 @@ mod tests {
         assert!(published.is_empty(), "a hunted work went into the published corpus");
     }
 
+    /// An import over a work the reader already marked, before it has any
+    /// text, keeps it the reader's at its own priority.
+    #[test]
+    fn an_import_over_a_read_record_with_no_text_keeps_it_the_reader_s() {
+        for priority in [Priority::Background, Priority::Hunt] {
+            let (store, _dir) = store();
+            store.enqueue(&[7], priority).unwrap();
+            let mut job = store.job(7).unwrap().unwrap();
+            job.from_reading = true;
+            let tx = store.db.begin_write().unwrap();
+            tx.open_table(JOBS)
+                .unwrap()
+                .insert(7, serde_json::to_string(&job).unwrap().as_str())
+                .unwrap();
+            tx.commit().unwrap();
+
+            store
+                .import_works(vec![(7, vec![page(0, "가져온 줄")])], "corpus", 10, |_| {})
+                .unwrap();
+            let job = store.job(7).unwrap().unwrap();
+            assert!(job.from_reading, "{priority:?}");
+            assert_eq!(job.priority, priority);
+            let published = store.export_shards_with(1000, true, true).unwrap();
+            assert!(published.is_empty(), "{priority:?} went into the published corpus");
+            let listed: Vec<i32> = store.stored(true, 10).unwrap().iter().map(|s| s.id).collect();
+            assert_eq!(listed, [7], "{priority:?}");
+        }
+    }
+
     /// "Delete all of it" may take a work the sweep is reading at that
     /// moment. Its result must not bring the work back as the sweep's own.
     #[test]
@@ -2480,9 +2551,18 @@ mod tests {
         store.enqueue(&[8], Priority::Background).unwrap();
         assert_eq!(store.merge_pages(10, &[page(1, "다음 쪽")], false).unwrap(), 1);
         for id in [8, 10] {
-            assert!(store.job(id).unwrap().unwrap().from_reading, "{id}");
+            let job = store.job(id).unwrap().unwrap();
+            assert!(job.from_reading, "{id}");
+            assert_eq!(job.source.as_deref(), Some(UNKNOWN_SOURCE), "{id}");
         }
         assert_eq!(shared_ids(&store), [9]);
+        let full: Vec<i32> = store
+            .export_shards(1000, false)
+            .unwrap()
+            .iter()
+            .flat_map(|s| s.entries.iter().map(|e| e.gallery_id))
+            .collect();
+        assert_eq!(full, [9], "the full share passed on text of unknown origin");
     }
 
     /// A retry or a second pass is the sweep's doing, not the reader's
@@ -3230,7 +3310,13 @@ mod tests {
             tx.commit().unwrap();
             let done = r#"{"status":"done","priority":"background","added_at":1,"finished_at":2,"pages":1,"lines":1,"error":null,"source":null}"#;
             put_as_0_6_18(&store, 1, done, Some(&[page(0, "배경 색인")]));
-            put_as_0_6_18(&store, 2, done, Some(&[page(4, "읽은 쪽")]));
+            // 0.6.18 itself wrote the mark's key, always false.
+            put_as_0_6_18(
+                &store,
+                2,
+                r#"{"status":"done","priority":"background","added_at":1,"finished_at":2,"pages":1,"lines":1,"error":null,"source":null,"from_reading":false}"#,
+                Some(&[page(4, "읽은 쪽")]),
+            );
             put_as_0_6_18(
                 &store,
                 3,
@@ -3243,14 +3329,28 @@ mod tests {
                 r#"{"status":"pending","priority":"background","added_at":1,"finished_at":null,"pages":0,"lines":0,"error":null,"source":null}"#,
                 None,
             );
+            // Queued again with text kept (a forced re-queue of an imported
+            // work left no source), and failed with a read page beside it.
+            put_as_0_6_18(
+                &store,
+                6,
+                r#"{"status":"pending","priority":"background","added_at":1,"finished_at":null,"pages":1,"lines":1,"error":null,"source":null,"from_reading":false}"#,
+                Some(&[page(0, "다시 줄 선 쪽")]),
+            );
+            put_as_0_6_18(
+                &store,
+                7,
+                r#"{"status":"failed","priority":"background","added_at":1,"finished_at":2,"pages":1,"lines":1,"error":"ocr","source":null,"from_reading":false}"#,
+                Some(&[page(2, "실패 옆 쪽")]),
+            );
         }
 
         let open = || DialogueStore::open(&path).unwrap();
         let repaired = |store: &DialogueStore| store.setting(READ_MARK_REPAIRED).unwrap();
 
         let store = open();
-        assert_eq!(repaired(&store).as_deref(), Some("2"), "the repair names its count");
-        for (id, read) in [(1, true), (2, true), (3, false), (4, false)] {
+        assert_eq!(repaired(&store).as_deref(), Some("4"), "the repair names its count");
+        for (id, read) in [(1, true), (2, true), (3, false), (4, false), (6, true), (7, true)] {
             assert_eq!(store.job(id).unwrap().unwrap().from_reading, read, "{id}");
         }
         assert_eq!(store.job(3).unwrap().unwrap().source.as_deref(), Some("artifact"));
@@ -3258,7 +3358,7 @@ mod tests {
         drop(store);
 
         let store = open();
-        assert_eq!(repaired(&store).as_deref(), Some("2"), "the repair ran again");
+        assert_eq!(repaired(&store).as_deref(), Some("4"), "the repair ran again");
         assert_eq!(raw_jobs(&store), before, "the second open changed a record");
         assert!(store.export_shards(1000, true).unwrap().is_empty());
         let published: Vec<i32> = store
