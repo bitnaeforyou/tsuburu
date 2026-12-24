@@ -11,12 +11,21 @@ It has no dependencies beyond Node's own modules. The check script brings its
 own Playwright (1.48 or later, for `routeWebSocket`; for example the official
 Playwright image); this repository does not depend on it. Import it from the
 checkout: the content pass reads `.agent-data/check-gallery.txt` two folders up
-from `guard.mjs`.
+from `guard.mjs`. A `git archive` or clone on the build server lacks that
+gitignored file. Copy it, or mount it read-only, from the checkout on this
+machine that holds it; a check or its setup script never writes it, and a
+fixture id goes to `mockedWorks`, never into that file.
 
 ## Use
 
 Start the server with `--no-open --warm-levels 0` on an empty temporary data
-dir, and read its address from the "tsuburu is running at" line.
+dir, and read its address from the "tsuburu is running at" line. The guard
+takes only a loopback `serverUrl` (`localhost`, `127.x.x.x` or `[::1]`).
+
+On a fresh profile the app shows its age gate in place of every screen until
+`localStorage` holds `tsuburu.age` = `ok` (`web/src/App.svelte` reads it once
+at start). Set it with an init script before the first page, and assert a UI
+text of the screen itself, so a check never runs green against the gate.
 
 ```js
 import assert from 'node:assert/strict'
@@ -24,11 +33,13 @@ import { chromium } from 'playwright'
 import { newGuardedContext, openChecked, summarize, unexpectedAborts } from './guard.mjs'
 
 const browser = await chromium.launch() // headless
-const { context, aborted, leaked } = await newGuardedContext(browser, { serverUrl })
+const { context, aborted, leaked, settled } = await newGuardedContext(browser, { serverUrl })
+await context.addInitScript(() => localStorage.setItem('tsuburu.age', 'ok'))
 
 const page = await openChecked(context, `${serverUrl}#/settings`)
-// ... drive the screen, read UI text ...
+// ... assert a UI text of Settings, drive the screen ...
 await page.close()
+await settled() // finishes the `mocked` marking of every response that arrived
 
 // Counts by method and reason; the lists themselves hold URLs, and so would
 // the diff of a failed assertion on them, so assert on the summaries.
@@ -77,21 +88,21 @@ await browser.close()
   A pattern covers that route for every work, so name only what the screen
   asks on its own.
 - `leaked` lists every response that arrived although the guard would block
-  its request, as `{ url, method, status, reason, mocked }`. An entry is listed
-  as soon as its response arrives, as `mocked: false` until its server address
-  is read. `mocked: true`
+  its request, as `{ url, method, status, reason, mocked }`. An entry is
+  listed as soon as its response arrives, as `mocked: false` until its server
+  address is read; `await settled()` before asserting on it. `mocked: true`
   means a route handler answered it from a fixture: the response has no
   server address, and the handler neither fetched it nor fulfilled it with a
   real `response`. Answering a blocked route with a `page.route` fixture is
-  allowed and lands here as mocked; a handler the check adds cannot
+  allowed and lands here as mocked. A handler the check adds cannot
   `route.fetch()` or `route.continue()` a blocked request, also not through a
-  `url` or `method` override (the guard aborts it and records it in
-  `aborted`, and `fetch` throws with the reason as `summarize` quotes it).
-  `route.fallback()` hands the request on to the guard's own handler. Entries with
-  `mocked: false` must be none. It catches
-  a later route handler or service worker traffic that got past the guard
-  (not `data:` and `blob:` loads, which are not network requests). A request
-  that reached the server but never got a response is not seen.
+  `url` or `method` override: the guard aborts it and records it in
+  `aborted`, and `fetch` throws with the reason as `summarize` quotes it.
+  `route.fallback()` hands the request on to the guard's own handler.
+- Entries of `leaked` with `mocked: false` must be none. The list catches a
+  later route handler or service worker traffic that got past the guard (not
+  `data:` and `blob:` loads, which are not network requests). A request that
+  reached the server but never got a response is not seen.
 - With `galleryId` set, the guard writes `<check-gallery>` in place of the id
   in every recorded URL, reason and error, and `openChecked` and the
   `galleryId` check never repeat an id they were given. Evidence in reports
@@ -119,7 +130,8 @@ things names it in its code with `allow`; an unknown name throws.
   `CLAUDE.md` "Check content" allows. Read the id at run time from the
   gitignored check file and pass it in; never write it into a script or a
   tracked file. The guard reads the same file and throws unless the two
-  match, so a fixture id cannot get this pass (use `mockedWorks`). Only requests naming that id pass: `GET /api/gallery/<id>`,
+  match, so a fixture id cannot get this pass (use `mockedWorks`). Only
+  requests naming that id pass: `GET /api/gallery/<id>`,
   `GET /api/cards?ids=<id>` (that id alone), `GET /api/keywords/<id>`, and
   `POST /api/downloads/<id>`. Its page and cover images (`/img/`, `/tn/`,
   `/tn/wide/`) pass once its details or card have named their hashes, which
@@ -157,6 +169,7 @@ from a web test, or an obviously fake id such as `777000777`) names its ids in
 
 ```js
 const { context, aborted } = await newGuardedContext(browser, { serverUrl, mockedWorks: [fixtureId] })
+await context.addInitScript(() => localStorage.setItem('tsuburu.age', 'ok'))
 await context.route('**/api/gallery/**', (route) => route.fulfill({ json: placeholderGallery }))
 const page = await openChecked(context, `${serverUrl}#/g/${fixtureId}?p=0`)
 ```
@@ -165,9 +178,9 @@ const page = await openChecked(context, `${serverUrl}#/g/${fixtureId}?p=0`)
 all: every request that names it, in a path segment or any query value, is
 aborted and recorded as `mocked work: <route pattern>` unless the check's own
 handler fulfills it, local routes such as `PUT /api/history/<id>` included.
-Those aborts are not expected, so `unexpectedAborts` returns them: mock every
-request the screen makes for the id, or name it with `expectedAborts`. A mock
-the check misses therefore never reaches the server.
+Those aborts are never expected, so `unexpectedAborts` returns them: mock
+every request the screen makes that names the id. A mock the check misses
+therefore never reaches the server and fails the check.
 
 Only the check gallery gets the content pass: `allow: ['content']` with a
 `galleryId` that differs from the id in `.agent-data/check-gallery.txt`
