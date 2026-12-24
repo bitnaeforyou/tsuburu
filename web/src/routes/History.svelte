@@ -93,11 +93,11 @@
   }
   /* Wraps so that where the row runs short the question takes a line of its
      own instead of pushing the buttons past the edge; the two answers stay
-     together on the next. */
+     together on the next. It only wraps on a phone, where the header's
+     actions sit at the left, so both lines start there too. */
   .confirm {
     display: flex;
     flex-wrap: wrap;
-    justify-content: flex-end;
     gap: 0.5rem;
     align-items: center;
     color: var(--muted);
