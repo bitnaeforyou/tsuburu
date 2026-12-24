@@ -568,6 +568,18 @@ test('the layout choices and the top bar buttons hold at 200% text zoom', () => 
   expect(button).toMatch(/line-height:\s*1\.2/)
 })
 
+// On two rows the joined edges (a -1px margin) and the end corners of the
+// segmented look no longer lined up. `keepMarking` marks the group once it
+// wraps, and every choice then stands on its own.
+test('the layout choices stand apart once they wrap', () => {
+  const file = './ReaderBar.svelte'
+  const group = compiledRule(file, /\.group(?:\.svelte-[\w-]+)?\.wrapped/)
+  expect(group).toMatch(/gap:\s*0\.25rem/)
+  const button = compiledRule(file, /\.group(?:\.svelte-[\w-]+)?\.wrapped button(?::where\(\.svelte-[\w-]+\))?/)
+  expect(button).toMatch(/margin-inline-start:\s*0/)
+  expect(button).toMatch(/border-radius:\s*var\(--radius\)/)
+})
+
 // The owner's rule: what a thumb presses in the reader is a 44px target, on
 // a phone held sideways and on a tablet too, which a coarse pointer names.
 test('the page-turn and layout buttons are 44px targets wherever they are touched', () => {

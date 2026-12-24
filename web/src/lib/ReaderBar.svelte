@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from './i18n.svelte'
+  import { keepMarking, wraps } from './layoutMark'
   import { fitKey, fitOf, reader, step, TURNS, type Fit, type Layout } from './reader.svelte'
 
   /// Everything the reader can be told to do, in one row: where you are, where
@@ -36,6 +37,12 @@
     read()
     roomy.addEventListener('change', read)
     return () => roomy.removeEventListener('change', read)
+  })
+
+  let choices = $state<HTMLElement>()
+  $effect(() => {
+    const group = choices
+    if (group) return keepMarking([group], group, 'wrapped', () => wraps(group))
   })
 
   const settings = $derived(reader.settings)
@@ -88,7 +95,7 @@
       <button class="wide" onclick={onpages}>{t('reader.pages')}</button>
     {/if}
 
-    <div class="group" role="group" aria-label={t('reader.layout')}>
+    <div bind:this={choices} class="group" role="group" aria-label={t('reader.layout')}>
       {#each LAYOUTS as option (option.value)}
         <button
           class:on={settings.layout === option.value}
@@ -190,7 +197,10 @@
   /* Android WebView text zoom enlarges glyphs but leaves rem lengths and
      the `em` of a media query alone, so no breakpoint sees it coming: the
      word gives way to an ellipsis before the row can scroll, and the arrow,
-     about an em wide, always has room. The word stays the button's name. */
+     about an em wide at the default text size, has room. Under text zoom an
+     `em` here may stay at the unzoomed size while the glyph grows; the 44px
+     floor where touched still leaves about 20px for it. The word stays the
+     button's name. */
   .turn button {
     --pad: 0.6rem;
     display: inline-flex;
@@ -257,6 +267,16 @@
      does not separate these hues has nothing of. The rest of the project's
      toggles swap a symbol or a label; this one has neither to swap, so the
      surface says it instead. */
+  /* Set by `keepMarking` once the choices go to a second row (Japanese at
+     180-200% text zoom on a phone), where joined edges and end corners
+     would no longer line up: each choice stands on its own instead. */
+  .group:global(.wrapped) {
+    gap: 0.25rem;
+  }
+  .group:global(.wrapped) button {
+    margin-inline-start: 0;
+    border-radius: var(--radius);
+  }
   .group button.on {
     color: var(--accent);
     border-color: var(--accent);
