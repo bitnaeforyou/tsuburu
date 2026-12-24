@@ -14,6 +14,7 @@
   import ReaderView from '../lib/ReaderView.svelte'
   import ReaderBar from '../lib/ReaderBar.svelte'
   import PageGrid from '../lib/PageGrid.svelte'
+  import ReadHint from '../lib/ReadHint.svelte'
   import { byTouch, reader, thumbnailOf } from '../lib/reader.svelte'
 
   let { id, startPage = null }: { id: number; startPage?: number | null } = $props()
@@ -330,6 +331,9 @@
       {#if !bare}
         <p class="hint">{byTouch.is ? t('reader.hintTouch') : t('reader.hintPaged')}</p>
       {/if}
+      <!-- Outside the chrome that comes and goes, so the watch it keeps is
+           not started over by a tap in the middle of the page. -->
+      <ReadHint {id} />
     </div>
   {:else}
     <!-- The work before the pages: what it is, who made it, and whether you

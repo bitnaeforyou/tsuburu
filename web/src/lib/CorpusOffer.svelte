@@ -15,7 +15,10 @@
     /// Settings: always there, saying what is in and offering whatever has
     /// been published since, rather than gone once the corpus is in.
     standing = false,
-  }: { ask?: boolean; standing?: boolean } = $props()
+    /// Told when a fetch started here has finished, so the screen can ask
+    /// again whether there is dialogue to search.
+    onready,
+  }: { ask?: boolean; standing?: boolean; onready?: () => void } = $props()
 
   const ASKED = 'tsuburu.corpus.asked'
 
@@ -53,7 +56,9 @@
 
   async function look() {
     try {
+      const was = corpus?.state
       corpus = await api.corpusState()
+      if (was === 'fetching' && corpus.state !== 'fetching') onready?.()
     } catch {
       dismissed = true
     }

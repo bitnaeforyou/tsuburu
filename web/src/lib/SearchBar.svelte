@@ -16,7 +16,7 @@
     onreload,
     reloading = false,
     localAvailable = false,
-    dialogueAvailable = false,
+    dialogueSupported = false,
   }: {
     params: SearchState
     onchange: (changes: Partial<SearchState>) => void
@@ -27,8 +27,12 @@
     reloading?: boolean
     /** Whether a metadata snapshot is loaded; enables the local scope. */
     localAvailable?: boolean
-    /** Whether anything has been recognised; enables the dialogue scope. */
-    dialogueAvailable?: boolean
+    /**
+     * Whether dialogue can be searched here. Offered before anything is in
+     * the index, so a new reader can find that it exists; the search screen
+     * explains an empty one.
+     */
+    dialogueSupported?: boolean
   } = $props()
 
   const SORTS: { value: Sort; key: Key }[] = [
@@ -258,14 +262,14 @@
       {narrowed.length ? narrowed.join(' · ') : t('search.filters')}
     </summary>
     <div class="filters">
-      {#if localAvailable || dialogueAvailable}
+      {#if localAvailable || dialogueSupported}
         <label>
           <span>{t('search.in')}</span>
           <select value={params.scope} onchange={(e) => onchange({ scope: e.currentTarget.value as Scope })}>
             <option value="all">{t('search.scopeAll')}</option>
             <option value="hitomi">{t('search.scopeHitomi')}</option>
             {#if localAvailable}<option value="local">{t('search.scopeLocal')}</option>{/if}
-            {#if dialogueAvailable}<option value="dialogue">{t('search.scopeDialogue')}</option>{/if}
+            {#if dialogueSupported}<option value="dialogue">{t('search.scopeDialogue')}</option>{/if}
           </select>
         </label>
       {/if}

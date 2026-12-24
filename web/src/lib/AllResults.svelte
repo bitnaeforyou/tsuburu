@@ -14,12 +14,15 @@
     order,
     localAvailable,
     dialogueAvailable,
+    onfound,
   }: {
     params: SearchState
     /** Settled by the search screen; applies to the tag and dialogue previews only. */
     order: Order
     localAvailable: boolean
     dialogueAvailable: boolean
+    /** Called once any section has something in it. */
+    onfound?: () => void
   } = $props()
 
   const PREVIEW = 12
@@ -109,6 +112,10 @@
       tags = { state: 'failed', total: 0, items: [] }
     }
   }
+
+  $effect(() => {
+    if (dialogue.items.length || titles.items.length || tags.items.length) onfound?.()
+  })
 
   const empty = $derived(
     dialogue.state !== 'loading' &&

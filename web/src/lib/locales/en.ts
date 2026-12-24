@@ -285,9 +285,16 @@ export const en = {
   'dialogue.unsupportedPlain':
     'Recognition is unavailable here, so the index cannot grow from pages you read. Fetch the published corpus below and it is searchable as it is.',
   'corpus.title':
-    'Dialogue of about 110,000 works',
+    'Find works by a line you remember',
   'corpus.note':
-    'Recognising this many works takes weeks of a machine. The text it produced is published, and this fetches it — about 500 MB, once, so do it on Wi-Fi. What you have read yourself is kept.',
+    'Fetch the dialogue of about 110,000 works once (about 500 MB, Wi-Fi recommended). After that, a line finds works you have never opened.',
+  'firstRun.try': 'Try',
+  'firstRun.close': 'Close',
+  'firstRun.paste': 'Paste a gallery number or a hitomi address and the work opens.',
+  'firstRun.dialogue': 'Lines on pages you read become searchable.',
+  'search.dialogueEmptyTitle': 'No dialogue to search yet',
+  'search.dialogueEmpty': 'Dialogue search looks through the lines of pages read on this device and of the published dialogue corpus.',
+  'reader.dialogueRead': 'This page\'s lines are now searchable.',
   'corpus.later': 'Not now',
   'corpus.background': 'Carry on',
   'corpus.progress': '{percent}% ({done} / {total} MB)',

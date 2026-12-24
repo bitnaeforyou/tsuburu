@@ -32,6 +32,9 @@
   import AllResults from '../lib/AllResults.svelte'
   import DialogueHitList from '../lib/DialogueHitList.svelte'
   import CorpusOffer from '../lib/CorpusOffer.svelte'
+  import FirstRun from '../lib/FirstRun.svelte'
+  import { endFirstRun } from '../lib/firstRun'
+  import { remember as rememberQuery } from '../lib/recent'
 
   let { params }: { params: SearchState } = $props()
 
@@ -52,6 +55,17 @@
   let controller: AbortController | null = null
   let localAvailable = $state(false)
   let dialogueAvailable = $state(false)
+  /// Whether dialogue can be searched here at all, before anything is in it.
+  let dialogueSupported = $state(false)
+  /// Whether this device reads the pages it opens for their dialogue.
+  let readsPages = $state(false)
+  /// Whether this device can read pages for dialogue at all.
+  let recognition = $state(true)
+  /// Whether the dialogue status has come back, so the empty state is not
+  /// drawn over an index that simply has not answered yet.
+  let dialogueKnown = $state(false)
+  /// Whether the everywhere search found anything in any of its sections.
+  let foundEverywhere = $state(false)
   /// How many works have been read, so a search that finds nothing can say
   /// how small the haystack was rather than implying the needle is not there.
   let readSoFar = $state(0)
@@ -62,13 +76,33 @@
   $effect(() => {
     void library.load().catch(() => {})
     void api.metaStatus().then((s) => (localAvailable = s.available)).catch(() => {})
-    void api
-      .dialogueStatus()
-      .then((s) => {
-        readSoFar = s.counts?.done ?? 0
-        dialogueAvailable = s.supported && readSoFar > 0
-      })
-      .catch(() => {})
+    void readDialogueStatus()
+  })
+
+  async function readDialogueStatus() {
+    try {
+      const s = await api.dialogueStatus()
+      readSoFar = s.counts?.done ?? 0
+      dialogueSupported = s.supported
+      dialogueAvailable = s.supported && readSoFar > 0
+      recognition = s.recognition
+      readsPages = s.recognition && (s.settings?.read_indexing ?? false)
+      dialogueKnown = true
+    } catch {
+      // Without the status the dialogue scope stays hidden, and a dialogue
+      // search reached by its address is asked anyway.
+      dialogueKnown = true
+    }
+  }
+
+  /// Nothing to search in the dialogue yet: neither read nor fetched.
+  const dialogueEmpty = $derived(
+    params.scope === 'dialogue' && dialogueKnown && dialogueSupported && readSoFar === 0,
+  )
+
+  // A first search is what the first-run strip is there to get to.
+  $effect(() => {
+    if (params.query.trim()) endFirstRun()
   })
 
   // Every source at once needs something to look for; with an empty box the
@@ -130,6 +164,7 @@
     narrowed = false
     offset = 0
     error = null
+    foundEverywhere = false
     if (sectioned) return
 
     // Coming back from a work - or from the phone taking the window away and
@@ -158,6 +193,8 @@
     // Local scope needs something to search for; hitomi scope can browse.
     if (params.scope === 'local' && !params.query && params.language === 'all' && params.kind === 'all') return
     if (params.scope === 'dialogue' && !params.query) return
+    // Asked once the status says whether there is anything to ask.
+    if (params.scope === 'dialogue' && (!dialogueKnown || dialogueEmpty)) return
     void load(0)
   })
 
@@ -415,6 +452,7 @@
   /// What the results add up to, as one sentence - which is also what is
   /// read out when they change.
   const counted = $derived.by(() => {
+    if (dialogueEmpty) return ''
     if (total > 0) {
       const said = [t('search.results', { n: number(total) })]
       if (params.scope === 'local') said.push(t('search.fromSnapshot'))
@@ -431,6 +469,12 @@
     if (params.scope === 'dialogue') said.push(t('search.readSoFar', { n: number(readSoFar) }))
     return said.join(' · ')
   })
+
+  /// A first-run example, searched as if it had been typed.
+  function pick(query: string) {
+    rememberQuery(query)
+    go({ query })
+  }
 
   function pickOrder(event: Event) {
     const picked = (event.currentTarget as HTMLSelectElement).value
@@ -466,16 +510,20 @@
   onreload={again}
   reloading={loading}
   {localAvailable}
-  {dialogueAvailable}
+  {dialogueSupported}
 />
 
 <main>
   <h1 class="sr-only">{t('nav.search')}</h1>
 
-  <!-- The one time a reader is certain to see it, before they have gone
-       looking for anything: the dialogue of a hundred thousand works is a
-       button away, and the question is asked once. -->
-  <CorpusOffer ask />
+  {#if !params.query.trim() && params.scope !== 'dialogue'}
+    <FirstRun onpick={pick} {readsPages} />
+  {/if}
+  <!-- Asked once a search has shown what the app does, rather than before
+       the reader has seen anything: the question is asked once. -->
+  {#if params.query.trim() && params.scope !== 'dialogue' && (sectioned ? foundEverywhere : total > 0)}
+    <CorpusOffer ask onready={readDialogueStatus} />
+  {/if}
   {#if error}
     <ErrorNote {error} onretry={() => load(0)} />
   {/if}
@@ -483,7 +531,7 @@
   {#if sectioned}
     {@render orderControl()}
     {#key generation}
-      <AllResults {params} {order} {localAvailable} {dialogueAvailable} />
+      <AllResults {params} {order} {localAvailable} {dialogueAvailable} onfound={() => (foundEverywhere = true)} />
     {/key}
   {:else}
   <Terms {terms} onpick={(from, to) => go({ query: swapped(params.query, from, to) })} />
@@ -500,10 +548,19 @@
     <p class="count">{t('search.slowSort')}</p>
   {/if}
 
-  {#if params.scope === 'dialogue'}
+  {#if dialogueEmpty}
+    <!-- In place of an empty result: an empty index is not a search that
+         found nothing, and the way to fill it is right here. -->
+    <section class="empty" aria-labelledby="dialogue-empty">
+      <h2 id="dialogue-empty">{t('search.dialogueEmptyTitle')}</h2>
+      <p>{t('search.dialogueEmpty')}</p>
+      {#if !recognition}<p>{t('dialogue.unsupportedPlain')}</p>{/if}
+    </section>
+    <CorpusOffer onready={readDialogueStatus} />
+  {:else if params.scope === 'dialogue'}
     <!-- Where it is worth the most: the results are thin, and the reason is
          that the corpus is not in yet. -->
-    <CorpusOffer />
+    <CorpusOffer onready={readDialogueStatus} />
     {#key key}
       <DialogueHitList {hits} />
     {/key}
@@ -566,5 +623,20 @@
   .more {
     margin: 1.5rem auto 0;
     display: block;
+  }
+
+  .empty {
+    margin: 0 0 1rem;
+  }
+  .empty h2 {
+    margin: 0 0 0.35rem;
+    font-size: var(--text-base);
+  }
+  .empty p {
+    margin: 0 0 0.35rem;
+    color: var(--muted);
+    font-size: var(--text-md);
+    max-width: 68ch;
+    text-wrap: pretty;
   }
 </style>

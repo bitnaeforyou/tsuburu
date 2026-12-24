@@ -51,7 +51,7 @@ describe('the search bar', () => {
     const screen = render(SearchBar, {
       params: { ...defaultSearch, scope: 'dialogue' },
       onchange: () => {},
-      dialogueAvailable: true,
+      dialogueSupported: true,
     })
     expect(screen.getByRole('combobox', { name: t('search.in') })).toHaveValue('dialogue')
     expect(screen.queryByText(t('dialogue.mode'))).toBeNull()

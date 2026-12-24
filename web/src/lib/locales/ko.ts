@@ -283,9 +283,16 @@ export const ko: Messages = {
   'dialogue.unsupportedPlain':
     '여기서는 인식을 쓸 수 없어서, 읽은 작품으로 색인이 늘어나지는 않습니다. 아래에서 공개된 코퍼스를 받으면 그대로 검색됩니다.',
   'corpus.title':
-    '약 11만 편의 대사',
+    '기억나는 대사로 작품 찾기',
   'corpus.note':
-    '이만큼을 인식하려면 컴퓨터가 몇 주를 돌아야 합니다. 그렇게 나온 텍스트를 올려두었고, 이 버튼이 그걸 받아옵니다 — 약 500 MB, 한 번만. Wi-Fi에서 받으세요. 직접 읽은 것은 그대로 남습니다.',
+    '약 11만 편의 대사를 한 번 받아 둡니다 (약 500 MB, Wi-Fi 권장). 받은 뒤에는 열어 보지 않은 작품도 대사로 찾습니다.',
+  'firstRun.try': '이렇게 찾아 보세요',
+  'firstRun.close': '닫기',
+  'firstRun.paste': '품번이나 hitomi 주소를 붙여 넣으면 그 작품이 바로 열립니다.',
+  'firstRun.dialogue': '읽은 쪽의 대사는 자동으로 검색됩니다.',
+  'search.dialogueEmptyTitle': '아직 찾을 대사가 없습니다',
+  'search.dialogueEmpty': '대사 검색은 이 기기에서 읽은 쪽의 대사와 공개된 대사 코퍼스에서 찾습니다.',
+  'reader.dialogueRead': '이 쪽의 대사를 읽어 두었습니다. 이제 대사로 찾을 수 있습니다.',
   'corpus.later': '나중에',
   'corpus.background': '계속 쓰기',
   'corpus.progress': '{percent}% ({done} / {total} MB)',

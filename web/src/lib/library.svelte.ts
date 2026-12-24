@@ -55,6 +55,9 @@ export const library = new Library()
 /// read once, and every card can say.
 class Read {
   entries = $state(new Map<number, { page: number; pages: number }>())
+  /// Whether the history has been asked for and answered, so a screen that
+  /// depends on there being none does not decide before it knows.
+  known = $state(false)
   private asked = false
 
   async load() {
@@ -67,6 +70,8 @@ class Read {
       )
     } catch {
       // Without a library there is no history, and a search still works.
+    } finally {
+      this.known = true
     }
   }
 

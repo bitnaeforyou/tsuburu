@@ -283,9 +283,16 @@ export const ja: Messages = {
   'dialogue.unsupportedPlain':
     'ここでは認識を使えないので、読んだ作品で索引が増えることはありません。下で公開コーパスを取ってくれば、そのまま検索できます。',
   'corpus.title':
-    '約11万作品のセリフ',
+    '覚えているセリフで作品を探す',
   'corpus.note':
-    'これだけを認識するには機械が数週間かかります。そうして得たテキストを公開してあり、このボタンが取ってきます — 約500 MB、一度だけ。Wi-Fi で取ってください。自分で読んだ分はそのまま残ります。',
+    '約11万作品のセリフを一度だけ取得します（約500 MB、Wi-Fi 推奨）。取得後は、開いたことのない作品もセリフで見つかります。',
+  'firstRun.try': '例えば',
+  'firstRun.close': '閉じる',
+  'firstRun.paste': '作品番号か hitomi のアドレスを貼り付けると、その作品が開きます。',
+  'firstRun.dialogue': '読んだページのセリフは自動で検索できるようになります。',
+  'search.dialogueEmptyTitle': 'まだ検索できるセリフがありません',
+  'search.dialogueEmpty': 'セリフ検索は、この端末で読んだページのセリフと、公開されたセリフのコーパスから探します。',
+  'reader.dialogueRead': 'このページのセリフを読み取りました。セリフ検索で見つかります。',
   'corpus.later': 'あとで',
   'corpus.background': '続ける',
   'corpus.progress': '{percent}%（{done} / {total} MB）',
