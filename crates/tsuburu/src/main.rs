@@ -612,9 +612,50 @@ fn init_tracing(verbose: bool) {
         .or_else(|| default.parse().ok())
         .unwrap_or_default();
     tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(log_layer(|| BestEffort(std::io::stderr())))
         .with(filter)
         .init();
+}
+
+/// The log layer, writing to what `writer` makes.
+///
+/// It does not report a failed write: tracing-subscriber reports one with
+/// `eprintln!`, which panics when stderr cannot be written to either, and
+/// the release build aborts on a panic before the stores are closed.
+fn log_layer<S, W>(
+    writer: W,
+) -> tracing_subscriber::fmt::Layer<
+    S,
+    tracing_subscriber::fmt::format::DefaultFields,
+    tracing_subscriber::fmt::format::Format,
+    W,
+>
+where
+    S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
+    W: for<'writer> tracing_subscriber::fmt::MakeWriter<'writer> + 'static,
+{
+    tracing_subscriber::fmt::layer().with_writer(writer).log_internal_errors(false)
+}
+
+/// A log destination that drops what it cannot write.
+///
+/// Once the window is closed, stderr leads nowhere and every write fails
+/// (`EIO` from a terminal that is gone, `EPIPE` from a closed pipe), while
+/// the shutdown that closing the window started is still running. A log line
+/// lost then costs nothing; failing the write could end the program before
+/// the databases are closed, which is what the shutdown is for.
+struct BestEffort<W>(W);
+
+impl<W: std::io::Write> std::io::Write for BestEffort<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(self.0.write(buf).unwrap_or(buf.len()))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        // A flush that cannot reach the terminal has nothing left to save.
+        let _ = self.0.flush();
+        Ok(())
+    }
 }
 
 /// Reading a `data.db` through the `sqlite3` command.
@@ -817,6 +858,43 @@ mod tests {
         assert_eq!(hangup_for(Output::Elsewhere, Reach::ThisMachine), Hangup::LeftAlone);
         assert_eq!(hangup_for(Output::Elsewhere, Reach::Network), Hangup::LeftAlone);
         assert_eq!(hangup_for(Output::Window, Reach::Network), Hangup::LeftAlone);
+    }
+
+    /// Fails every write, as stderr does once its window is gone.
+    struct Gone;
+
+    impl std::io::Write for Gone {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(5))
+        }
+    }
+
+    #[test]
+    fn a_log_line_with_nowhere_to_go_is_dropped() {
+        use std::io::Write;
+        let mut log = BestEffort(Gone);
+        log.write_all(b"a warning nobody can read\n").expect("the failed write was reported");
+        log.flush().expect("the failed flush was reported");
+    }
+
+    #[test]
+    fn a_log_line_with_somewhere_to_go_is_written() {
+        use std::io::Write;
+        let mut log = BestEffort(Vec::new());
+        log.write_all(b"kept\n").unwrap();
+        assert_eq!(log.0, b"kept\n");
+    }
+
+    #[test]
+    fn a_log_event_with_nowhere_to_go_does_not_stop_the_program() {
+        use tracing_subscriber::layer::SubscriberExt;
+        let subscriber = tracing_subscriber::registry().with(log_layer(|| BestEffort(Gone)));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!("written after the window closed");
+        });
     }
 
     fn at(addr: &str) -> SocketAddr {
