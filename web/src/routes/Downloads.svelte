@@ -259,12 +259,12 @@
   async function downloadNumbers(event: SubmitEvent) {
     event.preventDefault()
     const { ids, unknown } = galleriesNamed(asked)
-    // Both halves of the last answer go at once; clearing only one left half
-    // of it on screen while the new list was being started.
-    started = ''
-    notNumbers = ''
+    // The last answer stays until the new one replaces both halves at once:
+    // an emptied line took its room away while the works were being started,
+    // and everything under it moved up and back down.
     if (ids.length === 0) {
       started = t('downloads.queuedNone')
+      notNumbers = ''
       return
     }
     asking = true

@@ -290,18 +290,25 @@ describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s inter
     expect(typed?.getAttribute('lang')).toBe('ko')
   })
 
-  test('clears the whole last answer while the next list is being started', async () => {
+  test('keeps the last answer until the next one is ready', async () => {
     const { screen } = await opened()
     const box = screen.getByLabelText(t('downloads.byNumber'))
     await fireEvent.input(box, { target: { value: `${STARTING[0].id} ${KOREAN}` } })
     await fireEvent.submit(box.closest('form')!)
     await pass()
     const status = screen.container.querySelector('.started')!
-    expect(status.textContent?.trim()).not.toBe('')
+    const first = status.textContent?.trim()
+    expect(first).not.toBe('')
+    let answer: (started: { id: number; wanted: number }) => void = () => {}
+    starting.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
     await fireEvent.input(box, { target: { value: '7' } })
     await fireEvent.submit(box.closest('form')!)
     await pass()
     expect(starting).toHaveBeenCalledWith(7)
-    expect(status.textContent?.trim()).toBe('')
+    expect(status.textContent?.trim()).toBe(first)
+    expect(status.classList.contains('quiet')).toBe(false)
+    answer({ id: 7, wanted: 1 })
+    await pass()
+    expect(status.textContent?.trim()).toBe(t('downloads.queued', { n: 1 }))
   })
 })
