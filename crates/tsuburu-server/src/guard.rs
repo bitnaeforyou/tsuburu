@@ -64,7 +64,8 @@ impl AllowedHosts {
     /// [`InvalidHostName`] for the first entry no `Host` could ever equal:
     /// one with a scheme, a path, a wildcard, a space inside, or a character
     /// other than an ASCII letter, digit, `-`, `.` or `_` (a browser sends a
-    /// non-ASCII name in its `xn--` form); one with an empty label, such as
+    /// non-ASCII name in its `xn--` form); one ending in a colon with no port
+    /// after it; one with an empty label, such as
     /// the `.tsuburu.lan` other tools read as "and its subdomains" (a single
     /// trailing dot is kept); one whose last label is all digits, which a
     /// browser reads as an address. An IP address, with or without brackets
@@ -115,7 +116,13 @@ fn why_never_matched(entry: &str, name: &str) -> Option<NeverMatched> {
     if entry.parse::<std::net::IpAddr>().is_ok() || name.parse::<std::net::IpAddr>().is_ok() {
         return Some(NeverMatched::IpAddress);
     }
-    if entry.starts_with('[') || name.is_empty() || !name.chars().all(is_name_char) {
+    if entry.starts_with('[') {
+        return Some(NeverMatched::NotAName);
+    }
+    if entry.ends_with(':') {
+        return Some(NeverMatched::EmptyPort);
+    }
+    if name.is_empty() || !name.chars().all(is_name_char) {
         return Some(NeverMatched::NotAName);
     }
     let labels = name.strip_suffix('.').unwrap_or(name);
@@ -138,6 +145,7 @@ pub struct InvalidHostName {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NeverMatched {
     NotAName,
+    EmptyPort,
     EmptyLabel,
     NumericLastLabel,
     IpAddress,
@@ -159,6 +167,12 @@ impl std::fmt::Display for InvalidHostName {
                 "`{entry}` can never match a request's host; give a bare host name such as \
                  tsuburu.example.lan, without a scheme, path, wildcard or brackets \
                  (a non-ASCII name in its xn-- form)"
+            ),
+            NeverMatched::EmptyPort => write!(
+                f,
+                "`{entry}` ends in a colon with no port after it, so it can never match a \
+                 request's host; give the name alone, such as tsuburu.example.lan, or with \
+                 its port, such as tsuburu.example.lan:8443"
             ),
             NeverMatched::EmptyLabel => write!(
                 f,
@@ -596,7 +610,6 @@ mod tests {
         }
         assert_eq!(host_of("127.0.0.1:8420"), "127.0.0.1");
         assert_eq!(host_of("localhost"), "localhost");
-        assert!(AllowedHosts::parse(["tsuburu.lan:"]).is_err());
     }
 
     #[test]
@@ -677,6 +690,7 @@ mod tests {
             "\u{3064}\u{3076}\u{308b}.lan",
             "tsu buru.lan",
             "[tsuburu.lan]",
+            "[tsuburu.lan]:",
         ] {
             let err = AllowedHosts::parse(["ok.lan", entry]).unwrap_err();
             let text = err.to_string();
@@ -684,6 +698,18 @@ mod tests {
             assert!(text.contains("tsuburu.example.lan"), "{entry}: {text}");
         }
         assert!(AllowedHosts::parse(["xn--l8j5f.lan", "my_app", "tsuburu.lan."]).is_ok());
+    }
+
+    /// What the address bar shows never ends in a bare colon, so an entry that
+    /// does was cut short and is named as such.
+    #[test]
+    fn an_entry_with_a_colon_and_no_port_is_refused() {
+        for entry in ["tsuburu.lan:", "localhost:", "tsuburu.lan::"] {
+            let err = AllowedHosts::parse(["ok.lan", entry]).unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(entry), "{entry}: {text}");
+            assert!(text.contains("no port after it"), "{entry}: {text}");
+        }
     }
 
     /// `.tsuburu.lan` is how other tools say "and its subdomains"; here no
