@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the AltStore / SideStore source for one release's unsigned IPA.
 
-    tools/altstore-source.py --ipa dist/tsuburu-X.Y.Z-unsigned.ipa \\
+    python3 -I -B tools/altstore-source.py --ipa dist/tsuburu-X.Y.Z-unsigned.ipa \\
         --tag vX.Y.Z --repository owner/name --date 2026-12-24T00:00:00Z \\
         --output dist/altstore-source.json
 
@@ -15,7 +15,9 @@ Only the newest version is listed. AltStore offers the first entry of
 `versions` as the update, and older packages stay on their own releases.
 
 Stops (exit 1) on an IPA it cannot describe truthfully: one that is signed,
-whose version is not the tag's, or that is not one app.
+whose version is not the tag's, or that is not one app. Also stops on a
+date, tag or file name in another shape than the release workflow gives,
+since AltStore drops the whole source when one field does not decode.
 """
 import argparse
 import hashlib
@@ -24,6 +26,7 @@ import plistlib
 import re
 import sys
 import zipfile
+from xml.parsers.expat import ExpatError
 from pathlib import Path, PurePosixPath
 
 SOURCE_NAME = "tsuburu"
@@ -35,14 +38,21 @@ DESCRIPTION = (
 )
 ICON_PATH = "mobile/src-tauri/icons/icon.png"
 REPOSITORY_SHAPE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+# The shape `date -u +%Y-%m-%dT%H:%M:%SZ` writes, which AltStore decodes.
+DATE_SHAPE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+# Both go into URLs unescaped.
+TAG_SHAPE = re.compile(r"^v[0-9A-Za-z.+-]+$")
+IPA_NAME_SHAPE = re.compile(r"^[A-Za-z0-9._-]+\.ipa$")
 # AltStore reads every Info.plist key with this in its name as a privacy
 # permission (VerifyAppOperation.swift, before iOS 16; the iOS 16 pattern is
 # narrower). Listing a key the app does not ask for is no error there.
 PRIVACY_MARKER = "UsageDescription"
-# A signed bundle carries one of these. Its entitlements would then have to be
-# read from the signature, which this does not do, and an empty list would no
-# longer be true.
-SIGNATURE_ENTRIES = ("_CodeSignature/", "embedded.mobileprovision")
+# A signed bundle carries one of these, at any depth: AltStore also reads the
+# entitlements of app extensions, and a signed framework means the build was
+# not the unsigned one. Its entitlements would then have to be read from the
+# signature, which this does not do, and an empty list would no longer be true.
+SIGNATURE_FOLDER = "_CodeSignature"
+PROVISIONING_PROFILE = "embedded.mobileprovision"
 
 
 class SourceError(Exception):
@@ -63,9 +73,27 @@ def app_folder(names):
 
 def read_plist(ipa, name):
     try:
-        return plistlib.loads(ipa.read(name))
-    except (plistlib.InvalidFileException, ValueError) as error:
+        content = ipa.read(name)
+    except KeyError as error:
+        raise SourceError(f"the IPA has no {name}") from error
+    try:
+        info = plistlib.loads(content)
+    except (plistlib.InvalidFileException, ValueError, ExpatError) as error:
         raise SourceError(f"{name} is not a property list: {error}") from error
+    if not isinstance(info, dict):
+        raise SourceError(f"{name} is not a dictionary")
+    return info
+
+
+def is_signed(app, names):
+    """Says whether any bundle inside `app` carries a signature."""
+    for name in names:
+        if not name.startswith(app):
+            continue
+        parts = PurePosixPath(name).parts
+        if SIGNATURE_FOLDER in parts or parts[-1] == PROVISIONING_PROFILE:
+            return True
+    return False
 
 
 def required(info, key):
@@ -96,19 +124,22 @@ def build_source(ipa_path, *, tag, repository, date):
     `tag` on `repository` (owner/name) at `date` (ISO 8601).
 
     Raises SourceError when the IPA is signed, is not exactly one app, lacks
-    a version key, or carries a version other than the tag's.
+    a version key, or carries a version other than the tag's, and when the
+    date, tag or IPA file name has another shape than the workflow gives.
     """
     if not REPOSITORY_SHAPE.fullmatch(repository):
         raise SourceError(f"repository must be owner/name, not {repository!r}")
+    if not DATE_SHAPE.fullmatch(date):
+        raise SourceError(f"date must be YYYY-MM-DDTHH:MM:SSZ, not {date!r}")
+    if not TAG_SHAPE.fullmatch(tag):
+        raise SourceError(f"tag must be v followed by a version, not {tag!r}")
     ipa_path = Path(ipa_path)
+    if not IPA_NAME_SHAPE.fullmatch(ipa_path.name):
+        raise SourceError(f"the IPA file name {ipa_path.name!r} does not fit a URL")
     with zipfile.ZipFile(ipa_path) as ipa:
         names = ipa.namelist()
         app = app_folder(names)
-        if any(
-            name.startswith(app + entry)
-            for name in names
-            for entry in SIGNATURE_ENTRIES
-        ):
+        if is_signed(app, names):
             raise SourceError(
                 f"{app} is signed; its entitlements would have to be listed"
             )
@@ -177,14 +208,14 @@ def main(argv=None):
         source = build_source(
             args.ipa, tag=args.tag, repository=args.repository, date=args.date
         )
+        text = json.dumps(source, indent=2, ensure_ascii=False) + "\n"
+        if args.output is None:
+            sys.stdout.write(text)
+        else:
+            args.output.write_text(text, encoding="utf-8")
     except (SourceError, OSError, zipfile.BadZipFile) as error:
         print(f"altstore-source: {error}", file=sys.stderr)
         return 1
-    text = json.dumps(source, indent=2, ensure_ascii=False) + "\n"
-    if args.output is None:
-        sys.stdout.write(text)
-    else:
-        args.output.write_text(text, encoding="utf-8")
     return 0
 
 

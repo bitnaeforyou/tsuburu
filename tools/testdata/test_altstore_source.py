@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for tools/altstore-source.py on IPAs built here from fixture plists.
 
-    python3 -I tools/testdata/test_altstore_source.py
+    python3 -I -B tools/testdata/test_altstore_source.py
 
 Nothing reaches the network; every IPA is written to a temporary folder.
 """
@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import plistlib
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -16,6 +17,9 @@ from contextlib import redirect_stderr
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "altstore-source.py"
+# Bytecode beside the script would record its absolute path, and a stray
+# tools/__pycache__ is easy to commit.
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("altstore_source", SCRIPT)
 altstore_source = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(altstore_source)
@@ -167,6 +171,76 @@ class BuildSource(unittest.TestCase):
                         ipa, tag=TAG, repository=repository, date=DATE
                     )
 
+    def test_refuses_a_signed_app_extension(self):
+        for entry in ["_CodeSignature/CodeResources", "embedded.mobileprovision"]:
+            with self.subTest(entry=entry):
+                ipa = write_ipa(
+                    self.folder.name,
+                    BASE_INFO,
+                    {f"Payload/tsuburu.app/PlugIns/share.appex/{entry}": b"x"},
+                )
+                with self.assertRaisesRegex(altstore_source.SourceError, "signed"):
+                    build(ipa)
+
+    def test_refuses_a_signed_framework(self):
+        ipa = write_ipa(
+            self.folder.name,
+            BASE_INFO,
+            {
+                "Payload/tsuburu.app/Frameworks/x.framework/_CodeSignature/CodeResources": b"x"
+            },
+        )
+        with self.assertRaisesRegex(altstore_source.SourceError, "signed"):
+            build(ipa)
+
+    def test_refuses_a_malformed_info_plist(self):
+        path = Path(self.folder.name) / "tsuburu-1.2.3-unsigned.ipa"
+        with zipfile.ZipFile(path, "w") as ipa:
+            ipa.writestr(
+                "Payload/tsuburu.app/Info.plist", b"<?xml version='1.0'?><plist><dict>"
+            )
+        with self.assertRaisesRegex(altstore_source.SourceError, "property list"):
+            build(path)
+
+    def test_refuses_an_app_without_an_info_plist(self):
+        path = Path(self.folder.name) / "tsuburu-1.2.3-unsigned.ipa"
+        with zipfile.ZipFile(path, "w") as ipa:
+            ipa.writestr("Payload/tsuburu.app/tsuburu", b"\0")
+        with self.assertRaisesRegex(altstore_source.SourceError, "Info.plist"):
+            build(path)
+
+    def test_refuses_an_info_plist_that_is_not_a_dictionary(self):
+        path = Path(self.folder.name) / "tsuburu-1.2.3-unsigned.ipa"
+        with zipfile.ZipFile(path, "w") as ipa:
+            ipa.writestr("Payload/tsuburu.app/Info.plist", plistlib.dumps(["a"]))
+        with self.assertRaisesRegex(altstore_source.SourceError, "dictionary"):
+            build(path)
+
+    def test_refuses_a_date_in_another_shape(self):
+        ipa = write_ipa(self.folder.name, BASE_INFO)
+        for date in ["2026-12-24", "2026-12-24T00:00:00+09:00", "yesterday"]:
+            with self.subTest(date=date):
+                with self.assertRaisesRegex(altstore_source.SourceError, "date"):
+                    altstore_source.build_source(
+                        ipa, tag=TAG, repository=REPOSITORY, date=date
+                    )
+
+    def test_refuses_a_tag_in_another_shape(self):
+        ipa = write_ipa(self.folder.name, BASE_INFO)
+        for tag in ["1.2.3", "v1.2.3#x", "v1.2%33", "v1.2.3/x"]:
+            with self.subTest(tag=tag):
+                with self.assertRaisesRegex(altstore_source.SourceError, "tag"):
+                    build(ipa, tag=tag)
+
+    def test_refuses_an_ipa_file_name_in_another_shape(self):
+        ipa = write_ipa(self.folder.name, BASE_INFO)
+        for name in ["tsuburu 1.2.3.ipa", "tsuburu#1.ipa", "tsuburu.zip"]:
+            with self.subTest(name=name):
+                renamed = ipa.rename(Path(self.folder.name) / name)
+                with self.assertRaisesRegex(altstore_source.SourceError, "file name"):
+                    build(renamed)
+                ipa = renamed.rename(ipa)
+
 
 class CommandLine(unittest.TestCase):
     def test_writes_the_file_and_fails_cleanly(self):
@@ -197,6 +271,12 @@ class CommandLine(unittest.TestCase):
                     altstore_source.main(args[:3] + ["v9.9.9"] + args[4:]), 1
                 )
             self.assertIn("9.9.9", stderr.getvalue())
+
+            stderr = io.StringIO()
+            unwritable = Path(folder) / "missing" / "altstore-source.json"
+            with redirect_stderr(stderr):
+                self.assertEqual(altstore_source.main(args[:-1] + [str(unwritable)]), 1)
+            self.assertTrue(stderr.getvalue().startswith("altstore-source: "))
 
 
 if __name__ == "__main__":
