@@ -62,7 +62,7 @@ press ctrl+c to stop
 
 | 쓰는 컴퓨터 | [최신 릴리스](../../releases/latest)에서 받을 것 | 그다음 |
 | :-- | :-- | :-- |
-| Windows | `…windows-msvc.zip` | **tsuburu.exe** 더블클릭 |
+| Windows | `…windows-msvc.zip` | 마우스 오른쪽 버튼 › *모두 압축 풀기*를 먼저 하고, 풀린 폴더에서 **tsuburu.exe** 더블클릭 |
 | Mac, M1 이상 | `…aarch64-apple-darwin.zip` | **Start tsuburu.command** 더블클릭 |
 | Mac, 인텔 | `…x86_64-apple-darwin.zip` | **Start tsuburu.command** 더블클릭 |
 | Linux | `…linux-gnu.tar.gz` | **start.sh** 실행 |
@@ -87,6 +87,8 @@ GitHub에서 빌드한 파일은 각각 GitHub에 있는 이 프로젝트의 릴
 - **Windows** — 파란 *Windows의 PC 보호* 창이 뜹니다. *추가 정보* → *실행*.
 
   <img src="docs/images/install-windows-ko.gif" width="480" alt="Windows: 추가 정보, 실행">
+
+  그러면 tsuburu가 검은 콘솔 창에서 돌고, 창에도 그렇게 적힙니다. 창은 열어 두세요. 창을 닫거나 설정의 *tsuburu 끄기*를 누르면 tsuburu가 꺼집니다.
 - **macOS 15 이상** — *“Start tsuburu.command”이(가) 열리지 않음*이 뜹니다.
   *완료*를 누르고 *시스템 설정 › 개인정보 보호 및 보안*을 연 뒤, 아래 *보안*
   항목에서 tsuburu 옆의 *그래도 열기*를 누르고 암호를 입력하세요. 이 버튼은
@@ -96,6 +98,8 @@ GitHub에서 빌드한 파일은 각각 GitHub에 있는 이 프로젝트의 릴
   과정은 한 번뿐입니다.
 
   <img src="docs/images/install-macos-ko.gif" width="480" alt="macOS: 완료, 시스템 설정, 개인정보 보호 및 보안, 그래도 열기">
+
+  그러면 tsuburu가 터미널 창에서 돌고, 창에도 그렇게 적힙니다. 창은 열어 두세요. 창을 닫거나 설정의 *tsuburu 끄기*를 누르면 tsuburu가 꺼집니다.
 - **Linux** — 경고가 없습니다. 파일 관리자가 `start.sh`를 실행하지 못하면
   그 폴더에서 터미널을 열고 `./start.sh`를 입력하세요.
 - **Android** — 브라우저가 유해한 파일일 수 있다고 하면 그래도 받고 여세요.
@@ -565,12 +569,6 @@ tesseract는 7개를 찾았습니다. 매칭에는 충분하지만 — 한글 �
 보입니다. `Start tsuburu.command`를 다시 더블클릭하고 *완료*를 누른 뒤 곧바로
 *시스템 설정 › 개인정보 보호 및 보안*으로 가세요. 마우스 오른쪽 버튼 › *열기*는
 macOS 14 이하에서만 됩니다.
-
-<a id="faq-avif"></a>
-
-**Windows: AV1이나 AVIF 확장을 깔아야 하나요?** 아니요. hitomi는 쪽을 AVIF로
-줍니다. 화면에는 브라우저가 직접 보여주고, 대사 인식용으로는 tsuburu가 Windows에
-맡기지 않고 자체 디코더로 풉니다. Windows는 확장 없이는 그걸 못 읽습니다.
 
 <a id="faq-port"></a>
 

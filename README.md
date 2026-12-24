@@ -64,7 +64,7 @@ and a `START-HERE.txt` that says the same thing in two languages.
 
 | Your computer | Download from [the latest release](../../releases/latest) | Then |
 | :-- | :-- | :-- |
-| Windows | `…windows-msvc.zip` | double-click **tsuburu.exe** |
+| Windows | `…windows-msvc.zip` | right-click it, *Extract All* first, then double-click **tsuburu.exe** in the extracted folder |
 | Mac, M1 and later | `…aarch64-apple-darwin.zip` | double-click **Start tsuburu.command** |
 | Mac, Intel | `…x86_64-apple-darwin.zip` | double-click **Start tsuburu.command** |
 | Linux | `…linux-gnu.tar.gz` | run **start.sh** |
@@ -91,6 +91,8 @@ of them warns once, the first time only:
   then *Run anyway*.
 
   <img src="docs/images/install-windows-en.gif" width="480" alt="Windows: More info, then Run anyway">
+
+  tsuburu then runs in a black console window that says so. Leave it open: closing it quits tsuburu, as does *Quit tsuburu* in Settings.
 - **macOS 15 and later** — *“Start tsuburu.command” Not Opened*. Click *Done*,
   open *System Settings › Privacy & Security*, scroll to *Security* and click
   *Open Anyway* beside the message about tsuburu, then confirm with your
@@ -100,6 +102,8 @@ of them warns once, the first time only:
   clears the quarantine flag the browser adds, so this happens once.
 
   <img src="docs/images/install-macos-en.gif" width="480" alt="macOS: Done, then System Settings, Privacy and Security, Open Anyway">
+
+  tsuburu then runs in a Terminal window that says so. Leave it open: closing it quits tsuburu, as does *Quit tsuburu* in Settings.
 - **Linux** — nothing warns. If your file manager will not run `start.sh`,
   open a terminal in the folder and type `./start.sh`.
 - **Android** — the browser may say the file might be harmful; download it
@@ -590,13 +594,6 @@ words. A work is read in its own language.
 hour after macOS blocked the file. Double-click `Start tsuburu.command` again,
 click *Done*, and go straight back to *System Settings › Privacy & Security*.
 Right-click › *Open* works on macOS 14 and earlier only.
-
-<a id="faq-avif"></a>
-
-**Windows: do I need the AV1 or AVIF extension?** No. hitomi serves its pages
-as AVIF. The browser shows them itself, and for dialogue recognition tsuburu
-decodes them with its own decoder rather than asking Windows, which could not
-read them without the extension.
 
 <a id="faq-port"></a>
 
