@@ -993,3 +993,27 @@ pub async fn check_pack(State(state): State<Arc<AppState>>) -> Result<Json<PackC
         },
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::EmbedderSettings;
+
+    /// A saved embedding server as the dialogue index's `meta` table holds it.
+    const SAVED: &str = r#"{"url":"http://127.0.0.1:8080","model":"Qwen3-Embedding-4B"}"#;
+
+    fn saved() -> EmbedderSettings {
+        EmbedderSettings { url: "http://127.0.0.1:8080".into(), model: "Qwen3-Embedding-4B".into() }
+    }
+
+    #[test]
+    fn a_saved_server_is_written_in_the_format_the_index_holds() {
+        assert_eq!(serde_json::to_string(&saved()).unwrap(), SAVED);
+    }
+
+    #[test]
+    fn a_server_saved_today_reads_back_as_the_same_server() {
+        let read: EmbedderSettings = serde_json::from_str(SAVED).unwrap();
+        let want = saved();
+        assert_eq!((read.url, read.model), (want.url, want.model));
+    }
+}

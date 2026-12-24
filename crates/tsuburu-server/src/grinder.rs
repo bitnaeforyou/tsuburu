@@ -747,4 +747,36 @@ mod tests {
     fn default_settings_are_off() {
         assert!(!GrinderSettings::default().enabled);
     }
+
+    /// The sweep's settings as the dialogue index's `meta` table holds them.
+    const DEFAULT_SETTINGS: &str = r#"{"enabled":false,"language":"korean","kinds":["doujinshi","manga"],"bytes_per_second":3145728,"reindex_imported":false,"read_indexing":true}"#;
+
+    #[test]
+    fn settings_are_written_in_the_format_the_index_holds() {
+        assert_eq!(serde_json::to_string(&GrinderSettings::default()).unwrap(), DEFAULT_SETTINGS);
+    }
+
+    #[test]
+    fn settings_written_today_read_back_as_the_same_settings() {
+        let read: GrinderSettings = serde_json::from_str(DEFAULT_SETTINGS).unwrap();
+        assert_eq!(read, GrinderSettings::default());
+    }
+
+    #[test]
+    fn settings_written_before_the_two_later_switches_read_as_their_defaults() {
+        let old =
+            r#"{"enabled":true,"language":"japanese","kinds":["manga"],"bytes_per_second":1024}"#;
+        let read: GrinderSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            read,
+            GrinderSettings {
+                enabled: true,
+                language: "japanese".into(),
+                kinds: vec!["manga".into()],
+                bytes_per_second: 1024,
+                reindex_imported: false,
+                read_indexing: true,
+            }
+        );
+    }
 }

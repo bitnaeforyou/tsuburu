@@ -766,7 +766,50 @@ mod said_tests {
 
 #[cfg(test)]
 mod card_tests {
-    use super::named;
+    use super::{Card, Remembered, named};
+
+    /// A card as the library's `cards` table holds it inside [`Remembered`].
+    const KEPT_CARD: &str = r#"{"at":1700000000,"card":{"id":7,"title":"A title","kind":"manga","language":"korean","pages":12,"artists":["someone"],"groups":[],"tags":["female:glasses"],"thumbnail":"/tn/abc.avif"}}"#;
+
+    fn card() -> Card {
+        Card {
+            id: 7,
+            title: Some("A title".into()),
+            kind: Some("manga".into()),
+            language: Some("korean".into()),
+            pages: 12,
+            artists: vec!["someone".into()],
+            groups: Vec::new(),
+            tags: vec!["female:glasses".into()],
+            thumbnail: Some("/tn/abc.avif".into()),
+            listed: None,
+        }
+    }
+
+    #[test]
+    fn a_kept_card_is_written_in_the_format_the_cache_holds() {
+        let kept = Remembered { at: 1_700_000_000, card: card() };
+        assert_eq!(serde_json::to_string(&kept).unwrap(), KEPT_CARD);
+    }
+
+    #[test]
+    fn a_kept_card_written_today_reads_back_as_the_same_card() {
+        let kept: Remembered = serde_json::from_str(KEPT_CARD).unwrap();
+        assert_eq!(kept.at, 1_700_000_000);
+        let (read, want) = (kept.card, card());
+        assert_eq!((read.id, read.pages, read.listed), (want.id, want.pages, want.listed));
+        assert_eq!((read.title, read.kind, read.language), (want.title, want.kind, want.language));
+        assert_eq!((read.artists, read.groups, read.tags), (want.artists, want.groups, want.tags));
+        assert_eq!(read.thumbnail, want.thumbnail);
+    }
+
+    #[test]
+    fn whether_a_card_is_listed_is_written_only_once_it_is_known() {
+        let listed = Card { listed: Some(false), ..card() };
+        let written = serde_json::to_value(&listed).unwrap();
+        assert_eq!(written["listed"], false);
+        assert!(serde_json::to_value(card()).unwrap().get("listed").is_none());
+    }
 
     #[test]
     fn keeps_the_names_and_drops_what_is_not_one() {
