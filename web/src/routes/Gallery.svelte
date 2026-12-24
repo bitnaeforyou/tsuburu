@@ -279,7 +279,7 @@
 </script>
 
 <header class:bare class:tucked class:reading>
-  <button onclick={back}>&larr; <span class="word">{t('gallery.back')}</span></button>
+  <button onclick={back} title={t('gallery.back')}>&larr; <span class="word">{t('gallery.back')}</span></button>
   {#if reading}
     <!-- While the pages have the screen, the bar is the only thing left
          saying which work they belong to. -->
@@ -293,12 +293,13 @@
       class:on={favorited}
       onclick={() => library.toggle(id, summary())}
       aria-pressed={favorited}
+      title={favorited ? t('gallery.saved') : t('gallery.save')}
     >
       {favorited ? '★' : '☆'} <span class="word">{favorited ? t('gallery.saved') : t('gallery.save')}</span>
     </button>
   {/if}
   {#if gallery && reading}
-    <button onclick={() => (location.hash = toGallery(id))}>{t('gallery.info')}</button>
+    <button class="info" onclick={() => (location.hash = toGallery(id))} title={t('gallery.info')}>{t('gallery.info')}</button>
     <span class="counter">{current + 1} / {gallery.pages.length}</span>
   {/if}
   <LocalePicker />
@@ -551,6 +552,15 @@
   .counter {
     flex-shrink: 0;
     white-space: nowrap;
+  }
+  /* When even a title of no width leaves too little room (a page count in
+     the thousands at 320px, or a larger default font size), the info button
+     is cut short next; its tooltip and its name keep the whole word. */
+  header > button.info {
+    flex-shrink: 1;
+    min-inline-size: 2.75rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .star.on {
@@ -820,8 +830,13 @@
       clip-path: inset(50%);
       white-space: nowrap;
     }
+    header.reading {
+      gap: 0.375rem;
+    }
     header.reading > button {
       min-inline-size: 2.75rem;
+      min-block-size: 2.75rem;
+      padding-inline: 0.6rem;
     }
     header h1 {
       font-size: var(--text-sm);
