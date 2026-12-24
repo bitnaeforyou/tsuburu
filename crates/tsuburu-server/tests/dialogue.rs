@@ -1157,16 +1157,15 @@ impl tsuburu_ocr::Ocr for CountingReader {
     }
 }
 
-/// A store that cannot record a gallery's result is asked again only after
-/// a pause, so the same gallery is not downloaded over and over. This covers
-/// the wait only, not recovery: redb refuses every write after an I/O error
-/// until the database is reopened, so freeing the disk would not let the
-/// next round succeed on the same handle. The engine
-/// is asked twice per gallery taken (once by the sweep, once for the
-/// gallery) and once more each time round, so its count shows how often the
-/// sweep went round.
+/// A store that could not record a gallery's result stops the sweep, and
+/// Settings is told to start tsuburu again. redb refuses every write after
+/// an I/O error until the database is reopened, so going round again on the
+/// same handle would download the same gallery for nothing. The engine is
+/// asked twice per gallery taken (once by the sweep, once for the gallery)
+/// and once more each time round, so its count shows whether the sweep went
+/// round again.
 #[tokio::test(start_paused = true)]
-async fn the_sweep_pauses_after_the_store_failed_to_record_a_gallery() {
+async fn the_sweep_stops_after_the_store_failed_to_record_a_gallery() {
     let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let disk =
         FillingDisk { inner: redb::backends::InMemoryBackend::new(), full: Arc::clone(&full) };
@@ -1193,13 +1192,12 @@ async fn the_sweep_pauses_after_the_store_failed_to_record_a_gallery() {
         assert!(real.elapsed().as_secs() < 30, "the gallery was never taken up");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    let said = grinder.status().await.last_error.expect("the store failure is shown");
+    tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+    let status = grinder.status().await;
+    let said = status.last_error.expect("the store failure is shown");
     assert!(said.contains("could not record failure for 46"), "{said}");
-    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "went round without a pause");
-
-    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-    assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 2, "never asked again");
+    assert!(said.contains("restart tsuburu"), "{said}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "went round again");
 
     grinder.shutdown();
     sweep.abort();

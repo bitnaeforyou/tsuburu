@@ -580,6 +580,29 @@ describe('the work being indexed', () => {
     },
   })
 
+  // The store refuses every later write once one failed, so the sweep stops
+  // and the reader is told what brings it back, in their own language.
+  test('says to start tsuburu again once the index could not be saved', async () => {
+    const stopped = indexingStatus('A placeholder title')
+    indexing.status = {
+      ...stopped,
+      status: {
+        ...stopped.status,
+        running: false,
+        current: null,
+        needs_restart: true,
+        last_error: 'could not store gallery 1: disk full',
+      },
+    }
+    try {
+      const screen = render(Settings)
+      await settle()
+      expect(screen.getByText(t('dialogue.restartToIndex'))).toBeInTheDocument()
+    } finally {
+      indexing.status = null
+    }
+  })
+
   // A block body loses its leading whitespace, so the separator before the
   // title has to stay in an expression for the line to read as it did.
   test.each(['en', 'ko', 'ja'] as const)('keeps the spaced dash before the title in %s', async (locale) => {

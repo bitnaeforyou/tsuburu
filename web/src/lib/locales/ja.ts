@@ -372,6 +372,7 @@ export const ja: Messages = {
   'dialogue.off': '索引は止まっています。開始するまで何も取得しません。',
   'dialogue.queued': '待ち {queue} · 失敗 {failed}',
   'dialogue.lastProblem': '直近の問題: {error}',
+  'dialogue.restartToIndex': '索引を保存できなかったため、索引を止めました。tsuburu を開き直すと続きから再開します。',
   'dialogue.types': '種類:',
   'dialogue.readIndexing': '開いたページを認識する',
   'downloads.biggest': '容量の大きい順',

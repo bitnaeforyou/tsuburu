@@ -27,9 +27,9 @@ use tsuburu_ocr::{Ocr, OcrError, reading_order};
 /// minute and a half and the queued gallery loses nothing.
 const HOLD_RECHECK: Duration = Duration::from_secs(30);
 
-/// How long the sweep waits after the dialogue store failed it, before it
-/// asks the store again. A full or broken disk fails every gallery the same
-/// way, so going on at once would download the same gallery in a loop.
+/// How long the sweep waits after the dialogue store could not give it the
+/// next gallery, before it asks again. A full or broken disk fails every
+/// gallery the same way, so going on at once would ask in a loop.
 const STORE_RETRY: Duration = Duration::from_secs(10);
 
 /// Vision saturates the Neural Engine; more than this just queues.
@@ -112,6 +112,10 @@ pub struct GrinderStatus {
     pub pages_per_second: f32,
     pub last_error: Option<String>,
     pub galleries_this_session: u64,
+    /// The store could not record a gallery, so the sweep has stopped until
+    /// tsuburu is started again. redb refuses every write on a handle after
+    /// one failed, and only a new process opens a new one.
+    pub needs_restart: bool,
 }
 
 /// Messages already logged, so one that every page of a work would repeat
@@ -161,17 +165,16 @@ pub enum Processed {
     /// Left queued: the sweep language has no recognition data here.
     Held,
     /// Left queued because the store could not record the result, done or
-    /// failed. The sweep waits [`STORE_RETRY`] before the next gallery, which
-    /// is most likely this one again.
+    /// failed. The sweep stops: every later write on the same store would be
+    /// refused too, so going on would only download galleries for nothing.
     NotStored,
 }
 
 /// How long the sweep waits after one gallery before it takes the next.
 fn pause_after(processed: Processed) -> Option<Duration> {
     match processed {
-        Processed::Indexed | Processed::Failed => None,
+        Processed::Indexed | Processed::Failed | Processed::NotStored => None,
         Processed::Held => Some(HOLD_RECHECK),
-        Processed::NotStored => Some(STORE_RETRY),
     }
 }
 
@@ -557,6 +560,11 @@ impl Grinder {
     /// Runs until shutdown. Idles cheaply while disabled.
     pub async fn run(self: Arc<Self>) {
         while !self.stop.load(Ordering::Relaxed) {
+            if self.status.read().await.needs_restart {
+                self.status.write().await.running = false;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
             if !self.settings.read().await.enabled {
                 self.status.write().await.running = false;
                 // Stopping is what the hold message asks for, so it goes.
@@ -699,6 +707,15 @@ impl Grinder {
         Ok(ocr)
     }
 
+    /// Stops the sweep after the store refused a write, and says why.
+    async fn stop_for_restart(&self, message: String) {
+        let message = format!("{message}; indexing stopped, restart tsuburu to go on");
+        tracing::warn!("{message}");
+        let mut status = self.status.write().await;
+        status.last_error = Some(message);
+        status.needs_restart = true;
+    }
+
     async fn note_error(&self, message: String) {
         tracing::warn!("{message}");
         self.status.write().await.last_error = Some(message);
@@ -730,7 +747,7 @@ impl Grinder {
             Ok(pages) => {
                 let count = pages.len() as u64;
                 if let Err(err) = self.store.complete(id, &pages) {
-                    self.note_error(format!("could not store gallery {id}: {err}")).await;
+                    self.stop_for_restart(format!("could not store gallery {id}: {err}")).await;
                     Processed::NotStored
                 } else {
                     self.pages_done.fetch_add(count, Ordering::Relaxed);
@@ -754,8 +771,10 @@ impl Grinder {
                 Setback::Fail { reason, status } => {
                     tracing::warn!(id, err = %reason, "gallery failed");
                     if let Err(store_err) = self.store.fail(id, &reason) {
-                        self.note_error(format!("could not record failure for {id}: {store_err}"))
-                            .await;
+                        self.stop_for_restart(format!(
+                            "could not record failure for {id}: {store_err}"
+                        ))
+                        .await;
                         Processed::NotStored
                     } else {
                         self.status.write().await.last_error = Some(status);
@@ -1001,11 +1020,11 @@ mod tests {
 
     /// A reader paging through a work in a language with no recognition data
     /// hears about it once, not once a page.
-    /// A store that cannot record a gallery is asked again after a pause,
-    /// not at once with the same gallery downloaded again.
+    /// A held gallery is asked about again after a pause; a store that could
+    /// not record one stops the sweep instead, so it needs no pause.
     #[test]
-    fn the_sweep_waits_before_asking_a_failing_store_again() {
-        assert_eq!(pause_after(Processed::NotStored), Some(Duration::from_secs(10)));
+    fn only_a_held_gallery_waits_before_the_next() {
+        assert_eq!(pause_after(Processed::NotStored), None);
         assert_eq!(pause_after(Processed::Held), Some(HOLD_RECHECK));
         assert_eq!(pause_after(Processed::Indexed), None);
         assert_eq!(pause_after(Processed::Failed), None);

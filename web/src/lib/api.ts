@@ -365,6 +365,9 @@ export type GrinderStatus = {
   pages_per_second: number
   last_error: string | null
   galleries_this_session: number
+  /// The store refused a write, so the sweep has stopped until tsuburu is
+  /// started again.
+  needs_restart: boolean
 }
 
 export type Counts = { pending: number; done: number; failed: number }

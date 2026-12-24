@@ -372,6 +372,7 @@ export const ko: Messages = {
   'dialogue.off': '색인이 꺼져 있습니다. 시작하기 전에는 아무것도 받지 않습니다.',
   'dialogue.queued': '대기 {queue} · 실패 {failed}',
   'dialogue.lastProblem': '마지막 문제: {error}',
+  'dialogue.restartToIndex': '색인을 저장하지 못해 색인을 멈췄습니다. tsuburu를 다시 켜면 이어서 합니다.',
   'dialogue.types': '종류:',
   'dialogue.readIndexing': '내가 열어본 페이지 인식하기',
   'downloads.biggest': '용량 큰 순',

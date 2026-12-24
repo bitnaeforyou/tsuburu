@@ -725,7 +725,9 @@
       </div>
       {#if running}
         <p class="muted small">
-          {#if running.running && running.current}
+          {#if running.needs_restart}
+            {t('dialogue.restartToIndex')}
+          {:else if running.running && running.current}
             {t('dialogue.indexingNow', { id: running.current })}{#if running.current_title}{' — '}<span class="content-lang" lang={contentTag(running.current_title)}>{running.current_title}</span>{/if}
             · {t('dialogue.rate', { rate: running.pages_per_second.toFixed(1) })}
             · {t('dialogue.thisSession', { n: running.galleries_this_session })}

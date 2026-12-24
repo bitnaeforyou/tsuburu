@@ -373,6 +373,7 @@ export const en = {
   'dialogue.off': 'Indexing is off. Nothing is downloaded until you start it.',
   'dialogue.queued': 'queue {queue} · failed {failed}',
   'dialogue.lastProblem': 'Last problem: {error}',
+  'dialogue.restartToIndex': 'The index could not be saved, so indexing has stopped. Start tsuburu again to go on.',
   'dialogue.types': 'Types:',
   'dialogue.readIndexing': 'Read the pages I look at',
   'downloads.biggest': 'Largest first',
