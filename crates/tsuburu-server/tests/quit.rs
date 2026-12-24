@@ -80,6 +80,25 @@ async fn a_server_on_a_network_cannot_be_quit_from_a_page() {
     assert!(!was_asked(&state, NOT_GIVEN).await);
 }
 
+/// Where the server in these tests is opened.
+const HOST: &str = "127.0.0.1:8420";
+
+/// Sends `method /api/quit` to a server on 127.0.0.1:8420 with `headers`
+/// and `body`, and answers the status.
+async fn quit_request(
+    app: &Router,
+    method: Method,
+    headers: &[(&str, &str)],
+    body: &'static str,
+) -> StatusCode {
+    let mut request = Request::builder().method(method).uri("/api/quit").header("host", HOST);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request.body(Body::from(body)).unwrap();
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
 #[tokio::test]
 async fn another_page_cannot_quit_it() {
     let fixture = Fixture::new().await;
@@ -87,16 +106,40 @@ async fn another_page_cannot_quit_it() {
     state.quit.offer();
     let app = serve(&state, Reach::ThisMachine);
 
-    for (name, value) in [("sec-fetch-site", "cross-site"), ("origin", "http://evil.example")] {
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/api/quit")
-            .header("host", "127.0.0.1:8420")
-            .header(name, value)
-            .body(Body::empty())
-            .unwrap();
-        let status = app.clone().oneshot(request).await.unwrap().status();
-        assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {value}");
+    let cross_site: [&[(&str, &str)]; 4] = [
+        &[("sec-fetch-site", "cross-site")],
+        &[("origin", "http://evil.example")],
+        &[("origin", "http://evil.example"), ("content-type", "text/plain")],
+        // A browser that sends both is judged by what it says about the site,
+        // so an origin copied from this server does not help.
+        &[("sec-fetch-site", "cross-site"), ("origin", "http://127.0.0.1:8420")],
+    ];
+    for headers in cross_site {
+        let status = quit_request(&app, Method::POST, headers, "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}");
+    }
+    assert!(!was_asked(&state, NOT_GIVEN).await);
+}
+
+#[tokio::test]
+async fn a_page_that_hides_where_it_is_cannot_quit_it() {
+    // `Origin: null` comes from a sandboxed frame or a form under
+    // `no-referrer`, which any site can arrange; with a body a browser sends
+    // to another origin without asking first, it is somebody else's page.
+    let fixture = Fixture::new().await;
+    let state = Arc::new(fixture.bare());
+    state.quit.offer();
+    let app = serve(&state, Reach::ThisMachine);
+
+    let unasked: [(&[(&str, &str)], &str); 4] = [
+        (&[("origin", "null")], ""),
+        (&[("origin", "null"), ("content-type", "text/plain")], "quit"),
+        (&[("origin", "null"), ("content-type", "text/plain;charset=UTF-8")], ""),
+        (&[("origin", "null"), ("content-type", "application/x-www-form-urlencoded")], "a=b"),
+    ];
+    for (headers, body) in unasked {
+        let status = quit_request(&app, Method::POST, headers, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?} {body:?}");
     }
     assert!(!was_asked(&state, NOT_GIVEN).await);
 }
@@ -113,4 +156,20 @@ async fn a_read_never_quits_it() {
         assert_eq!(reply.status, StatusCode::OK, "{method}");
     }
     assert!(!was_asked(&state, NOT_GIVEN).await);
+}
+
+#[tokio::test]
+async fn a_read_from_its_own_page_never_quits_it() {
+    let fixture = Fixture::new().await;
+    let state = Arc::new(fixture.bare());
+    state.quit.offer();
+    let app = serve(&state, Reach::ThisMachine);
+
+    let own_page: &[(&str, &str)] =
+        &[("sec-fetch-site", "same-origin"), ("origin", "http://127.0.0.1:8420")];
+    for method in [Method::GET, Method::HEAD] {
+        let status = quit_request(&app, method.clone(), own_page, "").await;
+        assert_eq!(status, StatusCode::OK, "{method}");
+    }
+    assert!(!was_asked(&state, NOT_GIVEN).await, "a read from Settings asked to quit");
 }
