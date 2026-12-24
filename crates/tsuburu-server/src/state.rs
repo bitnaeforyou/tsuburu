@@ -76,6 +76,9 @@ pub struct AppState {
     /// Which works hitomi still lists. A work it has stopped listing keeps
     /// its pages, and is the kind worth keeping a copy of.
     pub listing: Arc<crate::listed::Listing>,
+    /// Quitting from Settings. Not offered unless the program that started
+    /// the server offers it.
+    pub quit: crate::quit::Quit,
     version: RwLock<Option<Cached<String>>>,
     gg: RwLock<Option<Cached<Arc<GgMap>>>>,
     /// 갤러리 메타 JSON은 최대 200 KB를 넘기도 한다. 카드 한 장으로 줄여
@@ -130,6 +133,7 @@ impl AppState {
             updater: tsuburu_update::Updater::new(),
             corpus: crate::corpus::Corpus::new(),
             listing: Default::default(),
+            quit: Default::default(),
             version: RwLock::new(None),
             gg: RwLock::new(None),
             cards: Cache::new(4096),

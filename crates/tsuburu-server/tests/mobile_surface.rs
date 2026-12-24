@@ -58,6 +58,10 @@ fn what_the_cli_names_still_compiles() {
         };
         tsuburu_update::sweep();
         state.updater.check_at_start();
+        if reach == Reach::ThisMachine {
+            state.quit.offer();
+        }
+        let _quit = state.quit.asked();
         let app = router_with_allowed_hosts(Arc::clone(&state), reach, allowed_hosts.clone());
         if reach == Reach::Network || reach == Reach::ThisMachine {
             let _names: Vec<&str> = allowed_hosts.iter().collect();
