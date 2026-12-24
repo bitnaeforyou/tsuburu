@@ -48,11 +48,11 @@ function read(): Partial<Stored> {
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed !== 'object' || parsed === null) return {}
     const fields = parsed as Record<string, unknown>
-    const chosen: Partial<Stored> = {}
-    if (typeof fields.language === 'string') chosen.language = fields.language
-    if (typeof fields.kind === 'string') chosen.kind = fields.kind
-    if (isOrder(fields.order)) chosen.order = fields.order
-    return chosen
+    const found: Partial<Stored> = {}
+    if (typeof fields.language === 'string') found.language = fields.language
+    if (typeof fields.kind === 'string') found.kind = fields.kind
+    if (isOrder(fields.order)) found.order = fields.order
+    return found
   } catch {
     return {}
   }
