@@ -208,12 +208,19 @@ impl Encoded {
 /// What a job ended with; written with its queue removal in one commit.
 struct Outcome<'a> {
     status: Status,
-    text: Option<&'a Encoded>,
-    pages: u32,
-    lines: u32,
+    /// `None` keeps the text already stored, and the size and source the
+    /// record gave it.
+    text: Option<NewText<'a>>,
     error: Option<&'a str>,
     source: Option<&'a str>,
     from_reading: bool,
+}
+
+/// Text a write stores, with the size its record gives it.
+struct NewText<'a> {
+    encoded: &'a Encoded,
+    pages: u32,
+    lines: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -317,6 +324,15 @@ impl FoundJob {
             Self::Missing => false,
             Self::Unreadable => true,
             Self::Record(job) => job.from_reading,
+        }
+    }
+
+    /// Text with no record beside it says nothing of where it came from, so
+    /// a write over it takes it as an unreadable record: the reader's.
+    fn beside_text(self, has_text: bool) -> Self {
+        match self {
+            Self::Missing if has_text => Self::Unreadable,
+            found => found,
         }
     }
 }
@@ -724,14 +740,17 @@ impl DialogueStore {
     // --- queue ---
 
     /// Adds galleries to the queue. Finished ones are skipped; a pending one
-    /// is promoted if the new priority is higher, never demoted.
+    /// is promoted if the new priority is higher. No work is ever demoted:
+    /// a failed one is retried at the higher of its old and the new
+    /// priority.
     pub fn enqueue(&self, ids: &[i32], priority: Priority) -> Result<usize, DialogueError> {
         self.enqueue_with(ids, priority, false)
     }
 
     /// `force` re-queues galleries that are already done, so text imported
     /// from elsewhere can be recognised again locally. Their stored text
-    /// stays searchable until the new pass replaces it.
+    /// stays searchable until the new pass replaces it, and they keep a
+    /// higher priority they had.
     pub fn enqueue_with(
         &self,
         ids: &[i32],
@@ -744,33 +763,40 @@ impl DialogueStore {
         {
             let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
             let mut queue = tx.open_table(QUEUE).map_err(db_err)?;
+            let texts = tx.open_table(TEXT).map_err(db_err)?;
             for &id in ids {
-                let found = readable_job(&jobs, &mut queue, id)?;
-                match found.record() {
+                let has_text = texts.get(id).map_err(db_err)?.is_some();
+                let found = readable_job(&jobs, &mut queue, id)?.beside_text(has_text);
+                let priority = match found.record() {
                     Some(job) if job.status == Status::Done && !force => continue,
-                    // Done jobs hold no queue key; nothing to remove.
-                    Some(job) if job.status == Status::Done => {}
                     Some(job) if job.status == Status::Pending && job.priority >= priority => {
                         continue;
                     }
                     Some(job) => {
-                        // Promote (or retry a failure) by replacing the queue key.
+                        // A done job holds no queue key, so this removes
+                        // nothing for one.
                         queue.remove((job.priority.key(), job.added_at, id)).map_err(db_err)?;
+                        // The refill retries failures and re-indexes imports
+                        // at the sweep's priority; a hunt or a work queued
+                        // from history stays the reader's through either.
+                        job.priority.max(priority)
                     }
-                    None => {}
-                }
+                    None => priority,
+                };
                 // The share export and "delete what I read" go by these, and
                 // the text stays while the work waits, so it keeps saying
-                // where it came from until a new pass replaces it.
+                // where it came from, and how much of it there is, until a
+                // new pass replaces it.
+                let kept = found.record();
                 let record = JobRecord {
                     status: Status::Pending,
                     priority,
                     added_at: now,
                     finished_at: None,
-                    pages: 0,
-                    lines: 0,
+                    pages: kept.map_or(0, |job| job.pages),
+                    lines: kept.map_or(0, |job| job.lines),
                     error: None,
-                    source: found.record().and_then(|job| job.source.clone()),
+                    source: kept.and_then(|job| job.source.clone()),
                     from_reading: found.counts_as_read(),
                 };
                 jobs.insert(id, serde_json::to_string(&record)?.as_str()).map_err(db_err)?;
@@ -812,9 +838,11 @@ impl DialogueStore {
             id,
             Outcome {
                 status: Status::Done,
-                text: Some(&encoded),
-                pages: pages.len() as u32,
-                lines: lines as u32,
+                text: Some(NewText {
+                    encoded: &encoded,
+                    pages: pages.len() as u32,
+                    lines: lines as u32,
+                }),
                 error: None,
                 source: None,
                 from_reading: false,
@@ -830,8 +858,6 @@ impl DialogueStore {
             Outcome {
                 status: Status::Failed,
                 text: None,
-                pages: 0,
-                lines: 0,
                 error: Some(error),
                 source: None,
                 from_reading: false,
@@ -869,7 +895,7 @@ impl DialogueStore {
         previous: &FoundJob,
         outcome: Outcome<'_>,
     ) -> Result<(), DialogueError> {
-        let Outcome { status, text, pages, lines, error, source, from_reading } = outcome;
+        let Outcome { status, text, error, source, from_reading } = outcome;
         {
             let (priority, added_at) = previous
                 .record()
@@ -879,11 +905,14 @@ impl DialogueStore {
             // A work the reader chose or read must never reach the
             // background-only share export, whatever this writes.
             let from_reading = from_reading || previous.counts_as_read();
-            // With no new text, what stays is the old text, and the source
-            // says where that came from.
-            let source = match text {
-                Some(_) => source.map(str::to_string),
-                None => previous.record().and_then(|j| j.source.clone()),
+            // With no new text, what stays is the old text, and the record
+            // keeps saying where it came from and how much of it there is.
+            let (source, pages, lines) = match &text {
+                Some(new) => (source.map(str::to_string), new.pages, new.lines),
+                None => previous
+                    .record()
+                    .map(|j| (j.source.clone(), j.pages, j.lines))
+                    .unwrap_or_default(),
             };
 
             let record = JobRecord {
@@ -898,9 +927,9 @@ impl DialogueStore {
                 from_reading,
             };
             jobs.insert(id, serde_json::to_string(&record)?.as_str()).map_err(db_err)?;
-            if let Some(encoded) = text {
-                texts.insert(id, encoded.text.as_slice()).map_err(db_err)?;
-                codes.insert(id, encoded.codes.as_slice()).map_err(db_err)?;
+            if let Some(new) = text {
+                texts.insert(id, new.encoded.text.as_slice()).map_err(db_err)?;
+                codes.insert(id, new.encoded.codes.as_slice()).map_err(db_err)?;
             }
         }
         Ok(())
@@ -1010,15 +1039,15 @@ impl DialogueStore {
             if added > 0 {
                 merged.sort_unstable_by_key(|p| p.page);
 
-                let previous = readable_job(&jobs, &mut queue, id)?;
+                let previous = readable_job(&jobs, &mut queue, id)?.beside_text(before > 0);
                 let source = previous.record().and_then(|j| j.source.clone());
                 // A work counts as collected by reading only when reading is
                 // why it has text at all. Adding a page to text that was
                 // imported or swept must not make the whole record something
                 // "delete what I read" would throw away; a record the sweep
                 // only queued or failed on holds no text, so it does not count.
-                // Text beside a record that would not parse is counted as the
-                // reader's by `finish_within`.
+                // Text beside a record that would not parse, or beside none,
+                // is counted as the reader's by `finish_within`.
                 let collected_by_reading = from_reading && before == 0;
                 let encoded = Encoded::from_pages(&merged);
                 let lines: usize = merged.iter().map(|p| p.lines.len()).sum();
@@ -1031,9 +1060,11 @@ impl DialogueStore {
                     &previous,
                     Outcome {
                         status: Status::Done,
-                        text: Some(&encoded),
-                        pages: merged.len() as u32,
-                        lines: lines as u32,
+                        text: Some(NewText {
+                            encoded: &encoded,
+                            pages: merged.len() as u32,
+                            lines: lines as u32,
+                        }),
                         error: None,
                         source: source.as_deref(),
                         from_reading: collected_by_reading,
@@ -1253,9 +1284,7 @@ impl DialogueStore {
                         &previous,
                         Outcome {
                             status: Status::Done,
-                            text: Some(&encoded),
-                            pages,
-                            lines,
+                            text: Some(NewText { encoded: &encoded, pages, lines }),
                             error: None,
                             source: Some(source),
                             from_reading: false,
@@ -2305,6 +2334,79 @@ mod tests {
                 .collect();
             assert_eq!(ids, [9], "background_only={background_only}");
         }
+
+        // Text with no record may be the reader's, so a write over it keeps
+        // it out of the background-only share.
+        orphan_text(&store, 10);
+        store.enqueue(&[8], Priority::Background).unwrap();
+        assert_eq!(store.merge_pages(10, &[page(1, "다음 쪽")], false).unwrap(), 1);
+        for id in [8, 10] {
+            assert!(store.job(id).unwrap().unwrap().from_reading, "{id}");
+        }
+        assert_eq!(shared_ids(&store), [9]);
+    }
+
+    /// A retry or a second pass is the sweep's doing, not the reader's
+    /// change of mind: a work they hunted or queued from history stays
+    /// theirs.
+    #[test]
+    fn a_reader_priority_survives_a_retry_at_a_lower_priority() {
+        for priority in [Priority::Hunt, Priority::Imported] {
+            let (store, _dir) = store();
+            store.enqueue(&[7], priority).unwrap();
+            store.fail(7, "the network went away").unwrap();
+            assert_eq!(store.enqueue(&[7], Priority::Background).unwrap(), 1, "{priority:?}");
+            assert_eq!(store.job(7).unwrap().unwrap().priority, priority);
+            assert_eq!(queued(&store), [7], "{priority:?}: one key per work");
+
+            store.complete(7, &[page(0, "배경 색인")]).unwrap();
+            assert_eq!(store.job(7).unwrap().unwrap().priority, priority);
+            assert!(shared_ids(&store).is_empty(), "{priority:?} would be shared");
+        }
+    }
+
+    #[test]
+    fn a_reader_priority_survives_a_forced_requeue_at_a_lower_priority() {
+        for priority in [Priority::Hunt, Priority::Imported] {
+            let (store, _dir) = store();
+            store.enqueue(&[7], priority).unwrap();
+            store
+                .import_works(vec![(7, vec![page(0, "가져온 줄")])], "corpus", 10, |_| {})
+                .unwrap();
+            store.enqueue(&[8], priority).unwrap();
+            store.complete(8, &[page(0, "찾은 줄")]).unwrap();
+
+            store.enqueue_with(&[7, 8], Priority::Background, true).unwrap();
+            for id in [7, 8] {
+                assert_eq!(store.job(id).unwrap().unwrap().priority, priority, "{id}");
+            }
+            store.complete(7, &[page(0, "다시 색인")]).unwrap();
+            store.complete(8, &[page(0, "다시 색인")]).unwrap();
+            for id in [7, 8] {
+                assert_eq!(store.job(id).unwrap().unwrap().priority, priority, "{id}");
+            }
+            assert!(shared_ids(&store).is_empty(), "{priority:?} would be shared");
+        }
+    }
+
+    /// The text stays while a work waits or after it failed, so its size
+    /// does too; "Kept from reading" lists these works.
+    #[test]
+    fn a_requeue_or_a_failure_keeps_the_size_of_the_text_it_leaves() {
+        let (store, _dir) = store();
+        store.merge_pages(7, &[page(0, "읽은 쪽"), page(1, "둘째 쪽")], true).unwrap();
+        let size = |store: &DialogueStore| {
+            let job = store.job(7).unwrap().unwrap();
+            (job.pages, job.lines)
+        };
+        assert_eq!(size(&store), (2, 2));
+
+        store.enqueue_with(&[7], Priority::Background, true).unwrap();
+        assert_eq!(size(&store), (2, 2), "while it waits");
+        assert_eq!(store.stored(true, 10).unwrap()[0].pages, 2);
+
+        store.fail(7, "no page could be recognised").unwrap();
+        assert_eq!(size(&store), (2, 2), "after a failure");
     }
 
     /// Imported text stays imported while it waits to be recognised again,
@@ -2868,5 +2970,29 @@ mod tests {
             tx.commit().unwrap();
         }
         assert!(matches!(DialogueStore::open(&path), Err(DialogueError::NewerSchema { .. })));
+    }
+
+    /// An old layout is refused, not migrated, so no record is guessed into
+    /// the new one.
+    #[test]
+    fn refuses_an_older_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.redb");
+        {
+            let store = DialogueStore::open(&path).unwrap();
+            let tx = begin_write(&store.db).unwrap();
+            tx.open_table(META).unwrap().insert("schema", "4").unwrap();
+            tx.commit().unwrap();
+        }
+        assert!(matches!(DialogueStore::open(&path), Err(DialogueError::OlderSchema { .. })));
+    }
+
+    /// Reading pages and the read mark shipped together, so a record from
+    /// before the mark was never the reader's.
+    #[test]
+    fn a_record_written_before_the_read_mark_is_not_read() {
+        let old = r#"{"status":"done","priority":"background","added_at":1}"#;
+        let job: JobRecord = serde_json::from_str(old).unwrap();
+        assert!(!job.from_reading);
     }
 }
