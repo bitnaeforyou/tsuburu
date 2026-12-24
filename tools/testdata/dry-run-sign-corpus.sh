@@ -27,7 +27,9 @@ mkdir -p "$HOME" "$TSUBURU_SIGNING_DIR" "$root/bin" "$root/fixtures"
 # The checkouts made into git repositories below commit as this, with no
 # configuration from this machine, and git acts only on the folder it is
 # pointed at, also when this runs from a git hook that exports GIT_DIR.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+  GIT_TEMPLATE_DIR XDG_CONFIG_HOME
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=dry-run GIT_AUTHOR_EMAIL=dry-run@stub.invalid
 export GIT_COMMITTER_NAME=dry-run GIT_COMMITTER_EMAIL=dry-run@stub.invalid
@@ -52,7 +54,10 @@ copy_checkout "$root/repo"
 tools="$root/repo/tools"
 anchor="$tools/corpus"
 
-openssl genpkey -algorithm ed25519 -out "$TSUBURU_SIGNING_DIR/releases.key" 2> /dev/null
+openssl genpkey -algorithm ed25519 -out "$TSUBURU_SIGNING_DIR/releases.key" 2> /dev/null || {
+  echo "this openssl cannot make an Ed25519 key: $(command -v openssl); put one that can (OpenSSL 3) first on PATH" >&2
+  exit 1
+}
 openssl pkey -in "$TSUBURU_SIGNING_DIR/releases.key" -pubout -out "$TSUBURU_SIGNING_DIR/releases.pub"
 # verify checks with the app's key unless told otherwise; told here, except in
 # the cases that check the app's key itself.
