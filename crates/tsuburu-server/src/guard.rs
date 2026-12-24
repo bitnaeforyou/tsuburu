@@ -312,9 +312,15 @@ const NAME_NOT_ALLOWED: &str = "this server answers to an IP address or localhos
 const SHOWN_NAME_LIMIT: usize = 64;
 
 /// The host of `authority` as it can be shown in a refusal: cut to
-/// [`SHOWN_NAME_LIMIT`], and only if it is printable ASCII.
+/// [`SHOWN_NAME_LIMIT`], and only if it is printable ASCII. An IPv6 address
+/// without brackets is shown whole, since [`host_of`] would read its last
+/// group as a port.
 fn shown_name(authority: &str) -> Option<String> {
-    let host = host_of(authority);
+    let host = if authority.parse::<std::net::Ipv6Addr>().is_ok() {
+        authority
+    } else {
+        host_of(authority)
+    };
     if host.is_empty() || !host.chars().all(|c| c.is_ascii_graphic()) {
         return None;
     }
@@ -818,6 +824,14 @@ mod tests {
 
         let why = host_refusal(&admission(Reach::Network, &[]), "bad\u{7}name").unwrap();
         assert_eq!(why, NAME_NOT_ALLOWED);
+    }
+
+    #[test]
+    fn a_refused_ipv6_address_without_brackets_is_shown_whole() {
+        for host in ["fe80::1", "fe80::", "fe80::a", "::1", "::", "fe80::1:8420"] {
+            let why = host_refusal(&admission(Reach::Network, &[]), host).unwrap();
+            assert_eq!(why, format!("refused the name {host}: {NAME_NOT_ALLOWED}"), "{host}");
+        }
     }
 
     #[test]
