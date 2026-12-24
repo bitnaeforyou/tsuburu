@@ -581,6 +581,10 @@
     justify-content: center;
     gap: 0.3em;
     flex-shrink: 1;
+    /* The 44px floor gives the height, not the text: at 200% text zoom the
+       padded line was 69px tall in a 54px bar. */
+    padding-block: 0;
+    line-height: 1.2;
   }
   header.reading .word {
     min-width: 0;

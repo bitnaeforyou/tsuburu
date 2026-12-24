@@ -535,6 +535,22 @@ test('the reader top bar words shrink before the bar scrolls, whatever the text 
   expect(word).toMatch(/text-overflow:\s*ellipsis/)
 })
 
+// Measured at 200% text zoom on a 360px phone: the three layout buttons,
+// whole words in Japanese, were 400px wide in one row, and the top bar
+// buttons 69px tall in a 54px bar. The choices wrap to a second row when
+// they must, and the bar buttons take their height from the 44px floor.
+test('the layout choices and the top bar buttons hold at 200% text zoom', () => {
+  const group = compiledRuleOutsideMedia('./ReaderBar.svelte', /\.group(?:\.svelte-[\w-]+)?/)
+  expect(group).toMatch(/flex-wrap:\s*wrap/)
+  expect(group).toMatch(/max-inline-size:\s*100%/)
+  const button = compiledRuleOutsideMedia(
+    '../routes/Gallery.svelte',
+    /header\.reading(?:\.svelte-[\w-]+)? > button(?::where\(\.svelte-[\w-]+\))?/,
+  )
+  expect(button).toMatch(/padding-block:\s*0/)
+  expect(button).toMatch(/line-height:\s*1\.2/)
+})
+
 // The owner's rule: what a thumb presses in the reader is a 44px target, on
 // a phone held sideways and on a tablet too, which a coarse pointer names.
 test('the page-turn and layout buttons are 44px targets wherever they are touched', () => {

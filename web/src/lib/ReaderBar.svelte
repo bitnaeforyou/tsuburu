@@ -231,8 +231,12 @@
     display: none;
   }
 
+  /* At 200% text zoom the three choices, whole words in Japanese, were
+     400px wide on a 360px phone: they go to a second row when they must. */
   .group {
     display: flex;
+    flex-wrap: wrap;
+    max-inline-size: 100%;
   }
   .group button {
     font-size: var(--text-sm);
