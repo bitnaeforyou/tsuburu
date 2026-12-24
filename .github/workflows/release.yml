@@ -170,30 +170,25 @@ jobs:
     # image may carry no Xcode 26, which the step below needs.
     runs-on: macos-26
     if: needs.where.outputs.public == 'true' && startsWith(github.ref, 'refs/tags/')
+    env:
+      # Temporary, until the app adopts the UIScene life cycle and moves its
+      # iOS deployment target off 14.0: the iOS SDK in Xcode 27 requires
+      # UIScene and refuses 14.0, so the build needs Xcode 26. A fixed
+      # version keeps an image update from changing the toolchain under a
+      # tag; the image keeps every 26.x minor, and a patch release replaces
+      # its minor behind this same path.
+      XCODE_VERSION: '26.6'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Temporary, until the app adopts the UIScene life cycle: the iOS SDK in
-      # Xcode 27 requires it and refuses the 14.0 deployment target, so the
-      # build stays on the newest Xcode 26 the runner has.
-      - name: Select Xcode 26
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
         shell: bash
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          releases=()
-          # sort -V ranks _beta and _Release_Candidate after the plain release,
-          # so prereleases must go before picking the newest.
-          for candidate in /Applications/Xcode_26*.app; do
-            case "$candidate" in
-              *_beta* | *_Release_Candidate*) ;;
-              *) releases+=("$candidate") ;;
-            esac
-          done
-          if [ "${#releases[@]}" -eq 0 ]; then
-            echo "::error::no Xcode 26 release on this runner; the iOS build needs one until the app adopts UIScene"
+          xcode="/Applications/Xcode_${XCODE_VERSION}.app"
+          if [ ! -d "$xcode" ]; then
+            echo "::error::pinned Xcode $xcode is not on this runner; set XCODE_VERSION in the ios job of release.yml to an Xcode 26 the macos-26 image lists"
             exit 1
           fi
-          xcode="$(printf '%s\n' "${releases[@]}" | sort -V | tail -n 1)"
           sudo xcode-select -s "$xcode"
           xcodebuild -version
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
