@@ -15,8 +15,9 @@ export default defineConfig({
     },
   },
   build: {
-    // The iOS shell runs from iOS 14.0, whose WebKit parses ES2020 but no
-    // class fields or private methods, which svelte's runtime is written in.
+    // The iOS shell runs from iOS 14.0, whose WebKit parses ES2021 and public
+    // instance class fields, but not the private fields (14.1) and private
+    // methods (15) that svelte's runtime is written in.
     target: ['es2020', 'safari14'],
     // 자산이 바이너리에 박히므로 파일 수를 줄인다.
     assetsInlineLimit: 8192,
