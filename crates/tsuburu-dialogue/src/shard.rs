@@ -412,7 +412,7 @@ mod tests {
             entries: vec![ShardEntry {
                 gallery_id: 1234,
                 pages: vec![PageText {
-                    page: 0, lines: vec!["일단".into(), "구급차라도".into()]
+                    page: 0, lines: vec!["그럼".into(), "자전거라도".into()]
                 }],
             }],
         }

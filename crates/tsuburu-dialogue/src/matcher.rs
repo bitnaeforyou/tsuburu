@@ -156,30 +156,30 @@ mod tests {
 
     #[test]
     fn exact_substring_is_a_perfect_score() {
-        let q = Query::new("구급차라도 부르는 게");
-        let m = q.score(&page("일단 구급차라도 부르는 게 좋겠어요.")).unwrap();
+        let q = Query::new("자전거라도 빌리는 게");
+        let m = q.score(&page("그럼 자전거라도 빌리는 게 낫겠어요.")).unwrap();
         assert!(m.exact);
         assert_eq!(m.score, 1.0);
     }
 
     #[test]
     fn punctuation_and_spacing_do_not_matter() {
-        let q = Query::new("좋겠어요");
-        assert!(q.score(&page("좋 겠 어 요 !")).unwrap().exact);
+        let q = Query::new("낫겠어요");
+        assert!(q.score(&page("낫 겠 어 요 !")).unwrap().exact);
     }
 
     #[test]
     fn one_wrong_final_consonant_still_matches_fuzzily() {
-        let q = Query::new("구급차라도 부르는 게 좋겠어요");
-        let m = q.score(&page("구급차라도 부르눈 게 좋겠어요")).unwrap();
+        let q = Query::new("자전거라도 빌리는 게 낫겠어요");
+        let m = q.score(&page("자전거라도 빌리눈 게 낫겠어요")).unwrap();
         assert!(!m.exact);
         assert!(m.score > 0.6, "score {}", m.score);
     }
 
     #[test]
     fn unrelated_text_does_not_match() {
-        let q = Query::new("구급차라도 부르는 게");
-        assert!(q.score(&page("오늘 날씨가 참 좋네요")).is_none());
+        let q = Query::new("자전거라도 빌리는 게");
+        assert!(q.score(&page("주말엔 집에서 푹 쉬어요")).is_none());
     }
 
     #[test]
@@ -187,24 +187,24 @@ mod tests {
         // Three-jamo windows matched almost any Korean page; two-syllable
         // windows must not.
         let q = Query::new("이 세상에 없는 문장 zzqx");
-        let long = "그럼 나머진 부탁할게 재알바 2년째에 본사 바리스타대회 입상자니까 꼼꼼하게 가르쳐 줄거야 \
-                    어휴 귀찮겠네 사람말 좀 들어라 와 대단하시네요 다른 선배한테 부탁하는 편이 \
-                    이렇게 내키진 종류가 많으니 헷갈리지 않게 조심하시고 창고의 원두를 카운터까지 옮겨주세요";
+        let long = "자 오후 정리는 내가 맡을게 창고 담당 3년째라 상자 위치는 전부 외우고 있으니까 천천히 따라와 \
+                    휴 오늘따라 짐이 많네 손 좀 빌려줄래 와 벌써 다 옮겼어요 저쪽 선반부터 채우는 편이 \
+                    낫겠어 종류별로 라벨을 붙여 두면 헷갈리지 않을 거야 마지막 상자는 트럭까지 옮겨줘";
         assert!(q.score(&page(long)).is_none());
     }
 
     #[test]
     fn exact_outranks_fuzzy() {
-        let q = Query::new("부르는 게 좋겠어요");
-        let exact = q.score(&page("부르는 게 좋겠어요")).unwrap();
-        let fuzzy = q.score(&page("부르눈 게 좋겠어요")).unwrap();
+        let q = Query::new("빌리는 게 낫겠어요");
+        let exact = q.score(&page("빌리는 게 낫겠어요")).unwrap();
+        let fuzzy = q.score(&page("빌리눈 게 낫겠어요")).unwrap();
         assert!(exact.score > fuzzy.score);
     }
 
     #[test]
     fn a_misremembered_word_in_the_middle_still_matches() {
-        let q = Query::new("일단 구급차라도 부르는 게 좋겠어요");
-        let m = q.score(&page("일단 구급차라도 불러오는 게 좋겠어요")).unwrap();
+        let q = Query::new("그럼 자전거라도 빌리는 게 낫겠어요");
+        let m = q.score(&page("그럼 자전거라도 빌려오는 게 낫겠어요")).unwrap();
         assert!(!m.exact);
         assert!(m.score >= FUZZY_THRESHOLD);
     }

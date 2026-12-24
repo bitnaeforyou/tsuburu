@@ -138,8 +138,8 @@ mod tests {
             model: INDEX_MODEL.into(),
             dims: INDEX_DIMS,
         };
-        let body = request_body(&config, "구급차라도");
+        let body = request_body(&config, "자전거라도");
         assert!(body.contains("Qwen3-Embedding-4B"));
-        assert!(body.contains("구급차라도"));
+        assert!(body.contains("자전거라도"));
     }
 }

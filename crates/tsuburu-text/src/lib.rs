@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn strips_whitespace_and_punctuation_and_lowercases() {
         assert_eq!(normalize("Hello, 세계!"), "helloㅅㅔㄱㅖ");
-        assert_eq!(normalize("좋겠어요."), normalize("좋겠어요"));
+        assert_eq!(normalize("낫겠어요."), normalize("낫겠어요"));
     }
 
     #[test]
@@ -270,8 +270,8 @@ mod tests {
 
     #[test]
     fn a_final_consonant_error_differs_by_one_jamo() {
-        let right = normalize("부르는");
-        let wrong = normalize("부르눈");
+        let right = normalize("빌리는");
+        let wrong = normalize("빌리눈");
         assert_eq!(right.chars().count(), wrong.chars().count());
         let diff = right.chars().zip(wrong.chars()).filter(|(a, b)| a != b).count();
         assert_eq!(diff, 1);

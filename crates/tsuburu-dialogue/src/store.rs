@@ -1559,7 +1559,7 @@ fn collapse_duplicates(hits: Vec<Hit>) -> Vec<Hit> {
         std::collections::HashMap::new();
     for hit in hits {
         // Match codes, not raw text: copies differ by OCR noise in the
-        // punctuation ("온거야 …?" against "온거야 ?").
+        // punctuation ("왔니 …?" against "왔니 ?").
         let mut key_codes = Vec::new();
         for line in &hit.snippet {
             codes_into(line, &mut key_codes);
@@ -1791,7 +1791,7 @@ mod tests {
     #[test]
     fn a_passage_embedded_here_is_kept_and_scanned() {
         let (store, _dir) = store();
-        store.merge_pages(7, &[page(0, "좋아해")], true).unwrap();
+        store.merge_pages(7, &[page(0, "고마워")], true).unwrap();
         store.put_vector(7, 0, &[0.5, 0.5, 0.5, 0.5]).unwrap();
         store.put_vector(8, 2, &[1.0, 0.0, 0.0, 0.0]).unwrap();
 
@@ -1807,7 +1807,7 @@ mod tests {
     #[test]
     fn forgetting_a_gallery_takes_its_vectors_with_it() {
         let (store, _dir) = store();
-        store.merge_pages(7, &[page(0, "좋아해")], true).unwrap();
+        store.merge_pages(7, &[page(0, "고마워")], true).unwrap();
         store.put_vector(7, 0, &[1.0, 0.0]).unwrap();
         store.put_vector(7, 1, &[0.0, 1.0]).unwrap();
         store.put_vector(9, 0, &[1.0, 1.0]).unwrap();
@@ -1836,13 +1836,13 @@ mod tests {
     #[test]
     fn forgetting_a_gallery_leaves_nothing_behind() {
         let (store, _dir) = store();
-        store.merge_pages(7, &[page(0, "좋아해")], true).unwrap();
-        assert!(!store.search("좋아해", 5).unwrap().is_empty());
+        store.merge_pages(7, &[page(0, "고마워")], true).unwrap();
+        assert!(!store.search("고마워", 5).unwrap().is_empty());
 
         assert!(store.forget(7).unwrap());
         assert_eq!(store.text(7).unwrap(), None);
         assert!(store.job(7).unwrap().is_none());
-        assert!(store.search("좋아해", 5).unwrap().is_empty());
+        assert!(store.search("고마워", 5).unwrap().is_empty());
         // Forgetting what is not there is not an error.
         assert!(!store.forget(7).unwrap());
     }
@@ -1955,7 +1955,7 @@ mod tests {
     #[test]
     fn text_round_trips_through_compression() {
         let (store, _d) = store();
-        let p = pages(&[&["일단", "구급차라도"], &["좋겠어요"]]);
+        let p = pages(&[&["그럼", "자전거라도"], &["낫겠어요"]]);
         store.enqueue(&[7], Priority::Background).unwrap();
         store.complete(7, &p).unwrap();
         assert_eq!(store.text(7).unwrap().unwrap(), p);
@@ -1967,18 +1967,18 @@ mod tests {
     fn search_finds_exact_and_fuzzy_hits_and_ranks_exact_first() {
         let (store, _d) = store();
         store.enqueue(&[1, 2, 3], Priority::Background).unwrap();
-        store.complete(1, &pages(&[&["오늘 날씨가", "참 좋네요"]])).unwrap();
-        store.complete(2, &pages(&[&["일단", "구급차라도", "부르눈 게", "좋겠어요"]])).unwrap();
+        store.complete(1, &pages(&[&["주말엔 집에서", "푹 쉬어요"]])).unwrap();
+        store.complete(2, &pages(&[&["그럼", "자전거라도", "빌리눈 게", "낫겠어요"]])).unwrap();
         store
-            .complete(3, &pages(&[&["뭐라고?"], &["일단 구급차라도", "부르는 게 좋겠어요."]]))
+            .complete(3, &pages(&[&["정말로?"], &["그럼 자전거라도", "빌리는 게 낫겠어요."]]))
             .unwrap();
 
-        let hits = store.search("구급차라도 부르는 게 좋겠어요", 10).unwrap();
+        let hits = store.search("자전거라도 빌리는 게 낫겠어요", 10).unwrap();
         assert_eq!(hits.iter().map(|h| h.gallery_id).collect::<Vec<_>>(), vec![3, 2]);
         assert!(hits[0].exact);
         assert_eq!(hits[0].page, 1);
         assert!(!hits[1].exact);
-        assert!(hits[0].snippet.iter().any(|l| l.contains("구급차")));
+        assert!(hits[0].snippet.iter().any(|l| l.contains("자전거")));
     }
 
     #[test]
@@ -1987,11 +1987,11 @@ mod tests {
         // hitomi carries the same work under several ids; every copy matches.
         store.enqueue(&[100, 101, 200], Priority::Background).unwrap();
         for id in [100, 101] {
-            store.complete(id, &pages(&[&["구급차라도", "부르는 게 좋겠어요"]])).unwrap();
+            store.complete(id, &pages(&[&["자전거라도", "빌리는 게 낫겠어요"]])).unwrap();
         }
-        store.complete(200, &pages(&[&["다른 작품", "구급차라도 부르는 게 좋겠어요"]])).unwrap();
+        store.complete(200, &pages(&[&["다른 작품", "자전거라도 빌리는 게 낫겠어요"]])).unwrap();
 
-        let hits = store.search("구급차라도 부르는 게", 10).unwrap();
+        let hits = store.search("자전거라도 빌리는 게", 10).unwrap();
         assert_eq!(hits.len(), 2, "two distinct works, not three rows");
         let collapsed = hits.iter().find(|h| h.gallery_id == 101).unwrap();
         assert_eq!(collapsed.also, vec![100], "the older copy is listed, not dropped");
@@ -2004,7 +2004,7 @@ mod tests {
     fn greeted(store: &DialogueStore, ids: &[i32]) {
         // Distinct around the phrase, or they would fold together as copies.
         for &id in ids {
-            store.complete(id, &[page(0, &format!("안녕하세요 {id}번 손님"))]).unwrap();
+            store.complete(id, &[page(0, &format!("반갑습니다 {id}번 고객님"))]).unwrap();
         }
     }
 
@@ -2012,9 +2012,9 @@ mod tests {
     fn lowest_number_first_lists_hits_by_gallery_number() {
         let (store, _d) = store();
         greeted(&store, &[40, 7, 25, 3, 18]);
-        let best = store.search_page("안녕하세요", 0, 10, Among::default(), HitOrder::BestMatch);
+        let best = store.search_page("반갑습니다", 0, 10, Among::default(), HitOrder::BestMatch);
         let lowest =
-            store.search_page("안녕하세요", 0, 10, Among::default(), HitOrder::LowestIdFirst);
+            store.search_page("반갑습니다", 0, 10, Among::default(), HitOrder::LowestIdFirst);
         assert_eq!(ids_of(&lowest.unwrap()), vec![3, 7, 18, 25, 40]);
         assert_ne!(ids_of(&best.unwrap()), vec![3, 7, 18, 25, 40], "the default is not this");
     }
@@ -2026,7 +2026,7 @@ mod tests {
         let mut seen = Vec::new();
         for offset in [0, 3, 6] {
             let found = store
-                .search_page("안녕하세요", offset, 3, Among::default(), HitOrder::LowestIdFirst)
+                .search_page("반갑습니다", offset, 3, Among::default(), HitOrder::LowestIdFirst)
                 .unwrap();
             assert_eq!(found.total, 7);
             seen.extend(ids_of(&found));
@@ -2038,16 +2038,16 @@ mod tests {
     fn lowest_number_first_keeps_exact_matches_ahead_of_near_ones() {
         let (store, _d) = store();
         store
-            .complete(30, &pages(&[&["뭐라고?"], &["일단 구급차라도", "부르는 게 좋겠어요."]]))
+            .complete(30, &pages(&[&["정말로?"], &["그럼 자전거라도", "빌리는 게 낫겠어요."]]))
             .unwrap();
-        store.complete(10, &pages(&[&["구급차라도 부르는 게 좋겠어요", "빨리"]])).unwrap();
-        store.complete(2, &pages(&[&["일단", "구급차라도", "부르눈 게", "좋겠어요"]])).unwrap();
+        store.complete(10, &pages(&[&["자전거라도 빌리는 게 낫겠어요", "빨리"]])).unwrap();
+        store.complete(2, &pages(&[&["그럼", "자전거라도", "빌리눈 게", "낫겠어요"]])).unwrap();
         // On another page, so it is not folded into 2 as a copy of it.
-        store.complete(20, &pages(&[&["표지"], &["구급차라도", "부르눈 게", "좋겠어요"]])).unwrap();
+        store.complete(20, &pages(&[&["표지"], &["자전거라도", "빌리눈 게", "낫겠어요"]])).unwrap();
 
         let found = store
             .search_page(
-                "구급차라도 부르는 게 좋겠어요",
+                "자전거라도 빌리는 게 낫겠어요",
                 0,
                 10,
                 Among::default(),
@@ -2063,10 +2063,10 @@ mod tests {
     fn lowest_number_first_shows_a_group_of_copies_by_its_smallest_number() {
         let (store, _d) = store();
         for id in [101, 100, 102] {
-            store.complete(id, &pages(&[&["구급차라도", "부르는 게 좋겠어요"]])).unwrap();
+            store.complete(id, &pages(&[&["자전거라도", "빌리는 게 낫겠어요"]])).unwrap();
         }
         let found = store
-            .search_page("구급차라도 부르는 게", 0, 10, Among::default(), HitOrder::LowestIdFirst)
+            .search_page("자전거라도 빌리는 게", 0, 10, Among::default(), HitOrder::LowestIdFirst)
             .unwrap();
         assert_eq!(ids_of(&found), vec![100]);
         assert_eq!(found.hits[0].also, vec![101, 102]);
@@ -2077,14 +2077,14 @@ mod tests {
         let (store, _d) = store();
         greeted(&store, &[1, 2, 3]);
         let best =
-            store.search_page("안녕하세요", 0, 10, Among::default(), HitOrder::BestMatch).unwrap();
+            store.search_page("반갑습니다", 0, 10, Among::default(), HitOrder::BestMatch).unwrap();
         let lowest = store
-            .search_page("안녕하세요", 0, 10, Among::default(), HitOrder::LowestIdFirst)
+            .search_page("반갑습니다", 0, 10, Among::default(), HitOrder::LowestIdFirst)
             .unwrap();
         assert_eq!(ids_of(&best), vec![3, 2, 1]);
         assert_eq!(ids_of(&lowest), vec![1, 2, 3]);
         let again =
-            store.search_page("안녕하세요", 0, 10, Among::default(), HitOrder::BestMatch).unwrap();
+            store.search_page("반갑습니다", 0, 10, Among::default(), HitOrder::BestMatch).unwrap();
         assert_eq!(ids_of(&again), vec![3, 2, 1]);
     }
 
@@ -2092,10 +2092,10 @@ mod tests {
     fn copies_collapse_through_ocr_noise_in_punctuation() {
         let (store, _d) = store();
         store.enqueue(&[300, 301], Priority::Background).unwrap();
-        store.complete(300, &pages(&[&["도와주러 온거야 …?", "구급차라도 부를까요~?"]])).unwrap();
-        store.complete(301, &pages(&[&["도와주러 온거야 ?", "구급차라도 부를까요~?"]])).unwrap();
+        store.complete(300, &pages(&[&["데리러 왔니 …?", "자전거라도 빌릴까요~?"]])).unwrap();
+        store.complete(301, &pages(&[&["데리러 왔니 ?", "자전거라도 빌릴까요~?"]])).unwrap();
 
-        let hits = store.search("구급차라도 부를까요", 10).unwrap();
+        let hits = store.search("자전거라도 빌릴까요", 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].also, vec![300]);
     }
@@ -2105,11 +2105,11 @@ mod tests {
     fn the_same_question_is_not_asked_of_the_disk_twice() {
         let dir = tempfile::tempdir().unwrap();
         let store = DialogueStore::open(dir.path().join("d.redb")).unwrap();
-        store.complete(1, &[page(0, "구급차라도 부르는 게 좋겠어요")]).unwrap();
+        store.complete(1, &[page(0, "자전거라도 빌리는 게 낫겠어요")]).unwrap();
 
-        let first = store.search("구급차", 5).unwrap();
+        let first = store.search("자전거", 5).unwrap();
         assert_eq!(first.len(), 1);
-        let again = store.search("구급차", 5).unwrap();
+        let again = store.search("자전거", 5).unwrap();
         assert_eq!(again.len(), first.len());
         assert_eq!(again[0].gallery_id, first[0].gallery_id);
         assert_eq!(again[0].snippet, first[0].snippet);
@@ -2117,12 +2117,12 @@ mod tests {
         // question is answered without touching the disk again.
         assert!(
             store
-                .remembered("구급차", Among::default().key(), HitOrder::BestMatch, 0, 10)
+                .remembered("자전거", Among::default().key(), HitOrder::BestMatch, 0, 10)
                 .is_some()
         );
         assert!(
             store
-                .remembered("소방차", Among::default().key(), HitOrder::BestMatch, 0, 10)
+                .remembered("킥보드", Among::default().key(), HitOrder::BestMatch, 0, 10)
                 .is_none()
         );
     }
@@ -2153,16 +2153,16 @@ mod tests {
         // of one another - which is what a wall of re-uploads deserves, and
         // not what is being counted here.
         for id in 1..=7 {
-            store.complete(id, &[page(0, &format!("안녕하세요 {id}번 손님"))]).unwrap();
+            store.complete(id, &[page(0, &format!("반갑습니다 {id}번 고객님"))]).unwrap();
         }
         let first =
-            store.search_page("안녕하세요", 0, 3, Among::default(), HitOrder::BestMatch).unwrap();
+            store.search_page("반갑습니다", 0, 3, Among::default(), HitOrder::BestMatch).unwrap();
         assert_eq!(first.total, 7, "seven works said it");
         assert_eq!(first.reachable, 7, "and all seven can be paged to");
         assert_eq!(first.hits.len(), 3);
 
         let second =
-            store.search_page("안녕하세요", 3, 3, Among::default(), HitOrder::BestMatch).unwrap();
+            store.search_page("반갑습니다", 3, 3, Among::default(), HitOrder::BestMatch).unwrap();
         assert_eq!(second.total, 7);
         assert_eq!(second.hits.len(), 3);
         let seen: std::collections::HashSet<i32> =
@@ -2171,7 +2171,7 @@ mod tests {
 
         assert_eq!(
             store
-                .search_page("안녕하세요", 6, 3, Among::default(), HitOrder::BestMatch)
+                .search_page("반갑습니다", 6, 3, Among::default(), HitOrder::BestMatch)
                 .unwrap()
                 .hits
                 .len(),
@@ -2179,7 +2179,7 @@ mod tests {
         );
         assert!(
             store
-                .search_page("안녕하세요", 99, 3, Among::default(), HitOrder::BestMatch)
+                .search_page("반갑습니다", 99, 3, Among::default(), HitOrder::BestMatch)
                 .unwrap()
                 .hits
                 .is_empty()
@@ -2195,7 +2195,7 @@ mod tests {
         // Each says it differently: the same passage in several works is
         // folded into one hit, which is not what this is about.
         for (id, said) in
-            [(1, "안녕 선배"), (2, "선배 왔어요"), (3, "어서 와 선배"), (4, "선배 미워")]
+            [(1, "안녕 반장"), (2, "반장 왔어요"), (3, "어서 와 반장"), (4, "반장 미워")]
         {
             store.complete(id, &[page(0, said)]).unwrap();
         }
@@ -2208,15 +2208,15 @@ mod tests {
         };
 
         let every =
-            store.search_page("선배", 0, 10, Among::default(), HitOrder::BestMatch).unwrap();
+            store.search_page("반장", 0, 10, Among::default(), HitOrder::BestMatch).unwrap();
         assert_eq!(ids(every), (vec![1, 2, 3, 4], 4));
 
         let narrowed = Among { within: Some(&read), hidden: Some(&hidden) };
-        let kept = store.search_page("선배", 0, 10, narrowed, HitOrder::BestMatch).unwrap();
+        let kept = store.search_page("반장", 0, 10, narrowed, HitOrder::BestMatch).unwrap();
         assert_eq!(ids(kept), (vec![1, 3], 2));
 
         let only_hidden = Among { within: None, hidden: Some(&hidden) };
-        let left = store.search_page("선배", 0, 10, only_hidden, HitOrder::BestMatch).unwrap();
+        let left = store.search_page("반장", 0, 10, only_hidden, HitOrder::BestMatch).unwrap();
         assert_eq!(ids(left), (vec![1, 3, 4], 3));
     }
 
@@ -2229,14 +2229,14 @@ mod tests {
             .complete(
                 7,
                 &[
-                    page(0, "오늘은 비가 온다"),
-                    page(1, "내일 보자"),
-                    page(2, "오늘 밤에"),
-                    page(5, "오늘도 수고했어"),
+                    page(0, "주말엔 눈이 온다"),
+                    page(1, "다음에 보자"),
+                    page(2, "주말 밤에"),
+                    page(5, "주말에도 수고했어"),
                 ],
             )
             .unwrap();
-        let hits = store.search("오늘", 10).unwrap();
+        let hits = store.search("주말", 10).unwrap();
         assert_eq!(hits.len(), 1, "one row for the work");
         assert_eq!(hits[0].page, 0, "the earliest page is the one shown");
         assert_eq!(hits[0].elsewhere, vec![2, 5]);
@@ -2247,34 +2247,34 @@ mod tests {
     fn what_was_kept_does_not_survive_a_write() {
         let dir = tempfile::tempdir().unwrap();
         let store = DialogueStore::open(dir.path().join("d.redb")).unwrap();
-        store.complete(1, &[page(0, "구급차라도 부르는 게 좋겠어요")]).unwrap();
-        assert_eq!(store.search("구급차", 5).unwrap().len(), 1);
+        store.complete(1, &[page(0, "자전거라도 빌리는 게 낫겠어요")]).unwrap();
+        assert_eq!(store.search("자전거", 5).unwrap().len(), 1);
         assert!(
             store
-                .remembered("구급차", Among::default().key(), HitOrder::BestMatch, 0, 10)
+                .remembered("자전거", Among::default().key(), HitOrder::BestMatch, 0, 10)
                 .is_some()
         );
         let keys = store.search_keys().unwrap();
         assert_eq!(keys.len(), 1);
 
-        store.complete(2, &[page(0, "구급차를 불렀다")]).unwrap();
+        store.complete(2, &[page(0, "자전거를 빌렸다")]).unwrap();
         assert!(
             store
-                .remembered("구급차", Among::default().key(), HitOrder::BestMatch, 0, 10)
+                .remembered("자전거", Among::default().key(), HitOrder::BestMatch, 0, 10)
                 .is_none(),
             "the old answer is stale"
         );
         assert_eq!(store.search_keys().unwrap().len(), 2, "the new work is searchable");
-        assert_eq!(store.search("구급차", 5).unwrap().len(), 2);
+        assert_eq!(store.search("자전거", 5).unwrap().len(), 2);
     }
 
     #[test]
     fn search_respects_the_limit_and_empty_query() {
         let (store, _d) = store();
         store.enqueue(&[1, 2], Priority::Background).unwrap();
-        store.complete(1, &pages(&[&["안녕하세요"]])).unwrap();
-        store.complete(2, &pages(&[&["안녕하세요"]])).unwrap();
-        assert_eq!(store.search("안녕하세요", 1).unwrap().len(), 1);
+        store.complete(1, &pages(&[&["반갑습니다"]])).unwrap();
+        store.complete(2, &pages(&[&["반갑습니다"]])).unwrap();
+        assert_eq!(store.search("반갑습니다", 1).unwrap().len(), 1);
         assert!(store.search("", 10).unwrap().is_empty());
     }
 
@@ -2363,7 +2363,7 @@ mod tests {
 
     #[test]
     fn page_encoding_round_trips_without_json() {
-        let p = pages(&[&["일단", "구급차라도"], &["좋겠어요"]]);
+        let p = pages(&[&["그럼", "자전거라도"], &["낫겠어요"]]);
         let bytes = encode_pages(&p);
         assert_eq!(decode_pages(&bytes).unwrap(), p);
         assert!(decode_pages(&bytes[..3]).is_err());

@@ -70,7 +70,7 @@ async fn call(
 #[tokio::test]
 async fn recognised_pages_are_stored_in_reading_order() {
     let dir = tempfile::tempdir().unwrap();
-    let g = grinder(&dir, MockOcr::saying(&["일단", "구급차라도", "부르는 게 좋겠어요"]));
+    let g = grinder(&dir, MockOcr::saying(&["그럼", "자전거라도", "빌리는 게 낫겠어요"]));
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     tx.send((1u16, b"page-one".to_vec())).await.unwrap();
@@ -79,11 +79,11 @@ async fn recognised_pages_are_stored_in_reading_order() {
 
     let pages = g.recognise(&mut rx).await.unwrap();
     assert_eq!(pages.iter().map(|p| p.page).collect::<Vec<_>>(), vec![0, 1]);
-    assert_eq!(pages[0].lines, vec!["일단", "구급차라도", "부르는 게 좋겠어요"]);
+    assert_eq!(pages[0].lines, vec!["그럼", "자전거라도", "빌리는 게 낫겠어요"]);
 
     g.store().enqueue(&[42], Priority::Background).unwrap();
     g.store().complete(42, &pages).unwrap();
-    let hits = g.store().search("구급차라도 부르는 게", 10).unwrap();
+    let hits = g.store().search("자전거라도 빌리는 게", 10).unwrap();
     assert_eq!(hits[0].gallery_id, 42);
     assert!(hits[0].exact);
 }
@@ -123,7 +123,7 @@ async fn a_platform_without_recognition_still_searches_what_is_in_the_index() {
             7,
             &[tsuburu_dialogue::PageText {
                 page: 1,
-                lines: vec!["구급차라도 부르는 게 좋겠어요".into()],
+                lines: vec!["자전거라도 빌리는 게 낫겠어요".into()],
             }],
         )
         .unwrap();
@@ -139,7 +139,7 @@ async fn a_platform_without_recognition_still_searches_what_is_in_the_index() {
     assert_eq!(body["counts"]["done"], 1);
 
     let (status, body) =
-        call(app_without_ocr(Arc::clone(&store)), "GET", "/api/dialogue/search?q=구급차", None)
+        call(app_without_ocr(Arc::clone(&store)), "GET", "/api/dialogue/search?q=자전거", None)
             .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["hits"][0]["gallery_id"], 7);
@@ -209,7 +209,7 @@ async fn search_api_returns_hits_with_counts() {
             5,
             &[tsuburu_dialogue::PageText {
                 page: 3,
-                lines: vec!["뭐라고".into(), "안녕하세요".into()],
+                lines: vec!["정말로".into(), "반갑습니다".into()],
             }],
         )
         .unwrap();
@@ -217,7 +217,7 @@ async fn search_api_returns_hits_with_counts() {
     let (status, body) = call(
         app(Some(g)),
         "GET",
-        "/api/dialogue/search?q=%EC%95%88%EB%85%95%ED%95%98%EC%84%B8%EC%9A%94",
+        "/api/dialogue/search?q=%EB%B0%98%EA%B0%91%EC%8A%B5%EB%8B%88%EB%8B%A4",
         None,
     )
     .await;
@@ -233,13 +233,13 @@ async fn dialogue_search_lists_lowest_number_first_when_asked() {
     let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
     for id in [12, 40, 3] {
         // Distinct around the phrase, or they fold together as copies.
-        let line = format!("안녕하세요 {id}번 손님");
+        let line = format!("반갑습니다 {id}번 고객님");
         store.complete(id, &[tsuburu_dialogue::PageText { page: 0, lines: vec![line] }]).unwrap();
     }
     let ids = |body: &serde_json::Value| -> Vec<i64> {
         body["hits"].as_array().unwrap().iter().map(|h| h["gallery_id"].as_i64().unwrap()).collect()
     };
-    let asked = "/api/dialogue/search?q=%EC%95%88%EB%85%95%ED%95%98%EC%84%B8%EC%9A%94";
+    let asked = "/api/dialogue/search?q=%EB%B0%98%EA%B0%91%EC%8A%B5%EB%8B%88%EB%8B%A4";
 
     let (status, body) =
         call(app_without_ocr(Arc::clone(&store)), "GET", &format!("{asked}&order=asc"), None).await;

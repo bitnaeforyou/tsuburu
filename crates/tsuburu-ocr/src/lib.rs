@@ -342,16 +342,16 @@ mod tests {
         // Two bubbles side by side at the same height. Row sorting would
         // interleave them; bubble clustering must not.
         let mut lines = vec![
-            mk("부르는 게", 0.6, 0.15),
-            mk("좋겠어요", 0.6, 0.20),
-            mk("엉망이", 0.1, 0.12),
-            mk("구급차라도", 0.6, 0.10),
-            mk("됐네", 0.1, 0.17),
+            mk("빌리는 게", 0.6, 0.15),
+            mk("낫겠어요", 0.6, 0.20),
+            mk("다리가", 0.1, 0.12),
+            mk("자전거라도", 0.6, 0.10),
+            mk("아파", 0.1, 0.17),
         ];
         reading_order(&mut lines);
         let got: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
         // Right bubble first (right to left), each bubble top to bottom.
-        assert_eq!(got, ["구급차라도", "부르는 게", "좋겠어요", "엉망이", "됐네"]);
+        assert_eq!(got, ["자전거라도", "빌리는 게", "낫겠어요", "다리가", "아파"]);
     }
 
     #[test]

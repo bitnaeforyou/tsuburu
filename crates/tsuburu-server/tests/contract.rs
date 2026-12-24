@@ -247,7 +247,7 @@ async fn the_dialogue_index_answers_with_what_was_put_in_it() {
         .complete(
             5,
             &[PageText {
-                page: 0, lines: vec!["구급차라도 부르는 게 좋겠어요".into()]
+                page: 0, lines: vec!["자전거라도 빌리는 게 낫겠어요".into()]
             }],
         )
         .unwrap();
@@ -260,8 +260,8 @@ async fn the_dialogue_index_answers_with_what_was_put_in_it() {
     }
     assert_get(&app, "/api/dialogue/status", StatusCode::OK, status_body).await;
 
-    // "구급차", percent-encoded as the interface sends it.
-    let (status, body) = get(&app, "/api/dialogue/search?q=%EA%B5%AC%EA%B8%89%EC%B0%A8").await;
+    // "자전거", percent-encoded as the interface sends it.
+    let (status, body) = get(&app, "/api/dialogue/search?q=%EC%9E%90%EC%A0%84%EA%B1%B0").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         without_in_first(body, "hits", &[("score", Value::is_number)]),
@@ -270,7 +270,7 @@ async fn the_dialogue_index_answers_with_what_was_put_in_it() {
                 "gallery_id": 5,
                 "page": 0,
                 "exact": true,
-                "snippet": ["구급차라도 부르는 게 좋겠어요"],
+                "snippet": ["자전거라도 빌리는 게 낫겠어요"],
             }],
             "total": 1,
             "reachable": 1,

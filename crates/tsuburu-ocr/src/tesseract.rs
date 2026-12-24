@@ -606,19 +606,19 @@ mod tests {
     #[test]
     fn words_are_gathered_into_the_lines_they_came_from() {
         let tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n\
-             5\t1\t1\t1\t1\t1\t10\t20\t30\t10\t90\t나\n\
-             5\t1\t1\t1\t1\t2\t50\t20\t40\t12\t80\t역시\n\
+             5\t1\t1\t1\t1\t1\t10\t20\t30\t10\t90\t너\n\
+             5\t1\t1\t1\t1\t2\t50\t20\t40\t12\t80\t정말\n\
              4\t1\t1\t1\t1\t0\t0\t0\t0\t0\t-1\t\n\
-             5\t1\t2\t1\t1\t1\t10\t60\t20\t10\t70\t여보\n";
+             5\t1\t2\t1\t1\t1\t10\t60\t20\t10\t70\t어서\n";
         let lines = parse_tsv(tsv, 100.0, 100.0);
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].text, "나 역시");
+        assert_eq!(lines[0].text, "너 정말");
         assert!((lines[0].confidence - 0.85).abs() < 1e-5);
         // The box spans both words: left 10 to right 90, top 20 to bottom 32.
         assert!((lines[0].x - 0.10).abs() < 1e-5);
         assert!((lines[0].width - 0.80).abs() < 1e-5);
         assert!((lines[0].height - 0.12).abs() < 1e-5);
-        assert_eq!(lines[1].text, "여보");
+        assert_eq!(lines[1].text, "어서");
     }
 
     /// Needs the tools and a real page:
