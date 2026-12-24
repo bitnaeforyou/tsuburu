@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, test } from 'vitest'
 import { i18n, kindName, languageName, namespaced, t } from './i18n.svelte'
 
@@ -121,5 +123,33 @@ describe('a count in English', () => {
     ] as const) {
       expect(t(key, one), key).not.toMatch(/\b1 (\w+s|were)\b/)
     }
+  })
+})
+
+// The stylesheet chooses how lines break by the document's language
+// (`keep-all` in Korean only, strict breaking in Japanese), so the
+// interface language has to be on the root element.
+describe('the document language', () => {
+  test('follows the interface language', () => {
+    i18n.set('ja')
+    expect(document.documentElement.lang).toBe('ja')
+    i18n.set('ko')
+    expect(document.documentElement.lang).toBe('ko')
+    i18n.set('en')
+    expect(document.documentElement.lang).toBe('en')
+  })
+})
+
+describe('the stylesheet', () => {
+  test('keeps Korean words whole without doing the same to Japanese', () => {
+    const css = readFileSync(join(process.cwd(), 'src', 'app.css'), 'utf8')
+    const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map(([, selector, body]) => ({
+      selector: selector.replace(/\/\*[\s\S]*?\*\//g, '').trim(),
+      body,
+    }))
+    const keepAll = rules.filter((rule) => /word-break:\s*keep-all/.test(rule.body))
+    expect(keepAll.map((rule) => rule.selector)).toEqual([':root:lang(ko) body'])
+    const strict = rules.filter((rule) => /line-break:\s*strict/.test(rule.body))
+    expect(strict.map((rule) => rule.selector)).toEqual([':root:lang(ja) body'])
   })
 })

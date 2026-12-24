@@ -173,13 +173,25 @@ body {
   /* macOS renders text heavier than it was drawn. Said once, here. */
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  /* Korean wraps between any two syllables by default, so `친구에게` comes
-     back as `친` and `구에게` on the next line. `keep-all` breaks Korean at
-     spaces, the way it is written; `break-word` is what is left for a word
-     that is longer than the line it is on - a Japanese title with no spaces
-     in it, or one of hitomi's runs of underscores. */
-  word-break: keep-all;
+  /* `break-word` is what is left for a word that is longer than the line it
+     is on - a Japanese title with no spaces in it, or one of hitomi's runs
+     of underscores. */
   overflow-wrap: break-word;
+}
+
+/* Korean wraps between any two syllables by default, so `친구에게` comes
+   back as `친` and `구에게` on the next line. `keep-all` breaks Korean at
+   spaces, the way it is written. Only in Korean: Japanese has no spaces, so
+   under `keep-all` a whole sentence became one unbreakable word that set
+   the width of its row and pushed the page sideways on a phone. */
+:root:lang(ko) body {
+  word-break: keep-all;
+}
+
+/* Japanese breaks between any two characters, which is how it is set, but
+   never so that a line opens on 。、）」 or a small kana. */
+:root:lang(ja) body {
+  line-break: strict;
 }
 
 /* Headings descend by level here, so a screen only says a size when it means

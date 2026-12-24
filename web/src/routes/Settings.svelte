@@ -1213,6 +1213,13 @@
     align-items: center;
     justify-content: space-between;
   }
+  /* A label in a row wraps onto a line of its own first; only one longer
+     than the whole card then breaks inside, instead of setting the row's
+     width and pushing the card off the screen. */
+  .row > :is(.check, .upload) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .muted {
     color: var(--muted);
   }
