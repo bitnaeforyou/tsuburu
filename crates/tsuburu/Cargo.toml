@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+# The release workflow reads the workspace field for its README link; inheriting
+# it here is what keeps cargo from calling it unused.
+repository.workspace = true
 
 [[bin]]
 name = "tsuburu"
