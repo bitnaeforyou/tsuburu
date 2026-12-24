@@ -23,6 +23,13 @@
 
   let status = $state<api.DialogueStatus | null>(null)
   let statusError = $state<unknown>(null)
+  // Kept apart from `statusError`, which the next status poll clears: a
+  // change that was not saved has to stay said until the next change.
+  let indexingSettingError = $state<unknown>(null)
+  // Bumped when a change was refused, to draw the controls again from the
+  // kept settings: Svelte does not write `checked` or `value` back when the
+  // kept value has not changed.
+  let indexingControlsDrawn = $state(0)
 
   let importText = $state('')
   let importForce = $state(false)
@@ -248,22 +255,19 @@
 
   async function toggleIndexing() {
     if (!status?.settings) return
-    try {
-      await api.updateGrinder({ ...status.settings, enabled: !status.settings.enabled })
-      await refreshStatus()
-    } catch (cause) {
-      statusError = cause
-    }
+    await updateSetting({ enabled: !status.settings.enabled })
   }
 
   async function updateSetting(changes: Partial<api.GrinderSettings>) {
     if (!status?.settings) return
     try {
       await api.updateGrinder({ ...status.settings, ...changes })
-      await refreshStatus()
+      indexingSettingError = null
     } catch (cause) {
-      statusError = cause
+      indexingSettingError = cause
+      indexingControlsDrawn += 1
     }
+    await refreshStatus()
   }
 
   async function toggleKind(kind: string) {
@@ -748,48 +752,53 @@
         {/if}
       {/if}
       {#if settings}
-        <div class="row small muted">
-          <span>
-            {t('dialogue.types')}
-            {#each KINDS.filter((k) => k !== 'all') as kind (kind)}
-              <label class="check">
-                <input
-                  type="checkbox"
-                  checked={settings.kinds.includes(kind)}
-                  onchange={() => toggleKind(kind)}
-                />
-                {kindName(kind)}
-              </label>
-            {/each}
-          </span>
-          <label class="check">
-            <input
-              type="checkbox"
-              checked={settings.read_indexing}
-              onchange={(e) => updateSetting({ read_indexing: e.currentTarget.checked })}
-            />
-            {t('dialogue.readIndexing')}
-          </label>
-          <label class="check">
-            <input
-              type="checkbox"
-              checked={settings.reindex_imported}
-              onchange={(e) => updateSetting({ reindex_imported: e.currentTarget.checked })}
-            />
-            {t('dialogue.reindexImported')}
-          </label>
-          <label>
-            {t('dialogue.downloadCap')}
-            <select
-              value={settings.bytes_per_second}
-              onchange={(e) => updateSetting({ bytes_per_second: Number(e.currentTarget.value) })}
-            >
-              {#each CAPS as cap (cap.value)}
-                <option value={cap.value}>{cap.label}</option>
+        {#key indexingControlsDrawn}
+          <div class="row small muted">
+            <span>
+              {t('dialogue.types')}
+              {#each KINDS.filter((k) => k !== 'all') as kind (kind)}
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    checked={settings.kinds.includes(kind)}
+                    onchange={() => toggleKind(kind)}
+                  />
+                  {kindName(kind)}
+                </label>
               {/each}
-            </select>
-          </label>
-        </div>
+            </span>
+            <label class="check">
+              <input
+                type="checkbox"
+                checked={settings.read_indexing}
+                onchange={(e) => updateSetting({ read_indexing: e.currentTarget.checked })}
+              />
+              {t('dialogue.readIndexing')}
+            </label>
+            <label class="check">
+              <input
+                type="checkbox"
+                checked={settings.reindex_imported}
+                onchange={(e) => updateSetting({ reindex_imported: e.currentTarget.checked })}
+              />
+              {t('dialogue.reindexImported')}
+            </label>
+            <label>
+              {t('dialogue.downloadCap')}
+              <select
+                value={settings.bytes_per_second}
+                onchange={(e) => updateSetting({ bytes_per_second: Number(e.currentTarget.value) })}
+              >
+                {#each CAPS as cap (cap.value)}
+                  <option value={cap.value}>{cap.label}</option>
+                {/each}
+              </select>
+            </label>
+          </div>
+        {/key}
+      {/if}
+      {#if indexingSettingError}
+        {@render failure('indexing-setting-failure', indexingSettingError, 'settings.failed.atStart')}
       {/if}
       {#if statusError}
         <ErrorNote error={statusError} onretry={refreshStatus} />

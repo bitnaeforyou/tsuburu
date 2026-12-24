@@ -46,6 +46,8 @@ const handingOver = vi.hoisted(() => vi.fn((_names: string[]): Promise<unknown> 
 const shardFiles = vi.hoisted(() => ({ names: [] as string[] }))
 /// Stands in for `GET /api/dialogue/status`; `null` leaves it unanswered.
 const indexing = vi.hoisted(() => ({ status: null as Record<string, unknown> | null }))
+/// Stands in for `PUT /api/dialogue/settings`.
+const grinding = vi.hoisted(() => vi.fn((_settings: unknown): Promise<unknown> => new Promise(() => {})))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
@@ -99,6 +101,7 @@ vi.mock('../lib/api', async (original) => {
         : new Promise(() => {}),
     handOverShards: (names: string[]) => handingOver(names),
     dialogueStatus: () => (indexing.status ? Promise.resolve(indexing.status) : new Promise(() => {})),
+    updateGrinder: (settings: unknown) => grinding(settings),
   }
 })
 
@@ -598,6 +601,38 @@ describe('the work being indexed', () => {
       const screen = render(Settings)
       await settle()
       expect(screen.getByText(t('dialogue.restartToIndex'))).toBeInTheDocument()
+    } finally {
+      indexing.status = null
+    }
+  })
+
+  // Once the store refuses writes, a change shown as made would be lost on the
+  // restart the screen asks for.
+  test('a setting the store would not save stays as it was and says so', async () => {
+    const shown = indexingStatus('A placeholder title')
+    indexing.status = {
+      ...shown,
+      settings: {
+        enabled: true,
+        language: 'korean',
+        kinds: ['doujinshi', 'manga'],
+        bytes_per_second: 1024 * 1024,
+        reindex_imported: false,
+        read_indexing: true,
+      },
+    }
+    grinding.mockClear()
+    grinding.mockRejectedValueOnce(new ApiError('storage', 'could not write: disk full'))
+    try {
+      const screen = render(Settings)
+      await settle()
+      const reading = screen.getByRole('checkbox', { name: t('dialogue.readIndexing') })
+      await fireEvent.click(reading)
+      await settle()
+
+      expect(grinding).toHaveBeenCalledWith(expect.objectContaining({ read_indexing: false }))
+      expect(screen.getByRole('checkbox', { name: t('dialogue.readIndexing') })).toBeChecked()
+      expect(screen.getByText(t('error.storage'))).toBeInTheDocument()
     } finally {
       indexing.status = null
     }

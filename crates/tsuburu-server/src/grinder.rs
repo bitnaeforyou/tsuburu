@@ -556,13 +556,23 @@ impl Grinder {
         Arc::clone(&*self.ocr.read().await)
     }
 
-    pub async fn update_settings(&self, next: GrinderSettings) {
-        if let Ok(json) = serde_json::to_string(&next)
-            && let Err(err) = self.store.set_setting(SETTINGS_KEY, &json)
-        {
-            tracing::warn!(%err, "could not persist grinder settings");
+    /// Saves `next` and then uses it.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when it refused the write. The settings in use stay
+    /// as they were: a change that is used but not saved would be undone by
+    /// the restart the refusal asks for.
+    pub async fn update_settings(&self, next: GrinderSettings) -> Result<(), DialogueError> {
+        let json = serde_json::to_string(&next)?;
+        let mut settings = self.settings.write().await;
+        if let Err(err) = self.store.set_setting(SETTINGS_KEY, &json) {
+            drop(settings);
+            self.stop_for_restart(format!("could not save the indexing settings: {err}")).await;
+            return Err(err);
         }
-        *self.settings.write().await = next;
+        *settings = next;
+        Ok(())
     }
 
     pub async fn status(&self) -> GrinderStatus {
@@ -765,8 +775,8 @@ impl Grinder {
     /// A gallery in a language with no recognition data here is left queued,
     /// and that is found out before any request is made. A gallery whose
     /// result the store could not record is left queued too, as
-    /// [`Processed::NotStored`], and stops the sweep; one whose stored record
-    /// was damaged is recorded as failed instead.
+    /// [`Processed::NotStored`], and stops the sweep. A damaged stored record
+    /// is replaced, so it neither fails the gallery nor stops the sweep.
     pub async fn process(&self, id: i32) -> Processed {
         let started = Instant::now();
         let language = self.settings.read().await.language.clone();
@@ -787,10 +797,6 @@ impl Grinder {
             Ok(pages) => {
                 let count = pages.len() as u64;
                 match self.store.complete(id, &pages) {
-                    Err(err) if err.is_corrupt_record() => {
-                        let reason = format!("could not store its text: {err}");
-                        self.fail_gallery(id, reason).await
-                    }
                     Err(err) => {
                         self.stop_for_restart(format!("could not store gallery {id}: {err}")).await;
                         Processed::NotStored
@@ -825,8 +831,8 @@ impl Grinder {
 
     /// Records `reason` against gallery `id` and takes it off the queue.
     ///
-    /// Any refusal here stops the sweep, a damaged record included: the store
-    /// writes a fresh record over one it cannot read, so a gallery it still
+    /// Any refusal here stops the sweep. The store writes a fresh record over
+    /// one it cannot read, so a refusal is the database's, and a gallery it
     /// cannot record would be taken from the head of the queue again at once.
     async fn fail_gallery(&self, id: i32, reason: String) -> Processed {
         tracing::warn!(id, err = %reason, "gallery failed");

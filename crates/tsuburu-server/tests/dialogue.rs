@@ -634,7 +634,7 @@ async fn a_sweep_gallery_waits_for_recognition_data_without_the_network() {
         language: "spanish".into(),
         ..grinder.settings().await
     };
-    grinder.update_settings(settings).await;
+    grinder.update_settings(settings).await.unwrap();
     store.enqueue(&[46], Priority::Background).unwrap();
 
     let processed = grinder.process(46).await;
@@ -703,7 +703,7 @@ async fn a_held_gallery_is_not_shown_as_being_indexed() {
         language: "spanish".into(),
         ..grinder.settings().await
     };
-    grinder.update_settings(settings).await;
+    grinder.update_settings(settings).await.unwrap();
     store.enqueue(&[46], Priority::Background).unwrap();
 
     assert_eq!(grinder.process(46).await, tsuburu_server::grinder::Processed::Held);
@@ -754,7 +754,7 @@ async fn sweeping_spanish(
         language: "spanish".into(),
         ..grinder.settings().await
     };
-    grinder.update_settings(settings).await;
+    grinder.update_settings(settings).await.unwrap();
     (grinder, store, asked)
 }
 
@@ -817,7 +817,7 @@ async fn the_hold_message_goes_once_indexing_is_stopped() {
 
     let off =
         tsuburu_server::grinder::GrinderSettings { enabled: false, ..grinder.settings().await };
-    grinder.update_settings(off).await;
+    grinder.update_settings(off).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_secs(35)).await;
 
     let status = grinder.status().await;
@@ -1181,7 +1181,7 @@ async fn the_sweep_stops_after_the_store_failed_to_record_a_gallery() {
         Arc::new(CountingReader(Arc::clone(&asked))),
     ));
     let on = tsuburu_server::grinder::GrinderSettings { enabled: true, ..grinder.settings().await };
-    grinder.update_settings(on).await;
+    grinder.update_settings(on).await.unwrap();
     store.enqueue(&[46], Priority::Background).unwrap();
     full.store(true, std::sync::atomic::Ordering::SeqCst);
     let sweep = tokio::spawn(Arc::clone(&grinder).run());
@@ -1284,7 +1284,7 @@ async fn the_sweep_stops_after_the_store_refused_a_refill() {
     let cfg = Config { scheme: "http".into(), ltn_domain: host, ..Config::default() };
     let (grinder, store, _) = grinder_on(disk, cfg);
     let on = tsuburu_server::grinder::GrinderSettings { enabled: true, ..grinder.settings().await };
-    grinder.update_settings(on).await;
+    grinder.update_settings(on).await.unwrap();
     full.store(true, std::sync::atomic::Ordering::SeqCst);
     let sweep = tokio::spawn(Arc::clone(&grinder).run());
 
@@ -1295,9 +1295,74 @@ async fn the_sweep_stops_after_the_store_refused_a_refill() {
     assert!(said.contains("restart tsuburu"), "{said}");
     let asked = server.received_requests().await.expect("requests are recorded");
     assert!(!asked.is_empty(), "the refill never reached the store");
+    // Past one idle round of the stopped sweep, which is 2 seconds.
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    let later = server.received_requests().await.expect("requests are recorded");
+    assert_eq!(later.len(), asked.len(), "hitomi was asked again after the stop");
     grinder.shutdown();
     sweep.abort();
     drop(store);
+}
+
+/// A store that refuses reads cannot take a refill either, so asking hitomi
+/// for the lists would be a request for nothing.
+#[tokio::test]
+async fn a_store_that_refuses_reads_costs_no_hitomi_request() {
+    let server = wiremock::MockServer::start().await;
+    let ids: Vec<u8> = [501i32, 502].iter().flat_map(|id| id.to_be_bytes()).collect();
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(ids))
+        .mount(&server)
+        .await;
+    let host = server.uri().trim_start_matches("http://").to_string();
+    let (disk, full) = filling_disk();
+    let cfg = Config { scheme: "http".into(), ltn_domain: host, ..Config::default() };
+    let (grinder, store, _) = grinder_on(disk, cfg);
+    let on = tsuburu_server::grinder::GrinderSettings { enabled: true, ..grinder.settings().await };
+    grinder.update_settings(on).await.unwrap();
+    full.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Too big for the file as it is, so the write has to grow it first.
+    let wide: Vec<f32> = (0..2_000_000u32).map(|n| n as f32).collect();
+    assert!(store.put_vector(1, 0, &wide).is_err(), "the disk took the write");
+    assert!(store.done_ids().is_err(), "the store can still be read");
+    let sweep = tokio::spawn(Arc::clone(&grinder).run());
+
+    until_restart_is_asked(&grinder).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+
+    let asked = server.received_requests().await.expect("requests are recorded");
+    assert!(asked.is_empty(), "hitomi was asked {} times", asked.len());
+    grinder.shutdown();
+    sweep.abort();
+}
+
+/// Once the store refuses writes, Settings says to restart. A change shown
+/// as saved then would be undone by that restart: the sweep downloading
+/// again, or read pages indexed again, against what the reader chose.
+#[tokio::test]
+async fn a_settings_change_the_store_refused_is_not_kept() {
+    let (disk, full) = filling_disk();
+    let cfg = Config { scheme: "nope".into(), ..Config::default() };
+    let (grinder, _store, _) = grinder_on(disk, cfg);
+    let before = grinder.settings().await;
+    full.store(true, std::sync::atomic::Ordering::SeqCst);
+    let changed = tsuburu_server::grinder::GrinderSettings {
+        read_indexing: !before.read_indexing,
+        ..before.clone()
+    };
+
+    let (status, body) = call(
+        app(Some(Arc::clone(&grinder))),
+        "PUT",
+        "/api/dialogue/settings",
+        Some(serde_json::to_value(&changed).unwrap()),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"], "storage", "{body}");
+    assert_eq!(grinder.settings().await, before, "the refused change is in use");
+    assert!(grinder.status().await.needs_restart, "Settings is not told to restart");
 }
 
 /// Once a write failed and redb dropped its cache, a read of the queue is
@@ -1309,7 +1374,7 @@ async fn the_sweep_stops_when_the_queue_cannot_be_read() {
     let cfg = Config { scheme: "nope".into(), ..Config::default() };
     let (grinder, store, _) = grinder_on(disk, cfg);
     let on = tsuburu_server::grinder::GrinderSettings { enabled: true, ..grinder.settings().await };
-    grinder.update_settings(on).await;
+    grinder.update_settings(on).await.unwrap();
     store.enqueue(&[46], Priority::Background).unwrap();
     full.store(true, std::sync::atomic::Ordering::SeqCst);
     // Too big for the file as it is, so the write has to grow it first.
@@ -1348,8 +1413,9 @@ async fn reading_stops_after_the_store_refused_a_read_page() {
     assert_eq!(reads.count(), 1, "a page was recognised only to be refused");
 }
 
-/// One gallery's damaged record is that gallery's problem: it is recorded as
-/// failed, and the sweep goes on with the next.
+/// One gallery's damaged record is that gallery's problem: it is replaced, the
+/// gallery's own result is recorded, and the sweep goes on with the next. The
+/// gallery fails here only because its scheme cannot be fetched.
 #[tokio::test(start_paused = true)]
 async fn a_damaged_record_fails_its_gallery_without_stopping_the_sweep() {
     let dir = tempfile::tempdir().unwrap();

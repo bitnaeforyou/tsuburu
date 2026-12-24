@@ -151,7 +151,7 @@ pub async fn update_settings(
     if settings.kinds.is_empty() {
         return Err(ApiError::bad_request("choose at least one gallery type"));
     }
-    grinder.update_settings(settings.clone()).await;
+    grinder.update_settings(settings.clone()).await?;
     Ok(Json(settings))
 }
 
