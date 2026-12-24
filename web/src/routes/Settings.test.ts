@@ -3,6 +3,7 @@
 import { tick } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render } from '@testing-library/svelte'
+import { ApiError } from '../lib/api'
 import { number, t } from '../lib/i18n.svelte'
 import Settings from './Settings.svelte'
 
@@ -51,6 +52,7 @@ vi.mock('../lib/api', async (original) => {
   )
   return {
     ...pending,
+    ApiError: real.ApiError,
     homeTags: async () => ({ tags: stored.tags }),
     setHomeTags: (tags: string[]) => saving(tags),
     hiddenTags: async () => ({ tags: hidden.tags }),
@@ -193,16 +195,48 @@ describe('the update panel', () => {
     expect(toggle.checked).toBe(false)
   })
 
-  test('a switch that could not be kept goes back and says why', async () => {
+  test('a switch that could not be kept goes back and says why in the reader\'s words', async () => {
     switching.mockClear()
-    switching.mockRejectedValueOnce(new Error('the library could not be opened'))
+    switching.mockRejectedValueOnce(
+      new ApiError('storage', 'the local library is unavailable', 'no_library'),
+    )
     const screen = await panel({ state: 'current' })
     const toggle = screen.getByRole('checkbox', { name: t('update.atStart') }) as HTMLInputElement
     await fireEvent.click(toggle)
     await settle()
     expect(switching).toHaveBeenCalledWith(false)
     expect(toggle.checked).toBe(true)
-    expect(screen.getByRole('alert').textContent).toContain('the library could not be opened')
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toBe(t('error.code.no_library'))
+    // The English diagnostic is kept, out of the way and marked as English.
+    const detail = screen.getByText('the local library is unavailable')
+    expect(detail.closest('details')).toBeTruthy()
+    expect(detail.getAttribute('lang')).toBe('en')
+    expect(toggle.getAttribute('aria-describedby')).toBe(alert.id)
+  })
+
+  test('a failure with no named cause says the switch was not kept', async () => {
+    switching.mockClear()
+    switching.mockRejectedValueOnce(new ApiError('network', 'could not reach the tsuburu server'))
+    const screen = await panel({ state: 'current' })
+    await fireEvent.click(screen.getByRole('checkbox', { name: t('update.atStart') }))
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe(t('settings.failed.atStart'))
+  })
+
+  test('the reason goes once the switch is kept', async () => {
+    switching.mockClear()
+    switching.mockRejectedValueOnce(new Error('no answer'))
+    const screen = await panel({ state: 'current' })
+    const toggle = screen.getByRole('checkbox', { name: t('update.atStart') }) as HTMLInputElement
+    await fireEvent.click(toggle)
+    await settle()
+    expect(screen.getByRole('alert')).toBeTruthy()
+    await fireEvent.click(toggle)
+    await settle()
+    expect(switching).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(toggle.hasAttribute('aria-describedby')).toBe(false)
   })
 
   test('a copy that was built rather than downloaded has no switch to offer', async () => {

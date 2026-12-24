@@ -29,6 +29,10 @@ export const ko: Messages = {
   'update.failed': '받지 못했습니다: {error}',
   'update.unpublished': '받아온 것이 아니라 직접 빌드한 복사본이라, 업데이트할 곳이 없습니다.',
   'update.atStart': '시작할 때 업데이트 확인',
+  'settings.failed.atStart': '설정을 저장하지 못해 그대로 두었습니다. 다시 시도하세요.',
+  'settings.failed.model': '모델에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.',
+  'settings.failed.pack': '팩을 저장하거나 확인하지 못했습니다. 서버 주소와 모델 이름을 확인하고 다시 시도하세요.',
+  'settings.failed.handoff': '파일을 보여 주거나 공유하지 못했습니다. 다시 시도하세요.',
 
   'quit.title': 'tsuburu 끄기',
   'quit.note': 'tsuburu 창을 닫는 것과 같습니다. 다시 쓰려면 tsuburu를 다시 실행하세요.',

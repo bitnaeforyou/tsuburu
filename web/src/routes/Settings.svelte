@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from '../lib/api'
-  import { kindName, t, type Key, number } from '../lib/i18n.svelte'
+  import { MESSAGES, kindName, t, type Key, number } from '../lib/i18n.svelte'
   import AppHeader from '../lib/AppHeader.svelte'
   import LocalePicker from '../lib/LocalePicker.svelte'
   import CorpusOffer from '../lib/CorpusOffer.svelte'
@@ -31,9 +31,9 @@
   let huntResult = $state<string | null>(null)
 
   let update = $state<api.UpdateState | null>(null)
-  let atStartError = $state<string | null>(null)
+  let atStartError = $state<unknown>(null)
   let model = $state<api.ModelState | null>(null)
-  let modelError = $state<string | null>(null)
+  let modelError = $state<unknown>(null)
   let cache = $state<{
     items: api.Stored[]
     total: number
@@ -45,7 +45,7 @@
   let pack = $state<api.EmbedderSettings | null>(null)
   let packCheck = $state<api.PackCheck | null>(null)
   let packBusy = $state(false)
-  let packError = $state<string | null>(null)
+  let packError = $state<unknown>(null)
 
 
   let artifactDir = $state('')
@@ -59,7 +59,31 @@
   // offering the wrong one is how a phone came to list files it could not
   // reach.
   let handoff = $state<api.HandoffMode | null>(null)
-  let handoffError = $state<string | null>(null)
+  let handoffError = $state<unknown>(null)
+
+  // Kinds whose catalogue sentence fits any control here. `network` is left
+  // out: its sentence is about hitomi, and these controls only talk to
+  // tsuburu itself.
+  const FAILURE_KINDS: Partial<Record<api.ApiErrorKind, Key>> = {
+    storage: 'error.storage',
+    bad_request: 'error.badRequest',
+    unsupported: 'error.unsupported',
+  }
+
+  /// The reader's own sentence for a failed control: the server's named
+  /// cause when the catalogue has one, else its kind, else what the control
+  /// could not do.
+  function explainFailure(cause: unknown, fallback: Key): string {
+    if (cause instanceof api.ApiError) {
+      const named = cause.code ? (`error.code.${cause.code}` as Key) : null
+      if (named && named in MESSAGES) return t(named)
+      const kind = FAILURE_KINDS[cause.kind]
+      if (kind) return t(kind)
+    }
+    return t(fallback)
+  }
+
+  const failureDetail = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
   // Fetching several gigabytes takes long enough that the switch has to keep
   // saying so. Asked unconditionally: turning it on answers before the first
@@ -76,7 +100,7 @@
       model = await api.modelState()
       modelError = null
     } catch (cause) {
-      modelError = cause instanceof Error ? cause.message : String(cause)
+      modelError = cause
     }
   }
 
@@ -86,7 +110,7 @@
       model = on ? await api.disableModel() : await api.enableModel()
       modelError = null
     } catch (cause) {
-      modelError = cause instanceof Error ? cause.message : String(cause)
+      modelError = cause
     }
   }
 
@@ -156,7 +180,7 @@
       // Svelte does not write `checked` again when the kept value has not
       // changed, so the box is put back by hand to what is kept.
       input.checked = update?.check_at_start ?? true
-      atStartError = cause instanceof Error ? cause.message : String(cause)
+      atStartError = cause
     }
   }
 
@@ -221,7 +245,7 @@
       pack = await api.setPack(pack)
       packCheck = await api.checkPack()
     } catch (cause) {
-      packError = cause instanceof Error ? cause.message : String(cause)
+      packError = cause
     } finally {
       packBusy = false
     }
@@ -328,7 +352,7 @@
     try {
       await api.handOverShards(names)
     } catch (cause) {
-      handoffError = cause instanceof Error ? cause.message : String(cause)
+      handoffError = cause
     }
   }
 
@@ -458,6 +482,19 @@
   const running = $derived(status?.status ?? null)
 </script>
 
+<!-- One line per failed control. The sentence is the reader's language and
+     is what the control points at; the server's English stays behind
+     Details for a bug report. -->
+{#snippet failure(id: string, cause: unknown, fallback: Key)}
+  <div class="failure">
+    <p class="muted small" role="alert" {id}>{explainFailure(cause, fallback)}</p>
+    <details class="muted small">
+      <summary>{t('error.details')}</summary>
+      <p lang="en">{failureDetail(cause)}</p>
+    </details>
+  </div>
+{/snippet}
+
 <AppHeader active="settings" />
 
 {#if stopped}
@@ -551,11 +588,12 @@
           <input
             type="checkbox"
             checked={update.check_at_start}
+            aria-describedby={atStartError ? 'at-start-failure' : undefined}
             onchange={(e) => void setCheckAtStart(e.currentTarget)}
           />
           {t('update.atStart')}
         </label>
-        {#if atStartError}<p class="muted small" role="alert">{atStartError}</p>{/if}
+        {#if atStartError}{@render failure('at-start-failure', atStartError, 'settings.failed.atStart')}{/if}
       {/if}
     </section>
 
@@ -616,6 +654,7 @@
             disabled={!model}
             onclick={toggleModel}
             aria-pressed={model?.state === 'ready'}
+            aria-describedby={modelError ? 'model-failure' : undefined}
           >
             {model?.state === 'off' || model?.state === 'failed'
               ? model?.kept
@@ -641,7 +680,7 @@
         {:else if model?.kept}
           <p class="muted small">{t('model.kept', { size: gigabytes(model.bytes) })}</p>
         {/if}
-        {#if modelError}<p class="muted small">{modelError}</p>{/if}
+        {#if modelError}{@render failure('model-failure', modelError, 'settings.failed.model')}{/if}
     </section>
   {/if}
 
@@ -897,7 +936,10 @@
                     : ''}
                 </span>
                 {#if handoff === 'share' || handoff === 'reveal'}
-                  <button onclick={() => void handOver([file.name])}>
+                  <button
+                    onclick={() => void handOver([file.name])}
+                    aria-describedby={handoffError ? 'handoff-failure' : undefined}
+                  >
                     {handoff === 'share' ? t('handoff.share') : t('handoff.reveal')}
                   </button>
                 {/if}
@@ -905,13 +947,16 @@
             {/each}
           </ul>
           {#if (handoff === 'share' || handoff === 'reveal') && names.length > 1}
-            <button onclick={() => void handOver(names)}>
+            <button
+              onclick={() => void handOver(names)}
+              aria-describedby={handoffError ? 'handoff-failure' : undefined}
+            >
               {handoff === 'share'
                 ? t('handoff.shareAll', { n: names.length })
                 : t('handoff.revealAll', { n: names.length })}
             </button>
           {/if}
-          {#if handoffError}<p class="muted small">{handoffError}</p>{/if}
+          {#if handoffError}{@render failure('handoff-failure', handoffError, 'settings.failed.handoff')}{/if}
         {/if}
       </div>
     </section>
@@ -961,7 +1006,13 @@
             <div class="row">
               <input bind:value={pack.url} aria-label={t('dialogue.packUrl')} />
               <input bind:value={pack.model} aria-label={t('dialogue.packModel')} />
-              <button type="submit" disabled={packBusy}>{t('dialogue.packSave')}</button>
+              <button
+                type="submit"
+                disabled={packBusy}
+                aria-describedby={packError ? 'pack-failure' : undefined}
+              >
+                {t('dialogue.packSave')}
+              </button>
             </div>
           {/if}
           {#if packBusy}
@@ -977,7 +1028,7 @@
               })}
             </p>
           {:else if packError}
-            <p class="muted small">{packError}</p>
+            {@render failure('pack-failure', packError, 'settings.failed.pack')}
           {/if}
         </form>
       {/if}
@@ -1337,5 +1388,17 @@
   }
   .advanced :global(strong) {
     color: var(--text);
+  }
+  /* A tap target, as in ErrorNote: 2.75rem is 44px at the default size. */
+  .failure summary {
+    cursor: pointer;
+    width: fit-content;
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    padding-block: 0.6rem;
+    padding-inline-end: 0.75rem;
+  }
+  .failure details p {
+    margin: 0;
   }
 </style>

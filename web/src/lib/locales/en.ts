@@ -29,6 +29,10 @@ export const en = {
   'update.failed': 'It could not be fetched: {error}',
   'update.unpublished': 'This copy was built rather than downloaded, so there is nowhere to update from.',
   'update.atStart': 'Check for updates on start',
+  'settings.failed.atStart': 'The setting could not be saved, so it stays as it was. Try again.',
+  'settings.failed.model': 'tsuburu could not reach the model. Try again in a moment.',
+  'settings.failed.pack': 'The pack could not be saved or checked. Check the server URL and model name, then try again.',
+  'settings.failed.handoff': 'The files could not be shown or shared. Try again.',
 
   'quit.title': 'Quit tsuburu',
   'quit.note': 'The same as closing its window. Start tsuburu again to come back.',

@@ -29,6 +29,10 @@ export const ja: Messages = {
   'update.failed': '取得できませんでした: {error}',
   'update.unpublished': 'ダウンロードしたものではなく自分でビルドした複製なので、更新元がありません。',
   'update.atStart': '起動時にアップデートを確認',
+  'settings.failed.atStart': '設定を保存できなかったため、元のままです。もう一度お試しください。',
+  'settings.failed.model': 'モデルに接続できませんでした。少し待ってからもう一度お試しください。',
+  'settings.failed.pack': 'パックを保存または確認できませんでした。サーバーの URL とモデル名を確かめて、もう一度お試しください。',
+  'settings.failed.handoff': 'ファイルを表示または共有できませんでした。もう一度お試しください。',
 
   'quit.title': 'tsuburu を終了',
   'quit.note': 'tsuburu のウィンドウを閉じるのと同じです。また使うときは tsuburu をもう一度起動してください。',
