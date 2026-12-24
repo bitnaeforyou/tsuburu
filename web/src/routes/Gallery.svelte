@@ -4,6 +4,7 @@
   import { untrack } from 'svelte'
   import { contentTag, i18n, kindName, languageName, t, number } from '../lib/i18n.svelte'
   import ErrorNote from '../lib/ErrorNote.svelte'
+  import { keepMarking, overflows } from '../lib/layoutMark'
   import { downloaded, library, read as readSoFar } from '../lib/library.svelte'
   import { toArtist, toGallery, toKeyword, toSearch, toSeries, toTerm } from '../lib/router'
   import { split as splitTag } from '../lib/tags'
@@ -21,6 +22,16 @@
 
   /** 진행 상황을 쓰기 전에 기다리는 시간. 페이지마다 쓰면 디스크가 시끄럽다. */
   const SAVE_DELAY = 1000
+
+  let bar = $state<HTMLElement>()
+  let counter = $state<HTMLElement>()
+  // At 320px under 200% text zoom, with every button at its floor and the
+  // title at no width, a four-digit counter on both sides still overflowed
+  // the bar by about 10px. Only then does it drop to the smaller size.
+  $effect(() => {
+    const header = bar
+    if (header && counter) return keepMarking([header, counter], counter, 'tight', () => overflows(header))
+  })
 
   /// A page in the address means reading; without one this is the work itself,
   /// which is what you want when you have just found it and are deciding.
@@ -278,7 +289,7 @@
   const kindOf = (kind: string | null) => (kind ? kindName(kind) : null)
 </script>
 
-<header class:bare class:tucked class:reading>
+<header bind:this={bar} class:bare class:tucked class:reading>
   <button onclick={back} title={t('gallery.back')}>&larr; <span class="word">{t('gallery.back')}</span></button>
   {#if reading}
     <!-- While the pages have the screen, the bar is the only thing left
@@ -299,8 +310,8 @@
     </button>
   {/if}
   {#if gallery && reading}
-    <button class="info" onclick={() => (location.hash = toGallery(id))} title={t('gallery.info')}>{t('gallery.info')}</button>
-    <span class="counter">{current + 1} / {gallery.pages.length}</span>
+    <button class="info" onclick={() => (location.hash = toGallery(id))} title={t('gallery.info')}><span class="label">{t('gallery.info')}</span></button>
+    <span bind:this={counter} class="counter">{current + 1} / {gallery.pages.length}</span>
   {/if}
   <LocalePicker />
 </header>
@@ -555,12 +566,20 @@
   }
   /* When even a title of no width leaves too little room (a page count in
      the thousands at 320px, or a larger default font size), the info button
-     is cut short next; its tooltip and its name keep the whole word. */
+     is cut short next, its word ending in an ellipsis; its tooltip and its
+     name keep the whole word. The word has a box of its own because the
+     button is a flex container, and an ellipsis needs a block around the
+     text. */
   header > button.info {
     flex-shrink: 1;
     min-inline-size: max(2.75rem, 44px);
     overflow: hidden;
+  }
+  header > button.info .label {
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* Touch targets of at least 44px at every width: a phone held sideways
@@ -603,6 +622,11 @@
        size and out-shouting the title beside it. */
     font-size: var(--text-md);
     font-variant-numeric: tabular-nums;
+  }
+  /* Set by `keepMarking` only when the bar would scroll sideways with
+     everything else at its floor. */
+  .counter:global(.tight) {
+    font-size: var(--text-xs);
   }
 
   main {

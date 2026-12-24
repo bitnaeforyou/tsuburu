@@ -477,15 +477,32 @@ test('the reader bar gives way to a large default font before it overflows', () 
 
 // A page count in the thousands at 320px, or a larger default font size,
 // left no room even with a title of no width: the info button gives way
-// next, never below a 44px target.
+// next, never below a 44px target. The button is a flex container, which
+// gives a bare text child no ellipsis, so the word has a span of its own.
 test('the reader bar info button gives way after the title', () => {
-  const info = compiledRule(
-    '../routes/Gallery.svelte',
-    /header(?:\.svelte-[\w-]+)? > button\.info(?::where\(\.svelte-[\w-]+\))?/,
-  )
+  const file = '../routes/Gallery.svelte'
+  const info = compiledRule(file, /header(?:\.svelte-[\w-]+)? > button\.info(?::where\(\.svelte-[\w-]+\))?/)
   expect(info).toMatch(/flex-shrink:\s*1/)
   expect(info).toMatch(/min-inline-size:\s*max\(2\.75rem, 44px\)/)
-  expect(info).toMatch(/text-overflow:\s*ellipsis/)
+  const label = compiledRule(
+    file,
+    /header(?:\.svelte-[\w-]+)? > button\.info(?::where\(\.svelte-[\w-]+\))? \.label(?::where\(\.svelte-[\w-]+\))?/,
+  )
+  expect(label).toMatch(/min-width:\s*0/)
+  expect(label).toMatch(/overflow:\s*hidden/)
+  expect(label).toMatch(/text-overflow:\s*ellipsis/)
+  expect(readFileSync(new URL(file, import.meta.url), 'utf8')).toMatch(
+    /title=\{t\('gallery\.info'\)\}><span class="label">\{t\('gallery\.info'\)\}<\/span><\/button>/,
+  )
+})
+
+// At 320px under 200% text zoom a four-digit counter on both sides was the
+// one thing left that could not give way, and the bar scrolled by about
+// 10px. `keepMarking` marks it only then, and the mark takes it to the
+// badge size.
+test('the reader bar counter takes the badge size when the bar would scroll', () => {
+  const tight = compiledRule('../routes/Gallery.svelte', /\.counter(?:\.svelte-[\w-]+)?\.tight/)
+  expect(tight).toMatch(/font-size:\s*var\(--text-xs\)/)
 })
 
 // At a 20 or 24px default font on a 320 or 360px phone, both words and the
