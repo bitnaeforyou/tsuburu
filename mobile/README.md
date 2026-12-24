@@ -131,6 +131,10 @@ wants it signs it themselves:
 $ ./build-ios-unsigned.sh          # -> dist/tsuburu-<version>-unsigned.ipa
 ```
 
+For a copy meant to be handed out, run it as
+`TSUBURU_RELEASES=<owner/repo> ./build-ios-unsigned.sh`; without it the app
+never offers the corpus or an update.
+
 Then AltStore or SideStore on the phone, or Sideloadly from a computer, signs
 it with *your* Apple ID. Nothing of ours is in that signature and no account
 of ours is involved. A free Apple ID lasts seven days before the app stops
