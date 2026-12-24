@@ -1,5 +1,5 @@
-//! Quitting from Settings: offered only where a console started the program
-//! on this machine, and refused everywhere else.
+//! Quitting from Settings: offered only where a console window on this
+//! machine runs the program, and refused everywhere else.
 //!
 //! Nothing here stops a process: the tests watch the signal the CLI waits on.
 
@@ -46,7 +46,7 @@ async fn a_console_on_this_machine_quits_when_asked() {
 
     let reply = send(&app, Method::POST, "/api/quit").await;
     assert_eq!(reply.status, StatusCode::ACCEPTED);
-    assert_eq!(reply.json(), json!({ "available": true }));
+    assert!(reply.body.is_empty(), "{:?}", reply.body);
     assert!(was_asked(&state, PROMPTLY).await);
 }
 
@@ -61,8 +61,7 @@ async fn without_a_console_it_is_neither_offered_nor_taken() {
     assert_eq!(reply.json(), json!({ "available": false }));
 
     let reply = send(&app, Method::POST, "/api/quit").await;
-    assert_eq!(reply.status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(reply.json()["error"], "unsupported");
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert!(!was_asked(&state, NOT_GIVEN).await);
 }
 
@@ -77,7 +76,7 @@ async fn a_server_on_a_network_cannot_be_quit_from_a_page() {
     assert_eq!(reply.json(), json!({ "available": false }));
 
     let reply = send(&app, Method::POST, "/api/quit").await;
-    assert_eq!(reply.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert!(!was_asked(&state, NOT_GIVEN).await);
 }
 
