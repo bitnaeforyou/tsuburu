@@ -25,15 +25,25 @@ export TSUBURU_SIGNING_DIR="$root/keys"
 export STUB="$root/stub"
 mkdir -p "$HOME" "$TSUBURU_SIGNING_DIR" "$root/bin" "$root/fixtures"
 
-# Every case runs from a copy of the checkout, so nothing a case writes lands
-# in the checkout itself.
+# sign writes the list it uploads into tools/corpus of the checkout it runs
+# from. Every case runs from a copy of the checkout, without the list this
+# checkout records, and the checkout's own tools/corpus is checked unchanged
+# at the end.
+real_corpus_state() {
+  ls -la "$real_tools/corpus" 2> /dev/null || true
+  { cat "$real_tools/corpus/SHA256SUMS" "$real_tools/corpus/SHA256SUMS.sig" 2> /dev/null || true; } | cksum
+}
+real_corpus_before="$(real_corpus_state)"
+# Copies the checkout's tools and signed.rs into folder $1.
 copy_checkout() {
   mkdir -p "$1/crates/tsuburu-update/src"
   cp -R "$real_tools" "$1/tools"
+  rm -f "$1/tools/corpus/SHA256SUMS" "$1/tools/corpus/SHA256SUMS.sig"
   cp "$real_tools/../crates/tsuburu-update/src/signed.rs" "$1/crates/tsuburu-update/src/signed.rs"
 }
 copy_checkout "$root/repo"
 tools="$root/repo/tools"
+anchor="$tools/corpus"
 
 openssl genpkey -algorithm ed25519 -out "$TSUBURU_SIGNING_DIR/releases.key" 2> /dev/null
 openssl pkey -in "$TSUBURU_SIGNING_DIR/releases.key" -pubout -out "$TSUBURU_SIGNING_DIR/releases.pub"
@@ -196,7 +206,7 @@ C="$(make_shard 2 'shard c')"
 
 # A fresh release holding the named shards, and nothing else.
 release() {
-  rm -rf "$STUB"
+  rm -rf "$STUB" "$anchor"
   mkdir -p "$STUB/assets" "$STUB/digests" "$STUB/states" "$STUB/corrupt" "$STUB/skip" "$STUB/hide"
   : > "$STUB/calls.log"
   local name
@@ -209,11 +219,61 @@ expected_list() {
   for name in "$@"; do printf '%s  %s\n' "$(sha256_of "$root/fixtures/$name")" "$name"; done | sort -k 2
 }
 
+# Writes list text $2 and its signature with the throwaway key into folder $1.
+signed_pair_into() {
+  mkdir -p "$1"
+  printf '%s' "$2" > "$1/SHA256SUMS"
+  openssl pkeyutl -sign -inkey "$TSUBURU_SIGNING_DIR/releases.key" -rawin \
+    -in "$1/SHA256SUMS" -out "$1/SHA256SUMS.sig"
+}
+
 # Puts list text $1 on the release, signed with the throwaway key.
 put_signed_list() {
-  printf '%s' "$1" > "$STUB/assets/SHA256SUMS"
-  openssl pkeyutl -sign -inkey "$TSUBURU_SIGNING_DIR/releases.key" -rawin \
-    -in "$STUB/assets/SHA256SUMS" -out "$STUB/assets/SHA256SUMS.sig"
+  signed_pair_into "$STUB/assets" "$1"
+}
+
+# Records list text $1, signed, as the anchor in tools/corpus of the copy, or
+# of the checkout folder $2.
+put_signed_anchor() {
+  signed_pair_into "${2:-$root/repo}/tools/corpus" "$1"
+}
+
+# Records the release's list and signature as the anchor in tools/corpus of
+# the copy, or of the checkout folder $1.
+anchor_release_list() {
+  local dir="${1:-$root/repo}/tools/corpus"
+  mkdir -p "$dir"
+  cp "$STUB/assets/SHA256SUMS" "$STUB/assets/SHA256SUMS.sig" "$dir/"
+}
+
+anchor_is_release_list() {
+  cmp -s "$anchor/SHA256SUMS" "$STUB/assets/SHA256SUMS" && cmp -s "$anchor/SHA256SUMS.sig" "$STUB/assets/SHA256SUMS.sig"
+}
+
+no_anchor() {
+  [ ! -e "$anchor/SHA256SUMS" ] && [ ! -e "$anchor/SHA256SUMS.sig" ]
+}
+
+# Dates the anchor back, so anchor_untouched can tell whether a run wrote it.
+# A missing anchor is left missing, and anchor_untouched then fails.
+age_anchor() {
+  [ -f "$anchor/SHA256SUMS" ] && touch -t 200001010000 "$anchor/SHA256SUMS"
+  [ -f "$anchor/SHA256SUMS.sig" ] && touch -t 200001010000 "$anchor/SHA256SUMS.sig"
+  touch -t 200001010001 "$root/anchor-mark"
+}
+
+anchor_untouched() {
+  [ -f "$anchor/SHA256SUMS" ] && [ -f "$anchor/SHA256SUMS.sig" ] \
+    && [ -z "$(find "$anchor" -type f -newer "$root/anchor-mark")" ]
+}
+
+shards_fetched() {
+  grep -qF -- '-p *.tsd' "$STUB/calls.log"
+}
+
+prints_commit_steps() {
+  grep -qF "git add tools/corpus/SHA256SUMS tools/corpus/SHA256SUMS.sig" "$root/out" \
+    && grep -qF 'git commit -m "chore(corpus): record the signed corpus list"' "$root/out"
 }
 
 release_list_verifies() {
@@ -300,24 +360,37 @@ release "$A" "$B"
 case_run "no signed list, without --first-signing: stops" 1 \
   '[ "$(uploads)" -eq 0 ] && grep -q "holds no signed list" "$root/out" && grep -q "run again with --first-signing" "$root/out"' \
   sign
-case_run "no signed list, with --first-signing (trust on first use): signs" 0 \
-  '[ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B")" ] && release_list_verifies && ! grep -q / "$STUB/assets/SHA256SUMS" && [ "$(uploads)" -eq 1 ] && grep -q "first signing" "$root/out" && grep -q "TSUBURU_TEST_PUBLISHER_PEM is set" "$root/out"' \
+case_run "no signed list, with --first-signing (trust on first use): signs and writes the anchor" 0 \
+  '[ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B")" ] && release_list_verifies && ! grep -q / "$STUB/assets/SHA256SUMS" && [ "$(uploads)" -eq 1 ] && grep -q "first signing" "$root/out" && grep -q "TSUBURU_TEST_PUBLISHER_PEM is set" "$root/out" && anchor_is_release_list && prints_commit_steps' \
   sign --first-signing
-case_run "verify after signing" 0 "" verify
+case_run "verify after signing, anchor equal to the release list: passes" 0 \
+  'grep -q "is the one recorded in tools/corpus" "$root/out"' verify
 
 : > "$STUB/calls.log"
-case_run "--first-signing with a signed list that verifies: stops" 1 \
-  '[ "$(uploads)" -eq 0 ] && grep -q "already carries a signed list that verifies" "$root/out"' \
+case_run "--first-signing with an anchor: stops before anything is fetched" 1 \
+  '[ ! -s "$STUB/calls.log" ] && grep -q "tools/corpus already records a signed list" "$root/out"' \
   sign --first-signing
 
+age_anchor
 : > "$STUB/calls.log"
-case_run "previous list present and unchanged: no upload" 0 '[ "$(uploads)" -eq 0 ] && grep -q "nothing to upload" "$root/out"' sign
+case_run "anchor and release list match, shards unchanged: no upload, anchor untouched" 0 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "nothing to upload" "$root/out" && anchor_untouched && ! prints_commit_steps' sign
 
 cp "$root/fixtures/$C" "$STUB/assets/$C"
 : > "$STUB/calls.log"
-case_run "new shard added: signs" 0 \
-  '[ "$(uploads)" -eq 1 ] && grep -q "^new: $C" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ]' \
+case_run "new shard added, with an anchor: signs and updates the anchor" 0 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "^new: $C" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && anchor_is_release_list && prints_commit_steps' \
   sign
+
+# The release carries a list that verifies, but the checkout records none.
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+case_run "the release has a verifying list but there is no anchor: stops" 1 \
+  '! shards_fetched && [ "$(uploads)" -eq 0 ] && grep -q "but tools/corpus records none" "$root/out" && no_anchor' sign
+case_run "the release has a verifying list but there is no anchor, with --first-signing: stops" 1 \
+  '! shards_fetched && [ "$(uploads)" -eq 0 ] && grep -q "but tools/corpus records none" "$root/out" && no_anchor' \
+  sign --first-signing
 
 # A previous signed list holding another digest for B under the same name
 # (same 16 leading digits), as a shard replaced on the release would show.
@@ -328,12 +401,15 @@ changed_previous() {
   changed="${digest:0:63}$([ "${digest:63:1}" = 0 ] && echo 1 || echo 0)"
   put_signed_list "$(expected_list "$A" "$B" | sed "s/^$digest/$changed/")
 "
+  anchor_release_list
 }
 changed_previous
-case_run "changed hash without --replace: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "was signed as" "$root/out"' sign
+age_anchor
+case_run "changed hash with an anchor, without --replace: stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "was signed as" "$root/out" && anchor_untouched' sign
 changed_previous
-case_run "changed hash with --replace: signs" 0 \
-  '[ "$(uploads)" -eq 1 ] && grep -q "replaced on purpose: $B" "$root/out" && release_list_verifies' \
+case_run "changed hash with an anchor, with --replace: signs and updates the anchor" 0 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "replaced on purpose: $B" "$root/out" && release_list_verifies && anchor_is_release_list && prints_commit_steps' \
   sign --replace "$B"
 
 # A previous signed list naming C, which the release no longer holds.
@@ -341,25 +417,83 @@ removed_previous() {
   release "$A" "$B"
   put_signed_list "$(expected_list "$A" "$B" "$C")
 "
+  anchor_release_list
 }
 removed_previous
 case_run "removed name without --replace: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "is gone from the release" "$root/out"' sign
 removed_previous
 case_run "removed name with --replace: signs" 0 \
-  '[ "$(uploads)" -eq 1 ] && grep -q "withdrawn on purpose: $C" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B")" ]' \
+  '[ "$(uploads)" -eq 1 ] && grep -q "withdrawn on purpose: $C" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B")" ] && anchor_is_release_list' \
   sign --replace "$C"
 
 release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
 "
-case_run "--replace naming an unchanged shard: stops" 1 '[ "$(uploads)" -eq 0 ]' sign --replace "$A"
+anchor_release_list
+case_run "--replace naming an unchanged shard: stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "^--replace $A: the signed list does not hold" "$root/out"' sign --replace "$A"
 
 release "$A" "$B" "$C"
 put_signed_list "$(expected_list "$A" "$B")
 "
+anchor_release_list
 case_run "--replace naming a shard the previous list never held: stops" 1 \
   '[ "$(uploads)" -eq 0 ] && grep -q "^--replace $C: the signed list does not hold" "$root/out"' \
   sign --replace "$C"
+
+# The release lost its list; the anchor still records it.
+lost_release_list() {
+  release "$A" "$B"
+  put_signed_list "$(expected_list "$A" "$B")
+"
+  anchor_release_list
+  rm "$STUB/assets/SHA256SUMS" "$STUB/assets/SHA256SUMS.sig"
+}
+lost_release_list
+age_anchor
+case_run "release list deleted, anchor present, shards unchanged: signs again against the anchor" 0 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "must match the one recorded in tools/corpus" "$root/out" && ! grep -q "first signing" "$root/out" && release_list_verifies && anchor_is_release_list && anchor_untouched && ! prints_commit_steps' \
+  sign
+
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+anchor_release_list
+printf 'changed\n' >> "$STUB/assets/SHA256SUMS"
+case_run "release pair does not verify, anchor present, shards unchanged: signs again against the anchor" 0 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "that do not verify; the new list must match the one recorded in tools/corpus" "$root/out" && release_list_verifies && anchor_is_release_list' \
+  sign
+
+changed_previous
+rm "$STUB/assets/SHA256SUMS" "$STUB/assets/SHA256SUMS.sig"
+case_run "release list deleted, anchor present, changed hash without --replace: stops" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "was signed as" "$root/out"' sign
+
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+put_signed_anchor "$(expected_list "$A" "$B" "$C")
+"
+case_run "release list differs from the anchor: stops before any shard is fetched" 1 \
+  '! shards_fetched && [ "$(uploads)" -eq 0 ] && grep -q "release list and the repository anchor in tools/corpus disagree" "$root/out"' sign
+
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+anchor_release_list
+printf 'changed\n' >> "$anchor/SHA256SUMS"
+: > "$STUB/calls.log"
+case_run "anchor that does not verify: stops before anything is fetched" 1 \
+  '[ ! -s "$STUB/calls.log" ] && grep -q "anchor in tools/corpus does not verify" "$root/out" && grep -q "openssl: " "$root/out"' sign
+
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+anchor_release_list
+rm "$anchor/SHA256SUMS.sig"
+: > "$STUB/calls.log"
+case_run "anchor with the list but no signature: stops before anything is fetched" 1 \
+  '[ ! -s "$STUB/calls.log" ] && grep -q "tools/corpus holds only one of" "$root/out"' sign
 
 release "$A" "$B"
 printf 'not a shard\n' > "$STUB/assets/tsuburu-9.9.9.apk"
@@ -375,7 +509,7 @@ case_run "digest differs from what GitHub reports: stops" 1 '[ "$(uploads)" -eq 
 
 release "$A" "$B"
 printf 'broken in transit\n' > "$STUB/corrupt/$B"
-case_run "broken download: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "GitHub reports" "$root/out"' sign --first-signing
+case_run "broken download: stops" 1 '[ "$(uploads)" -eq 0 ] && grep -q "GitHub reports" "$root/out" && no_anchor' sign --first-signing
 
 release "$A" "$B"
 : > "$STUB/skip/$B"
@@ -432,8 +566,8 @@ case_run "a pair that does not verify, without --first-signing: stops and shows 
   '[ "$(uploads)" -eq 0 ] && grep -q "that do not verify" "$root/out" && grep -q "openssl: " "$root/out"' \
   sign
 unverified_pair
-case_run "a pair that does not verify, with --first-signing: signs" 0 \
-  '[ "$(uploads)" -eq 1 ] && release_list_verifies && grep -q "first signing: the release holds a SHA256SUMS and SHA256SUMS.sig that do not verify" "$root/out"' \
+case_run "a pair that does not verify, no anchor, with --first-signing: signs and writes the anchor" 0 \
+  '[ "$(uploads)" -eq 1 ] && release_list_verifies && grep -q "first signing: the release holds a SHA256SUMS and SHA256SUMS.sig that do not verify" "$root/out" && anchor_is_release_list' \
   sign --first-signing
 
 release "$A" "$B"
@@ -456,7 +590,11 @@ case_run "verify without a list: fails" 1 'grep -q "has no signed list" "$root/o
 release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
 "
-case_run "verify a valid signed list: passes" 0 'grep -q "valid signed list of 2 shards" "$root/out"' verify
+case_run "verify a valid signed list, no anchor: passes with a notice" 0 \
+  'grep -q "valid signed list of 2 shards" "$root/out" && grep -q "no signed list is recorded in tools/corpus" "$root/out"' verify
+anchor_release_list
+case_run "verify with the anchor equal to the release list: passes" 0 \
+  'grep -q "valid signed list of 2 shards" "$root/out" && grep -q "is the one recorded in tools/corpus" "$root/out" && ! grep -q "no signed list is recorded" "$root/out"' verify
 
 echo 3 > "$STUB/cap"
 case_run "verify when the release names fewer assets than its pages list: fails" 1 \
@@ -482,6 +620,20 @@ release "$A"
 put_signed_list "$(expected_list "$A" "$B")
 "
 case_run "verify a list naming a shard the release lacks: fails" 1 'grep -q "$B is listed" "$root/out"' verify
+
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+put_signed_anchor "$(expected_list "$A" "$B" "$C")
+"
+case_run "verify with an anchor that differs from the release list: fails" 1 \
+  'grep -q "release list and the repository anchor in tools/corpus disagree" "$root/out"' verify
+
+anchor_release_list
+printf 'changed\n' >> "$anchor/SHA256SUMS"
+: > "$STUB/calls.log"
+case_run "verify with an anchor that does not verify: fails before anything is fetched" 1 \
+  '[ ! -s "$STUB/calls.log" ] && grep -q "anchor in tools/corpus does not verify" "$root/out"' verify
 
 release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
@@ -529,7 +681,26 @@ put_signed_list "$(expected_list "$A" "$B")
 case_run "publish-release.sh with the test key set: stops" 1 \
   'grep -q "refused while publish-release.sh checks the corpus" "$root/out" && ! grep -q "no Android SDK" "$root/out"' \
   publish_with_test_key
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+anchor_release_list "$checkout"
+case_run "publish-release.sh with the anchor equal to the release list: continues" 1 \
+  'grep -q "is the one recorded in tools/corpus" "$root/out" && grep -q "no Android SDK" "$root/out"' publish
+put_signed_anchor "$(expected_list "$A" "$B" "$C")
+" "$checkout"
+case_run "publish-release.sh with an anchor that differs from the release list: stops" 1 \
+  'grep -q "release list and the repository anchor in tools/corpus disagree" "$root/out" && ! grep -q "no Android SDK" "$root/out"' publish
+rm -rf "$checkout/tools/corpus"
 
+real_corpus_after="$(real_corpus_state)"
+echo
+if [ "$real_corpus_after" = "$real_corpus_before" ]; then
+  echo "== the checkout's own tools/corpus: unchanged PASS"
+else
+  echo "== the checkout's own tools/corpus: changed FAIL"
+  failures=$((failures + 1))
+fi
 echo
 if [ "$failures" -eq 0 ]; then
   echo "all cases ended as expected"

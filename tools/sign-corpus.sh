@@ -15,24 +15,43 @@
 # uploads the list and the signature, and then runs verify. The release itself
 # is the input: it is exactly what every copy downloads.
 #
+# The repository anchor is the last list and signature sign uploaded, kept as
+# tools/corpus/SHA256SUMS and tools/corpus/SHA256SUMS.sig in this checkout and
+# committed. Before the first signing there is none. When it is there, it must
+# verify with the app's key and be a valid list, or sign and verify stop
+# before anything is fetched.
+#
 # The first signing trusts what the release holds at that moment (trust on
-# first use), and only happens on purpose: it needs --first-signing, which
-# is refused once the release carries a signed list that verifies. Every
-# later signing must match that list: a shard name it lists must keep its
-# digest, and must still be there. A shard changed or withdrawn on purpose
-# is named with --replace, once for each; new shards need nothing. Without
-# --first-signing, sign stops when the release has no signed list, only one
-# of SHA256SUMS and SHA256SUMS.sig, or a pair that does not verify. Upload
-# new shards, delete the ones no longer wanted, then sign at once: between
-# the delete and the signing, copies refuse the corpus as incomplete rather
-# than fetch anything.
+# first use), and only happens on purpose: it needs --first-signing, which is
+# refused once tools/corpus records a list. Without an anchor and without
+# --first-signing, sign stops when the release has no signed list, only one of
+# SHA256SUMS and SHA256SUMS.sig, or a pair that does not verify; it also stops
+# when the release carries a list that verifies but tools/corpus records none,
+# rather than take that list from the release.
+#
+# Every later signing must match the anchor: a shard name it lists must keep
+# its digest, and must still be there. A shard changed or withdrawn on purpose
+# is named with --replace, once for each; new shards need nothing. When the
+# release carries a list that verifies, it must be the anchor byte for byte,
+# or sign stops before any shard is downloaded. When the release has lost its
+# list, or holds one that does not verify, sign holds the new list to the
+# anchor alone, so no --first-signing is needed to put it back. Upload new
+# shards, delete the ones no longer wanted, then sign at once: between the
+# delete and the signing, copies refuse the corpus as incomplete rather than
+# fetch anything.
+#
+# Once a new list is uploaded and verify passes, sign writes it into
+# tools/corpus and prints the git commands that commit it. When the list is
+# unchanged and nothing is uploaded, tools/corpus is left as it is.
 #
 # verify downloads the list and its signature, checks the signature with the
 # key the app checks with (PUBLISHER in crates/tsuburu-update/src/signed.rs,
 # read from this checkout), checks every line against the shard grammar, and
 # checks that the release holds every listed shard with the listed digest.
-# publish-release.sh runs it before anything is signed, and a release is not
-# tagged until it passes.
+# When tools/corpus records a list, the release's pair must be that anchor
+# byte for byte; when it records none, verify says so and checks the release
+# on its own. publish-release.sh runs it before anything is signed, and a
+# release is not tagged until it passes.
 #
 # Both list the release's assets page by page and stop if that count differs
 # from the assets the release itself names.
@@ -157,12 +176,17 @@ signature_holds() {
   return 1
 }
 
+# Prints the root of the checkout this script is in.
+checkout_root() {
+  cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd
+}
+
 # Writes the key the app checks lists with, as a PEM file, to $1: the 32
 # bytes of PUBLISHER in the source, behind the fixed DER header of an Ed25519
 # public key.
 write_app_key() {
   local source hex
-  source="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/crates/tsuburu-update/src/signed.rs"
+  source="$(checkout_root)/crates/tsuburu-update/src/signed.rs"
   [ -r "$source" ] || die "cannot read $source; run this from a checkout of tsuburu."
   hex="$(awk '/^pub(\(crate\))? const PUBLISHER: \[u8; 32\] = \[/ { on = 1; next } on && /^\];/ { exit } on' "$source" \
     | grep -o '0x[0-9a-f][0-9a-f]' | sed 's/^0x//' | tr -d '\n')"
@@ -209,6 +233,42 @@ listed_digest() {
   awk -v name="$2" 'substr($0, 67) == name { print substr($0, 1, 64); exit }' "$1"
 }
 
+# Succeeds if folders $1 and $2 hold the same list and signature, byte for byte.
+same_pair() {
+  cmp -s "$1/$SUMS" "$2/$SUMS" && cmp -s "$1/$SIGNATURE" "$2/$SIGNATURE"
+}
+
+# Sets has_anchor to 1 if tools/corpus holds a list and its signature, once
+# both verify with the publisher's key and the list is a valid list of
+# shards; stops if they do not, or if only one of them is there.
+check_anchor() {
+  has_anchor=0
+  [ -e "$anchor/$SUMS" ] || [ -e "$anchor/$SIGNATURE" ] || return 0
+  { [ -f "$anchor/$SUMS" ] && [ -f "$anchor/$SIGNATURE" ]; } \
+    || die "tools/corpus holds only one of $SUMS and $SIGNATURE; restore both from git before going on."
+  signature_holds "$anchor" "$publisher" \
+    || die "the repository anchor in tools/corpus does not verify with the key copies of tsuburu check with; restore it from git before going on."
+  check_list "$anchor/$SUMS" \
+    || die "the repository anchor in tools/corpus is not a valid list of shards; restore it from git before going on."
+  has_anchor=1
+}
+
+# Writes the list and signature in $work into tools/corpus, with the usual
+# file modes rather than this script's umask, and says how to commit them.
+record_anchor() {
+  (
+    umask 022
+    mkdir -p "$anchor"
+    cat "$work/$SUMS" > "$anchor/$SUMS.new"
+    cat "$work/$SIGNATURE" > "$anchor/$SIGNATURE.new"
+    mv "$anchor/$SUMS.new" "$anchor/$SUMS"
+    mv "$anchor/$SIGNATURE.new" "$anchor/$SIGNATURE"
+  ) || die "the list was uploaded and verifies, but writing it to tools/corpus failed; put the release's $SUMS and $SIGNATURE there and commit them."
+  echo "wrote the signed list to tools/corpus; from the root of the checkout, record it with:"
+  echo "  git add tools/corpus/$SUMS tools/corpus/$SIGNATURE"
+  echo '  git commit -m "chore(corpus): record the signed corpus list"'
+}
+
 needs_key() {
   [ -r "$keys/$1" ] || die "missing $keys/$1"
 }
@@ -223,6 +283,10 @@ verify() {
   download_signed_list "$work/held"
   signature_holds "$work/held" "$publisher" || die "$SUMS on the $TAG release of $repo does not carry the publisher's signature."
   check_list "$work/held/$SUMS" || die "$SUMS on the $TAG release of $repo is not a valid list of shards."
+  if [ -n "$expected" ]; then
+    same_pair "$work/held" "$expected" \
+      || die "the $TAG release list and $expected_what disagree; find out which one changed before going on."
+  fi
   while IFS= read -r line; do
     digest="${line:0:64}"
     name="${line:66}"
@@ -239,6 +303,13 @@ verify() {
     [ -n "$(listed_digest "$work/held/$SUMS" "$name")" ] || echo "not in the signed list, never fetched: $name" >&2
   done < "$assets"
   echo "the $TAG release on $repo carries a valid signed list of $listed shards"
+  if [ "$expected" = "$anchor" ]; then
+    echo "the $TAG release list is the one recorded in tools/corpus"
+  elif [ -n "$expected" ]; then
+    echo "the $TAG release list is $expected_what"
+  else
+    echo "no signed list is recorded in tools/corpus; checked the release on its own" >&2
+  fi
 }
 
 sign() {
@@ -246,6 +317,8 @@ sign() {
   needs_key releases.pub
   same_key "$keys/releases.pub" "$publisher" \
     || die "$keys/releases.pub is not the key copies of tsuburu check with; nothing was downloaded or signed."
+  [ "$has_anchor" -eq 0 ] || [ "$first_signing" -eq 0 ] \
+    || die "tools/corpus already records a signed list; --first-signing is only for a corpus that was never signed. Sign without it."
   local assets="$work/assets.tsv" line name digest state held shards=0 has_sums=0 has_sig=0 previous=
   release_assets "$assets"
 
@@ -264,11 +337,11 @@ sign() {
   [ "$(cut -f 1 "$assets" | sort | uniq -d)" = "" ] || die "the release lists a name twice: $(cut -f 1 "$assets" | sort | uniq -d | tr '\n' ' ')"
 
   # --- the list signed before ---
-  local found
+  local found release_verifies=0
   if [ "$has_sums" -eq 1 ] && [ "$has_sig" -eq 1 ]; then
     download_signed_list "$work/previous"
     if signature_holds "$work/previous" "$publisher" && check_list "$work/previous/$SUMS"; then
-      previous="$work/previous/$SUMS"
+      release_verifies=1
     fi
     found="a $SUMS and $SIGNATURE that do not verify"
   elif [ "$has_sums" -eq 1 ]; then
@@ -278,10 +351,21 @@ sign() {
   else
     found="no signed list"
   fi
-  if [ -n "$previous" ]; then
-    [ "$first_signing" -eq 0 ] \
-      || die "the release already carries a signed list that verifies; --first-signing is only for a release without one. Sign without it."
-    echo "the release holds a signed list of $(grep -c '' "$previous") shards; the new one must match it"
+  # The anchor in tools/corpus is the list signed before. The release's own
+  # list must be the same bytes; when the release has lost it, the anchor
+  # alone is what the new list is held to.
+  if [ "$has_anchor" -eq 1 ]; then
+    if [ "$release_verifies" -eq 1 ]; then
+      same_pair "$work/previous" "$anchor" \
+        || die "the $TAG release list and the repository anchor in tools/corpus disagree; no shard was downloaded and nothing was signed. Find out which one changed before signing."
+      echo "the release holds the signed list recorded in tools/corpus, of $(grep -c '' "$anchor/$SUMS") shards; the new one must match it"
+    else
+      echo "the release holds $found; the new list must match the one recorded in tools/corpus" >&2
+    fi
+    previous="$anchor/$SUMS"
+  elif [ "$release_verifies" -eq 1 ]; then
+    echo "the release carries a signed list that verifies, but tools/corpus records none, and signing does not take the list from the release." >&2
+    die "If that list is the one signed here, put it in tools/corpus (gh release download $TAG --repo $repo -p $SUMS -p $SIGNATURE -D tools/corpus), commit it, and sign again."
   elif [ "$first_signing" -eq 1 ]; then
     echo "!! first signing: the release holds $found; this signing trusts every shard it holds now" >&2
   else
@@ -341,17 +425,29 @@ sign() {
   fi
 
   # --- sign and upload ---
-  if [ -n "$previous" ] && cmp -s "$previous" "$work/$SUMS"; then
+  local uploaded=0
+  if [ "$release_verifies" -eq 1 ] && cmp -s "$previous" "$work/$SUMS"; then
     echo "the release already holds this list, signed; nothing to upload"
   else
     openssl pkeyutl -sign -inkey "$keys/releases.key" -rawin -in "$work/$SUMS" -out "$work/$SIGNATURE"
     signature_holds "$work" "$publisher" || die "the signature just made does not verify with the key copies of tsuburu check with; nothing was uploaded."
     (cd "$work" && gh release upload "$TAG" "$SUMS" "$SIGNATURE" --repo "$repo" --clobber)
     echo "signed and uploaded a list of $shards shards"
+    uploaded=1
+    expected="$work"
+    expected_what="the list just signed"
   fi
 
   # --- that the release holds what was signed ---
   verify
+
+  # --- the anchor ---
+  [ "$uploaded" -eq 1 ] || return 0
+  if [ "$has_anchor" -eq 1 ] && same_pair "$work" "$anchor"; then
+    echo "tools/corpus already records this list"
+    return 0
+  fi
+  record_anchor
 }
 
 # Succeeds if $1 was named with --replace.
@@ -390,7 +486,16 @@ main() {
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' EXIT
   publisher="$work/publisher.pub"
-  case "$action" in sign | verify) write_publisher_key "$publisher" ;; esac
+  anchor="$(checkout_root)/tools/corpus"
+  expected=
+  expected_what="the repository anchor in tools/corpus"
+  case "$action" in
+    sign | verify)
+      write_publisher_key "$publisher"
+      check_anchor
+      [ "$has_anchor" -eq 0 ] || expected="$anchor"
+      ;;
+  esac
   case "$action" in
     sign) sign ;;
     verify) verify ;;
