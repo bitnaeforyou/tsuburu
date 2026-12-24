@@ -61,9 +61,9 @@ jobs:
           # Named so the pin does not depend on the branch's built-in default.
           toolchain: stable
           components: clippy, rustfmt
-      # Before any build: a lockfile that no longer matches its manifests
-      # would otherwise be rewritten quietly by the next build, here or in a
-      # release. The mobile shell is its own workspace with its own lockfile.
+      # The release build uses --locked and fails on a stale lockfile instead
+      # of rewriting it, so this step makes that fail on main long before a
+      # tag. The mobile shell is its own workspace with its own lockfile.
       - name: Check that both lockfiles are current
         if: matrix.os == 'ubuntu-latest'
         run: |
