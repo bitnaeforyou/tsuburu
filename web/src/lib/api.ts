@@ -365,8 +365,10 @@ export type GrinderStatus = {
   pages_per_second: number
   last_error: string | null
   galleries_this_session: number
-  /// The store refused a write, so the sweep has stopped until tsuburu is
-  /// started again.
+  /// The store refused a write or a read, so indexing (the sweep and pages
+  /// the reader opens) has stopped until tsuburu is started again. redb
+  /// refuses every write on a handle after one failed, and only a new
+  /// process opens a new one.
   needs_restart: boolean
 }
 

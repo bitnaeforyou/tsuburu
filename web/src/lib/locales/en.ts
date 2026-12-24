@@ -77,7 +77,7 @@ export const en = {
   'error.changed': 'hitomi has changed',
   'error.generic': 'Something went wrong',
   'error.network': 'hitomi could not be reached. Try again, or search what is already on this computer.',
-  'error.embedderNetwork': 'The meaning search got no answer. Check that tsuburu is running and the embedding server in Settings, then try again.',
+  'error.embedderNetwork': 'The meaning search got no answer. Check that tsuburu is running, check the embedding server in Settings, then try again.',
   'error.storage': 'The local database could not be read, so favorites, history and downloads are off. Starting tsuburu again usually fixes it.',
   'error.badRequest': 'That request was not something tsuburu can answer.',
   'error.unsupported': 'That is not available here.',
@@ -91,7 +91,7 @@ export const en = {
     'The embedding server you saved is not answering. Check that it is running, or save another one in Settings.',
   'error.code.saved_embedder_refused': 'The embedding server you saved answered but gave no usable vector. Check its URL and model name in Settings.',
   'error.code.no_embedder_url': 'Enter the embedding server URL before saving.',
-  'error.code.bad_embedder_url': 'Enter an embedding server URL in Settings that starts with http:// or https://, for example http://127.0.0.1:11434/v1/embeddings.',
+  'error.code.bad_embedder_url': 'In Settings, enter an embedding server URL that starts with http:// or https://, for example http://127.0.0.1:11434/v1/embeddings.',
   'error.code.no_embeddings':
     'There is no imported index to check the pack against. Import an llm-search-index directory under ‘Import a corpus’ first.',
   'error.code.no_embedder':

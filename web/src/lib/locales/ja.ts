@@ -76,7 +76,7 @@ export const ja: Messages = {
   'error.changed': 'hitomi の形式が変わりました',
   'error.generic': '問題が起きました',
   'error.network': 'hitomi に接続できませんでした。もう一度試すか、このコンピュータにすでにあるものから探してください。',
-  'error.embedderNetwork': '意味検索の答えが返ってきませんでした。tsuburu が動いているか、設定の埋め込みサーバーを確かめてから、もう一度試してください。',
+  'error.embedderNetwork': '意味検索の答えが返ってきませんでした。tsuburu が動いているか、設定の埋め込みサーバーが正しいかを確かめてから、もう一度試してください。',
   'error.storage': 'ローカルのデータベースを読めず、お気に入り・履歴・ダウンロードが止まっています。たいていは tsuburu を開き直せば直ります。',
   'error.badRequest': 'tsuburu が答えられる要求ではありません。',
   'error.unsupported': 'ここでは使えない機能です。',
