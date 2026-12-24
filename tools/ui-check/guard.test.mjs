@@ -1,27 +1,51 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
-import { blockReason, guardContext, isOpenable, openChecked } from './guard.mjs'
+import {
+  ACTIONS,
+  SERVER_ROUTES,
+  blockReason,
+  classify,
+  guardContext,
+  isOpenable,
+  newGuardedContext,
+  openChecked,
+} from './guard.mjs'
 
 const SERVER = 'http://127.0.0.1:41234/'
+const GALLERY = '0'
+const PAGE_HASH = 'a'.repeat(64)
+const COVER_HASH = 'b'.repeat(64)
+const OTHER_HASH = 'c'.repeat(64)
 
-function fakeContext({ pages = [] } = {}) {
+function fakeContext({ pages = [], webSockets = true } = {}) {
   const routes = []
   const sockets = []
   const opened = []
-  return {
+  const listeners = {}
+  const context = {
     routes,
     sockets,
     opened,
+    listeners,
+    closed: false,
     pages: () => pages,
     route: async (pattern, handler) => routes.push({ pattern, handler }),
-    routeWebSocket: async (pattern, handler) => sockets.push({ pattern, handler }),
+    on: (event, handler) => {
+      listeners[event] = handler
+    },
     newPage: async () => ({ goto: async (url) => opened.push(url) }),
+    close: async () => {
+      context.closed = true
+    },
   }
+  if (webSockets) context.routeWebSocket = async (pattern, handler) => sockets.push({ pattern, handler })
+  return context
 }
 
-function fakeRoute(url, method = 'GET') {
-  const outcome = { aborted: null, passed: false }
+function fakeRoute(url, method = 'GET', answer = '') {
+  const outcome = { aborted: null, passed: false, fulfilled: null }
   return {
     outcome,
     request: () => ({ url: () => url, method: () => method }),
@@ -31,30 +55,111 @@ function fakeRoute(url, method = 'GET') {
     fallback: async () => {
       outcome.passed = true
     },
+    fetch: async () => ({ text: async () => answer }),
+    fulfill: async (options) => {
+      outcome.fulfilled = options
+    },
   }
 }
 
-async function send(context, url, method) {
-  const route = fakeRoute(url, method)
+async function send(context, path, method = 'GET', answer = '') {
+  const route = fakeRoute(new URL(path, SERVER).href, method, answer)
   await context.routes[0].handler(route)
   return route.outcome
 }
 
-test('installs one catch-all route before any page exists', async () => {
+function fakeResponse(path, method = 'GET', status = 200) {
+  const url = new URL(path, SERVER).href
+  return { request: () => ({ url: () => url, method: () => method }), status: () => status }
+}
+
+/** Every `.route("path", handlers)` in the router, with the methods it names. */
+function routerTable() {
+  const source = readFileSync(new URL('../../crates/tsuburu-server/src/lib.rs', import.meta.url), 'utf8')
+  const pieces = source.split(/\.route\(\s*"/).slice(1)
+  return pieces.map((piece) => {
+    const path = piece.slice(0, piece.indexOf('"'))
+    const handlers = piece.split(/\.fallback\(/)[0]
+    const methods = [...handlers.matchAll(/\b(get|post|put|delete|patch)\(/g)].map(([, verb]) => verb.toUpperCase())
+    return { path, methods: [...new Set(methods)] }
+  })
+}
+
+test('the router has no nested or merged routers the table could miss', () => {
+  const source = readFileSync(new URL('../../crates/tsuburu-server/src/lib.rs', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /\.(nest|nest_service|merge|route_service)\(/)
+  assert.ok(routerTable().length > 50)
+})
+
+test('every route and method in lib.rs is classified', () => {
+  const known = new Map(SERVER_ROUTES.map((route) => [route.path, route]))
+  for (const { path, methods } of routerTable()) {
+    const route = known.get(path)
+    assert.ok(route, `route ${path} in lib.rs is missing from SERVER_ROUTES`)
+    assert.ok(methods.length > 0, `no method read for ${path}`)
+    for (const method of methods) {
+      assert.ok(route.methods[method], `${method} ${path} in lib.rs is not classified`)
+    }
+    assert.deepEqual(Object.keys(route.methods).sort(), [...methods].sort(), `methods of ${path} differ`)
+  }
+})
+
+test('the table names no route the router lacks', () => {
+  const inRouter = new Set(routerTable().map(({ path }) => path))
+  for (const route of SERVER_ROUTES) {
+    if (route.shell) continue
+    assert.ok(inRouter.has(route.path), `${route.path} is not in lib.rs`)
+  }
+})
+
+test('every action named in the table is a known action', () => {
+  const kinds = new Set(SERVER_ROUTES.flatMap((route) => Object.values(route.methods)))
+  for (const kind of kinds) {
+    assert.ok(['local', 'content', 'search'].includes(kind) || kind in ACTIONS, kind)
+  }
+  for (const name of Object.keys(ACTIONS)) assert.ok(kinds.has(name), `action ${name} guards no route`)
+})
+
+test('static segments win over parameters, as in axum', () => {
+  assert.equal(classify('/api/artists/following', 'GET').kind, 'local')
+  assert.equal(classify('/api/artists/someone', 'GET').kind, 'content')
+  assert.equal(classify('/api/downloads/search', 'GET').kind, 'content')
+  assert.equal(classify('/api/downloads/0', 'GET').kind, 'local')
+  assert.equal(classify('/api/dialogue/shards/hand-over', 'POST').kind, 'backup.handover')
+  assert.equal(classify('/api/dialogue/shards/x.tsd', 'GET').kind, 'content')
+})
+
+test('installs one catch-all route, a websocket route and a response tripwire', async () => {
   const context = fakeContext()
   await guardContext(context, { serverUrl: SERVER })
   assert.equal(context.routes.length, 1)
   assert.equal(context.routes[0].pattern, '**/*')
   assert.equal(context.sockets.length, 1)
+  assert.equal(typeof context.listeners.response, 'function')
 })
 
-test('refuses a context that already has a page', async () => {
-  const context = fakeContext({ pages: [{}] })
-  await assert.rejects(guardContext(context, { serverUrl: SERVER }), /before any page/)
+test('refuses a context that already has a page, or is guarded twice', async () => {
+  const opened = fakeContext({ pages: [{}] })
+  await assert.rejects(guardContext(opened, { serverUrl: SERVER }), /before any page/)
+  assert.equal(opened.routes.length, 0)
+  const context = fakeContext()
+  await guardContext(context, { serverUrl: SERVER })
+  await assert.rejects(guardContext(context, { serverUrl: SERVER }), /already guarded/)
+})
+
+test('throws when Playwright cannot guard websockets', async () => {
+  const context = fakeContext({ webSockets: false })
+  await assert.rejects(guardContext(context, { serverUrl: SERVER }), /routeWebSocket/)
   assert.equal(context.routes.length, 0)
 })
 
-test('aborts every content route and logs it', async () => {
+test('refuses a serverUrl without an http scheme', async () => {
+  for (const serverUrl of ['localhost:41234', 'ftp://127.0.0.1/', 'not a url']) {
+    await assert.rejects(guardContext(fakeContext(), { serverUrl }), /serverUrl/, serverUrl)
+  }
+})
+
+test('aborts every content, search and action route by default', async () => {
   const context = fakeContext()
   const { aborted } = await guardContext(context, { serverUrl: SERVER })
   const blocked = [
@@ -62,45 +167,83 @@ test('aborts every content route and logs it', async () => {
     ['/tn/wide/abc.webp', 'GET'],
     ['/img/abc.avif?id=0', 'GET'],
     ['/api/gallery/0', 'GET'],
-    ['/api/gallery?id=0', 'GET'],
     ['/api/cards?ids=0', 'GET'],
     ['/api/search?q=glasses', 'GET'],
+    ['/api/words?q=gla', 'GET'],
     ['/api/artists/someone', 'GET'],
+    ['/api/artists/someone', 'HEAD'],
     ['/api/series/something', 'GET'],
     ['/api/downloads/0', 'POST'],
+    ['/api/downloads/search?q=x', 'GET'],
     ['/api/dialogue/enqueue', 'POST'],
     ['/api/dialogue/hunt', 'POST'],
+    ['/api/dialogue/settings', 'PUT'],
+    ['/api/dialogue/status', 'GET'],
+    ['/api/dialogue/search?q=x', 'GET'],
+    ['/api/dialogue/phrase?q=x', 'GET'],
+    ['/api/update/check', 'POST'],
+    ['/api/update/apply', 'POST'],
+    ['/api/model/enable', 'POST'],
+    ['/api/dialogue/corpus', 'POST'],
+    ['/api/handoff?name=x', 'POST'],
+    ['/api/dialogue/shards/hand-over', 'POST'],
+    ['/api/traces/import', 'POST'],
+    ['/api/dialogue/import?name=x', 'POST'],
+    ['/api/quit', 'POST'],
   ]
   for (const [path, method] of blocked) {
-    const outcome = await send(context, new URL(path, SERVER).href, method)
-    assert.equal(outcome.aborted, 'blockedbyclient', path)
-    assert.equal(outcome.passed, false, path)
+    const outcome = await send(context, path, method)
+    assert.equal(outcome.aborted, 'blockedbyclient', `${method} ${path}`)
+    assert.equal(outcome.passed, false, `${method} ${path}`)
   }
   assert.equal(aborted.length, blocked.length)
   assert.equal(aborted[0].url, new URL('/tn/abc.webp', SERVER).href)
-  assert.equal(aborted[0].reason, 'cover thumbnails')
+  assert.equal(aborted[0].reason, 'content: /tn/{file}')
+  assert.equal(aborted.find((entry) => entry.url.endsWith('/api/quit')).reason, 'action quit: /api/quit')
 })
 
-test('passes the app shell and local routes that fetch nothing', async () => {
+test('passes the app shell and local routes', async () => {
   const context = fakeContext()
   const { aborted } = await guardContext(context, { serverUrl: SERVER })
   const allowed = [
     ['/', 'GET'],
-    ['/assets/index.js', 'GET'],
+    ['/', 'HEAD'],
+    ['/assets/index-abc.js', 'GET'],
     ['/api/history', 'GET'],
     ['/api/favorites', 'GET'],
     ['/api/artists/following', 'GET'],
     ['/api/artists/someone/follow', 'PUT'],
     ['/api/downloads/0', 'GET'],
+    ['/api/downloads/0', 'DELETE'],
     ['/api/downloads', 'GET'],
-    ['/api/dialogue/status', 'GET'],
+    ['/api/dialogue/corpus', 'GET'],
+    ['/api/update', 'GET'],
+    ['/api/quit', 'GET'],
+    ['/api/model/disable', 'POST'],
   ]
   for (const [path, method] of allowed) {
-    const outcome = await send(context, new URL(path, SERVER).href, method)
-    assert.equal(outcome.passed, true, path)
-    assert.equal(outcome.aborted, null, path)
+    const outcome = await send(context, path, method)
+    assert.equal(outcome.passed, true, `${method} ${path}`)
+    assert.equal(outcome.aborted, null, `${method} ${path}`)
   }
   assert.deepEqual(aborted, [])
+})
+
+test('fails closed on paths and methods the table does not know', async () => {
+  const context = fakeContext()
+  const { aborted } = await guardContext(context, { serverUrl: SERVER })
+  for (const [path, method] of [
+    ['/api/new-thing', 'GET'],
+    ['/api/history/', 'GET'],
+    ['/other.html', 'GET'],
+    ['/api/history', 'POST'],
+    ['/api/favorites/0', 'GET'],
+  ]) {
+    const outcome = await send(context, path, method)
+    assert.equal(outcome.aborted, 'blockedbyclient', `${method} ${path}`)
+  }
+  assert.match(aborted[0].reason, /^unclassified path/)
+  assert.match(aborted[3].reason, /^unclassified method POST/)
 })
 
 test('aborts every host but the local server', async () => {
@@ -112,8 +255,9 @@ test('aborts every host but the local server', async () => {
     'http://localhost:41234/',
     'https://fonts.example.net/font.woff2',
   ]) {
-    const outcome = await send(context, url)
-    assert.equal(outcome.aborted, 'blockedbyclient', url)
+    const route = fakeRoute(url)
+    await context.routes[0].handler(route)
+    assert.equal(route.outcome.aborted, 'blockedbyclient', url)
   }
   assert.equal(aborted.length, 4)
   assert.match(aborted[0].reason, /^foreign host/)
@@ -130,19 +274,116 @@ test('closes websockets to other hosts and connects local ones', async () => {
     connectToServer: () => events.push(['connect', url]),
   })
   handler(socket('wss://example.com/live'))
-  handler(socket('ws://127.0.0.1:41234/live'))
+  handler(socket('ws://127.0.0.1:41234/'))
   assert.deepEqual(events, [
     ['close', 'wss://example.com/live'],
-    ['connect', 'ws://127.0.0.1:41234/live'],
+    ['connect', 'ws://127.0.0.1:41234/'],
   ])
   assert.equal(aborted.length, 1)
+})
+
+test('allow opens only the named action and rejects unknown names', async () => {
+  const context = fakeContext()
+  const { aborted } = await guardContext(context, { serverUrl: SERVER, allow: ['update.apply'] })
+  assert.equal((await send(context, '/api/update/apply', 'POST')).passed, true)
+  assert.equal((await send(context, '/api/update/check', 'POST')).aborted, 'blockedbyclient')
+  assert.equal(aborted.length, 1)
+  await assert.rejects(guardContext(fakeContext(), { serverUrl: SERVER, allow: ['update'] }), /unknown allow name/)
+  await assert.rejects(guardContext(fakeContext(), { serverUrl: SERVER, allow: 'quit' }), /array/)
+})
+
+test('content needs a gallery id, and a gallery id needs content', async () => {
+  await assert.rejects(guardContext(fakeContext(), { serverUrl: SERVER, allow: ['content'] }), /galleryId/)
+  await assert.rejects(guardContext(fakeContext(), { serverUrl: SERVER, galleryId: GALLERY }), /galleryId/)
+  await assert.rejects(
+    guardContext(fakeContext(), { serverUrl: SERVER, allow: ['content'], galleryId: '12/../3' }),
+    /work number/,
+  )
+})
+
+test('content opens only the check gallery and the images its details name', async () => {
+  const context = fakeContext()
+  const { aborted } = await guardContext(context, { serverUrl: SERVER, allow: ['content'], galleryId: GALLERY })
+  assert.equal((await send(context, `/tn/${PAGE_HASH}.avif`)).aborted, 'blockedbyclient')
+
+  const details = JSON.stringify({ id: 0, pages: [{ src: `/img/${PAGE_HASH}.avif` }] })
+  const gallery = await send(context, `/api/gallery/${GALLERY}?lang=en`, 'GET', details)
+  assert.equal(gallery.fulfilled.body, details)
+  const card = JSON.stringify([{ id: 0, thumbnail: `/tn/wide/${COVER_HASH}.avif` }])
+  assert.equal((await send(context, `/api/cards?ids=${GALLERY}`, 'GET', card)).fulfilled.body, card)
+
+  for (const path of [`/img/${PAGE_HASH}.avif`, `/tn/${PAGE_HASH}.avif`, `/tn/wide/${COVER_HASH}.avif`]) {
+    assert.equal((await send(context, path)).passed, true, path)
+  }
+  assert.equal((await send(context, `/api/downloads/${GALLERY}`, 'POST')).passed, true)
+  assert.equal((await send(context, `/api/keywords/${GALLERY}`)).passed, true)
+
+  for (const [path, method] of [
+    [`/img/${OTHER_HASH}.avif`, 'GET'],
+    ['/api/gallery/1', 'GET'],
+    ['/api/gallery/00', 'GET'],
+    [`/api/cards?ids=${GALLERY},1`, 'GET'],
+    ['/api/downloads/1', 'POST'],
+    [`/api/keywords/${GALLERY}/near`, 'GET'],
+    ['/api/search?q=glasses', 'GET'],
+  ]) {
+    assert.equal((await send(context, path, method)).aborted, 'blockedbyclient', `${method} ${path}`)
+  }
+  assert.equal(aborted.length, 8)
+})
+
+test('search opens only the search routes', async () => {
+  const context = fakeContext()
+  await guardContext(context, { serverUrl: SERVER, allow: ['search'] })
+  assert.equal((await send(context, '/api/search?q=glasses')).passed, true)
+  assert.equal((await send(context, '/api/words?q=gla')).passed, true)
+  assert.equal((await send(context, '/api/cards?ids=1,2')).aborted, 'blockedbyclient')
+  assert.equal((await send(context, '/api/downloads/search?q=x')).aborted, 'blockedbyclient')
+})
+
+test('the tripwire records responses the guard would have blocked', async () => {
+  const context = fakeContext()
+  const { leaked } = await guardContext(context, { serverUrl: SERVER })
+  context.listeners.response(fakeResponse('/api/history'))
+  context.listeners.response(fakeResponse('/tn/abc.webp'))
+  context.listeners.response({ request: () => ({ url: () => 'data:image/png;base64,AA', method: () => 'GET' }) })
+  assert.equal(leaked.length, 1)
+  assert.equal(leaked[0].reason, 'content: /tn/{file}')
+  assert.equal(leaked[0].status, 200)
+})
+
+test('newGuardedContext forces service workers off and guards the context', async () => {
+  const made = []
+  const browser = {
+    newContext: async (options) => {
+      made.push(options)
+      return fakeContext()
+    },
+  }
+  const { context, aborted, leaked } = await newGuardedContext(browser, {
+    serverUrl: SERVER,
+    serviceWorkers: 'allow',
+    locale: 'ja-JP',
+  })
+  assert.deepEqual(made, [{ serviceWorkers: 'block', locale: 'ja-JP' }])
+  assert.equal(context.routes.length, 1)
+  assert.deepEqual([aborted, leaked], [[], []])
+  await openChecked(context, `${SERVER}#/settings`)
+  assert.deepEqual(context.opened, [`${SERVER}#/settings`])
+})
+
+test('newGuardedContext closes the context when the guard refuses', async () => {
+  const context = fakeContext()
+  const browser = { newContext: async () => context }
+  await assert.rejects(newGuardedContext(browser, { serverUrl: SERVER, allow: ['nope'] }), /unknown allow/)
+  assert.equal(context.closed, true)
 })
 
 test('blockReason refuses other protocols and bad URLs', () => {
   const server = new URL(SERVER)
   assert.match(blockReason('ftp://127.0.0.1:41234/', 'GET', server), /protocol/)
   assert.equal(blockReason('not a url', 'GET', server), 'unparsable URL')
-  assert.equal(blockReason(`${SERVER}api/downloads/0`, 'post', server), 'download start')
+  assert.equal(blockReason(`${SERVER}api/downloads/0`, 'post', server), 'content: /api/downloads/{id}')
 })
 
 test('isOpenable allows only screens that show no works', () => {
@@ -167,11 +408,37 @@ test('isOpenable allows only screens that show no works', () => {
   assert.equal(isOpenable('not a url'), false)
 })
 
-test('openChecked opens allowed screens and refuses the rest', async () => {
+test('openChecked refuses an unguarded context', async () => {
   const context = fakeContext()
+  await assert.rejects(openChecked(context, `${SERVER}#/settings`), /needs a context/)
+  assert.deepEqual(context.opened, [])
+})
+
+test('openChecked opens allowed screens on the server and refuses the rest', async () => {
+  const context = fakeContext()
+  await guardContext(context, { serverUrl: SERVER })
   await openChecked(context, `${SERVER}#/settings`)
   assert.deepEqual(context.opened, [`${SERVER}#/settings`])
-  await assert.rejects(openChecked(context, `${SERVER}#/g/0`), /refuses/)
-  await assert.rejects(openChecked(context, SERVER), /refuses/)
+  for (const url of [
+    `${SERVER}#/g/0`,
+    SERVER,
+    'http://127.0.0.1:9999/#/settings',
+    'http://localhost:41234/#/settings',
+    'data:text/html,x#/settings',
+    `${SERVER}api/cards#/settings`,
+  ]) {
+    await assert.rejects(openChecked(context, url), /refuses/, url)
+  }
   assert.equal(context.opened.length, 1)
+})
+
+test('openChecked opens the check gallery with content and the search screen with search', async () => {
+  const context = fakeContext()
+  await guardContext(context, { serverUrl: SERVER, allow: ['content', 'search'], galleryId: GALLERY })
+  await openChecked(context, `${SERVER}#/g/${GALLERY}?p=2`)
+  await openChecked(context, `${SERVER}#/?q=glasses`)
+  await openChecked(context, SERVER)
+  await assert.rejects(openChecked(context, `${SERVER}#/g/1`), /refuses/)
+  await assert.rejects(openChecked(context, `${SERVER}#/artist/someone`), /refuses/)
+  assert.equal(context.opened.length, 3)
 })
