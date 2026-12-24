@@ -256,13 +256,13 @@ describe('a tag one edit away from one that exists', () => {
     expect(to.get('scope')).toBe('hitomi')
   })
 
-  test('keeps the minus of an exclusion', async () => {
-    const excluded = { ...typo, input: '-female:glases', excluded: true }
-    asked.search.mockReturnValue({ ids: [], terms: [excluded], total: 0, narrowed: false })
-    const screen = opened({ scope: 'hitomi', query: 'glasses -female:glases' })
+  test('swaps every term that carries it in one link', async () => {
+    const other = { ...typo, input: 'female:glasse', used: 'female:glasse' }
+    asked.search.mockReturnValue({ ids: [], terms: [typo, other], total: 0, narrowed: false })
+    const screen = opened({ scope: 'hitomi', query: 'female:glases female:glasse' })
     const offer = await screen.findByRole('link', { name: 'female:glasses' })
     const to = new URLSearchParams(offer.getAttribute('href')?.split('?')[1])
-    expect(to.get('q')).toBe('glasses -female:glasses')
+    expect(to.get('q')).toBe('female:glasses female:glasses')
   })
 
   test('is offered by an everywhere search that found nothing', async () => {

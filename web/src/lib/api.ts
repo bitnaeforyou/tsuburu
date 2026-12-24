@@ -55,8 +55,10 @@ export type Term = {
   /** Dictionary phrases containing a Korean word it does not have. */
   nearby?: { used: string; korean: string }[]
   /**
-   * For a namespaced tag one edit away from one the dictionary has, that
-   * tag as it would be typed. Offered, never searched in its place.
+   * Set only when the search found nothing: the tag one edit away that
+   * hitomi confirmed it keeps under the namespace typed, with works in it,
+   * as it would be typed. Never on an excluded term. Offered, never
+   * searched in its place.
    */
   meant?: string
 }

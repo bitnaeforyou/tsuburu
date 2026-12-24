@@ -26,14 +26,15 @@
   /// Both are links the reader follows; nothing here searches on its own.
   let { params, terms }: { params: SearchState; terms: Term[] } = $props()
 
-  /// One offer per suggested tag: the same typo twice, or two typos of one
-  /// tag, would otherwise offer it twice.
+  /// One offer per suggested tag, which swaps every term it was offered
+  /// for: the same typo twice, or two typos of one tag, would otherwise be
+  /// two links that each lead to a page still holding the other typo.
   const meant = $derived.by(() => {
     const offers = new Map<string, string>()
     for (const term of terms) {
-      if (!term.meant || offers.has(term.meant)) continue
-      const to = `${term.excluded ? '-' : ''}${term.meant}`
-      offers.set(term.meant, swapped(params.query, term.input, to))
+      if (!term.meant) continue
+      const query = offers.get(term.meant) ?? params.query
+      offers.set(term.meant, swapped(query, term.input, term.meant))
     }
     return [...offers].map(([word, query]) => ({ word, query }))
   })
