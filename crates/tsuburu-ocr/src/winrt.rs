@@ -13,7 +13,6 @@ use windows::Graphics::Imaging::{
 };
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
-use windows::System::UserProfile::GlobalizationPreferences;
 use windows::core::HSTRING;
 
 #[derive(Debug, Clone)]
@@ -173,14 +172,10 @@ impl Ocr for WindowsOcr {
     /// Asks Windows which OCR languages it has, without reading a page. A
     /// list Windows cannot give refuses nothing.
     fn unreadable(&self) -> Option<OcrError> {
-        let lists =
-            installed_languages().and_then(|installed| Ok((installed, profile_languages()?)));
-        match lists {
-            Ok((installed, profile)) => crate::windows_languages::missing_languages(
-                &self.options.languages,
-                &profile,
-                &installed,
-            ),
+        match installed_languages() {
+            Ok(installed) => {
+                crate::windows_languages::missing_languages(&self.options.languages, &installed)
+            }
             Err(e) => {
                 tracing::debug!(detail = %e, "the OCR languages could not be listed");
                 None
@@ -199,12 +194,4 @@ fn installed_languages() -> windows::core::Result<Vec<String>> {
         .into_iter()
         .map(|language| language.LanguageTag().map(|tag| tag.to_string_lossy()))
         .collect()
-}
-
-/// The reader's own languages, which the engine falls back to.
-fn profile_languages() -> windows::core::Result<Vec<String>> {
-    Ok(GlobalizationPreferences::Languages()?
-        .into_iter()
-        .map(|tag| tag.to_string_lossy())
-        .collect())
 }
