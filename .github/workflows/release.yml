@@ -343,8 +343,8 @@ jobs:
             echo "::error::expected one .ipa for the AltStore source, found ${#ipas[@]}"
             exit 1
           fi
-          python3 -I tools/testdata/test_altstore_source.py
-          python3 -I tools/altstore-source.py --ipa "${ipas[0]}" \
+          python3 -I -B tools/testdata/test_altstore_source.py
+          python3 -I -B tools/altstore-source.py --ipa "${ipas[0]}" \
             --tag "$GITHUB_REF_NAME" --repository "$GITHUB_REPOSITORY" \
             --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --output dist/altstore-source.json
@@ -528,6 +528,20 @@ jobs:
         with:
           subject-checksums: dist/SHA256SUMS
 
+      # The action also sends make_latest when it updates an existing
+      # release, so a re-run of an older tag would take latest back from the
+      # newest one. Only the highest v* tag claims it.
+      - name: Decide whether this is the latest release
+        id: latest
+        run: |
+          newest="$(git tag -l 'v*' | sort -V | tail -n 1)"
+          if [ "$GITHUB_REF_NAME" = "$newest" ]; then
+            echo "make_latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$GITHUB_REF_NAME is not the newest tag ($newest); it is not marked latest"
+          fi
+
       - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: |
@@ -541,5 +555,5 @@ jobs:
           generate_release_notes: true
           # Said rather than left to GitHub's default: the updater, the
           # AltStore source address and anything else under releases/latest
-          # must land on the app release, never on the `corpus` one.
-          make_latest: true
+          # must land on the newest app release, never on the `corpus` one.
+          make_latest: ${{ steps.latest.outputs.make_latest }}
