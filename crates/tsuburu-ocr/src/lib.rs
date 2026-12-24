@@ -96,6 +96,18 @@ pub trait Ocr: Send + Sync {
     /// Recognise text in an encoded image (AVIF, WebP, PNG, JPEG...).
     fn recognize(&self, encoded: &[u8]) -> Result<Vec<Line>, OcrError>;
 
+    /// Why no page can be read in this engine's languages, found without
+    /// reading one.
+    ///
+    /// Answered from what the engine has installed, so it is cheap enough to
+    /// ask before every gallery and runs no network request. An engine whose
+    /// [`Ocr::recognize`] can return [`OcrError::MissingLanguage`] answers
+    /// here too: the sweep waits on this answer instead of downloading pages
+    /// to find out. May block; call it off the async runtime.
+    fn unreadable(&self) -> Option<OcrError> {
+        None
+    }
+
     fn name(&self) -> &'static str;
 }
 
@@ -359,6 +371,12 @@ mod tests {
         assert_eq!(one.to_string(), "recognition data for spa is not installed");
         let two = OcrError::MissingLanguage(vec!["chi_sim".into(), "chi_tra".into()]);
         assert_eq!(two.to_string(), "recognition data for chi_sim and chi_tra are not installed");
+    }
+
+    /// An engine that cannot be missing data never holds the sweep back.
+    #[test]
+    fn an_engine_without_installed_data_to_check_reports_nothing_missing() {
+        assert!(MockOcr::saying(&["hi"]).unreadable().is_none());
     }
 
     #[test]

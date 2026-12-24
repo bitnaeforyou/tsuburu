@@ -283,13 +283,13 @@ impl TesseractOcr {
 
 impl Ocr for TesseractOcr {
     fn recognize(&self, encoded: &[u8]) -> Result<Vec<Line>, OcrError> {
-        let languages = tesseract_languages(&self.options.languages);
         // Checked before the page is converted: without the data no page in
         // this language can be read, and tesseract's own "Failed loading
         // language" does not tell a reader what to do about it.
-        if let Some(missing) = refused_here(&languages) {
-            return Err(OcrError::MissingLanguage(missing));
+        if let Some(err) = self.unreadable() {
+            return Err(err);
         }
+        let languages = tesseract_languages(&self.options.languages);
         let png = self.to_png(encoded)?;
         let (width, height) =
             png_size(&png).ok_or_else(|| OcrError::Decode("the converter wrote no PNG".into()))?;
@@ -301,6 +301,10 @@ impl Ocr for TesseractOcr {
             run("tesseract", &["stdin", "stdout", "-l", &languages, "--psm", "11", "tsv"], &png)?;
         let tsv = String::from_utf8_lossy(&tsv);
         Ok(parse_tsv(&tsv, width as f32, height as f32))
+    }
+
+    fn unreadable(&self) -> Option<OcrError> {
+        refused_here(&tesseract_languages(&self.options.languages)).map(OcrError::MissingLanguage)
     }
 
     fn name(&self) -> &'static str {
@@ -646,6 +650,11 @@ mod tests {
         let err = ocr.recognize(&bytes).unwrap_err();
         println!("{err}");
         assert!(matches!(&err, OcrError::MissingLanguage(names) if names == &["spa"]), "{err:?}");
+        let probed = ocr.unreadable();
+        assert!(
+            matches!(&probed, Some(OcrError::MissingLanguage(names)) if names == &["spa"]),
+            "the probe agrees without a page: {probed:?}"
+        );
     }
 
     #[test]
