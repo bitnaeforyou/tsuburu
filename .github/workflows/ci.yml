@@ -61,6 +61,14 @@ jobs:
           # Named so the pin does not depend on the branch's built-in default.
           toolchain: stable
           components: clippy, rustfmt
+      # Before any build: a lockfile that no longer matches its manifests
+      # would otherwise be rewritten quietly by the next build, here or in a
+      # release. The mobile shell is its own workspace with its own lockfile.
+      - name: Check that both lockfiles are current
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo metadata --locked --format-version 1 >/dev/null
+          cargo metadata --locked --format-version 1 --manifest-path mobile/src-tauri/Cargo.toml >/dev/null
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
