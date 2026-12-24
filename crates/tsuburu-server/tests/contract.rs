@@ -372,13 +372,9 @@ async fn downloads_answer_from_their_store() {
     let fixture = Fixture::new().await;
     let app = app(fixture.bare().with_downloads(fixture.downloads()));
     assert_get(&app, "/api/downloads", StatusCode::OK, json!({ "items": [], "bytes": 0 })).await;
-    assert_get(
-        &app,
-        "/api/downloads/1",
-        StatusCode::BAD_REQUEST,
-        json!({ "error": "bad_request", "message": "that gallery has not been downloaded" }),
-    )
-    .await;
+    // Not downloaded is an answer, not a mistake in the request: every work
+    // page asks, and a 400 for each one filled the console with errors.
+    assert_get(&app, "/api/downloads/1", StatusCode::OK, json!(null)).await;
 }
 
 #[tokio::test]

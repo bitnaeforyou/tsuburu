@@ -280,19 +280,21 @@ pub struct DownloadStatus {
     pub folder: Option<String>,
 }
 
+/// `null` for a work that was never downloaded: every work page asks, and
+/// most works are not on disk, so that is an answer rather than an error.
 pub async fn status(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i32>,
-) -> Result<Json<DownloadStatus>, ApiError> {
-    let progress = store(&state)?
-        .progress(id)?
-        .ok_or_else(|| ApiError::bad_request("that gallery has not been downloaded"))?;
-    Ok(Json(DownloadStatus {
+) -> Result<Json<Option<DownloadStatus>>, ApiError> {
+    let Some(progress) = store(&state)?.progress(id)? else {
+        return Ok(Json(None));
+    };
+    Ok(Json(Some(DownloadStatus {
         complete: progress.complete(),
         job: state.download_jobs.status(id).unwrap_or_default(),
         folder: state.store.as_ref().and_then(|s| s.folder(id).ok()).flatten(),
         progress,
-    }))
+    })))
 }
 
 #[derive(Debug, Serialize)]

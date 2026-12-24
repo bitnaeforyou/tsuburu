@@ -241,6 +241,10 @@ async fn the_search_answers_in_its_documented_shape() {
     let (status, body) = call(&app, "GET", "/api/downloads/9").await;
     assert_eq!(status, StatusCode::OK, "a work's own address still answers");
     assert_eq!(body["id"], 9);
+
+    let (status, body) = call(&app, "GET", "/api/downloads/10").await;
+    assert_eq!(status, StatusCode::OK, "a work never downloaded is not a bad request");
+    assert_eq!(body, serde_json::Value::Null);
 }
 
 /// A failure that is not a 404 stops the run, leaves the works unread for a

@@ -612,7 +612,8 @@ export function findDownloads(q: string, signal?: AbortSignal): Promise<Download
   return request(`/api/downloads/search?${search}`, { signal })
 }
 
-export function downloadStatus(id: number): Promise<DownloadItem> {
+/// `null` for a work that was never downloaded.
+export function downloadStatus(id: number): Promise<DownloadItem | null> {
   return request(`/api/downloads/${id}`)
 }
 

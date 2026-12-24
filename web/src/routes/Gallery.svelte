@@ -132,13 +132,14 @@
   async function refreshDownload() {
     try {
       download = await api.downloadStatus(id)
-      downloaded.note(download)
     } catch {
-      // Never downloaded: not an error, just nothing to show - and nothing
-      // for the covers to mark either, if they thought otherwise.
+      // Whatever the downloads cannot say, this page can still be read.
       download = null
-      downloaded.forget(id)
     }
+    // Never downloaded is nothing to show, and nothing for the covers to
+    // mark either, if they thought otherwise.
+    if (download) downloaded.note(download)
+    else downloaded.forget(id)
   }
 
   async function keepWork() {
