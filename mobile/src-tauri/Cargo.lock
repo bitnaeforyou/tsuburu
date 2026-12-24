@@ -4682,7 +4682,6 @@ dependencies = [
  "cc",
  "jni",
  "serde",
- "tracing",
 ]
 
 [[package]]
@@ -4692,7 +4691,6 @@ dependencies = [
  "lz4_flex",
  "redb",
  "thiserror 2.0.20",
- "tracing",
 ]
 
 [[package]]
