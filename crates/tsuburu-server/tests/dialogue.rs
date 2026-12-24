@@ -649,8 +649,67 @@ async fn a_sweep_gallery_waits_for_recognition_data_without_the_network() {
     assert!(said.contains("install it"), "says what to do: {said}");
     assert!(said.contains("stop indexing"), "in the words of the Settings button: {said}");
     assert!(!said.contains("minutes"), "no countdown: {said}");
-    let status = grinder.status().await;
-    assert_eq!(status.current, None, "a held gallery is not shown as being indexed");
+}
+
+/// Has no Spanish data, and notes which gallery the grinder said it was
+/// indexing at the moment it was asked.
+struct WatchingNoSpanish {
+    grinder: Arc<std::sync::OnceLock<std::sync::Weak<Grinder>>>,
+    runtime: tokio::runtime::Handle,
+    seen: Arc<std::sync::Mutex<Vec<Option<i32>>>>,
+}
+
+impl tsuburu_ocr::Ocr for WatchingNoSpanish {
+    fn recognize(&self, _encoded: &[u8]) -> Result<Vec<tsuburu_ocr::Line>, tsuburu_ocr::OcrError> {
+        Err(tsuburu_ocr::OcrError::MissingLanguage(vec!["spa".into()]))
+    }
+
+    // Asked on a blocking thread, so waiting on the runtime here is allowed.
+    fn unreadable(&self) -> Option<tsuburu_ocr::OcrError> {
+        let grinder = self.grinder.get().and_then(std::sync::Weak::upgrade);
+        let grinder = grinder.expect("the grinder is set before it is asked");
+        let current = self.runtime.block_on(grinder.status()).current;
+        self.seen.lock().expect("lock poisoned").push(current);
+        Some(tsuburu_ocr::OcrError::MissingLanguage(vec!["spa".into()]))
+    }
+
+    fn name(&self) -> &'static str {
+        "watching-no-spanish"
+    }
+}
+
+/// The engine is asked before the gallery is shown as being indexed, so a
+/// held gallery is never shown as the one in progress.
+#[tokio::test]
+async fn a_held_gallery_is_not_shown_as_being_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let handle = Arc::new(std::sync::OnceLock::new());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let engine = WatchingNoSpanish {
+        grinder: Arc::clone(&handle),
+        runtime: tokio::runtime::Handle::current(),
+        seen: Arc::clone(&seen),
+    };
+    let grinder = Arc::new(Grinder::new(
+        fetcher,
+        Config { scheme: "http".into(), ltn_domain: "127.0.0.1:9".into(), ..Config::default() },
+        Arc::clone(&store),
+        Arc::new(engine),
+    ));
+    handle.set(Arc::downgrade(&grinder)).expect("set once");
+    let settings = tsuburu_server::grinder::GrinderSettings {
+        language: "spanish".into(),
+        ..grinder.settings().await
+    };
+    grinder.update_settings(settings).await;
+    store.enqueue(&[46], Priority::Background).unwrap();
+
+    assert_eq!(grinder.process(46).await, tsuburu_server::grinder::Processed::Held);
+
+    let seen = seen.lock().expect("lock poisoned").clone();
+    assert_eq!(seen, vec![None], "no gallery is in progress while the engine is asked");
 }
 
 /// Unreadable for the first `readable_after` asks, as if the data were

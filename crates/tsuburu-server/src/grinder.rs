@@ -27,6 +27,11 @@ use tsuburu_ocr::{Ocr, OcrError, reading_order};
 /// minute and a half and the queued gallery loses nothing.
 const HOLD_RECHECK: Duration = Duration::from_secs(30);
 
+/// How long the sweep waits after the dialogue store failed it, before it
+/// asks the store again. A full or broken disk fails every gallery the same
+/// way, so going on at once would download the same gallery in a loop.
+const STORE_RETRY: Duration = Duration::from_secs(10);
+
 /// Vision saturates the Neural Engine; more than this just queues.
 const OCR_WORKERS: usize = 3;
 /// Pages of a work being read that are recognised at once. Reading has to
@@ -155,6 +160,19 @@ pub enum Processed {
     Failed,
     /// Left queued: the sweep language has no recognition data here.
     Held,
+    /// Left queued because the store could not record the result, done or
+    /// failed. The sweep waits [`STORE_RETRY`] before the next gallery, which
+    /// is most likely this one again.
+    NotStored,
+}
+
+/// How long the sweep waits after one gallery before it takes the next.
+fn pause_after(processed: Processed) -> Option<Duration> {
+    match processed {
+        Processed::Indexed | Processed::Failed => None,
+        Processed::Held => Some(HOLD_RECHECK),
+        Processed::NotStored => Some(STORE_RETRY),
+    }
 }
 
 /// What `process` does about a gallery that was not indexed.
@@ -569,17 +587,17 @@ impl Grinder {
                 Ok(next) => next,
                 Err(err) => {
                     self.note_error(format!("queue unavailable: {err}")).await;
-                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    tokio::time::sleep(STORE_RETRY).await;
                     continue;
                 }
             };
 
             match next {
-                // A held gallery stays at the head of the queue, and the next
-                // try asks the engine again before any request.
+                // A held or unstored gallery stays at the head of the queue;
+                // the next try asks the engine again before any request.
                 Some(id) => {
-                    if self.process(id).await == Processed::Held {
-                        tokio::time::sleep(HOLD_RECHECK).await;
+                    if let Some(pause) = pause_after(self.process(id).await) {
+                        tokio::time::sleep(pause).await;
                     }
                 }
                 None => match self.refill().await {
@@ -689,7 +707,9 @@ impl Grinder {
     /// Downloads and recognises one gallery, then commits it.
     ///
     /// A gallery in a language with no recognition data here is left queued,
-    /// and that is found out before any request is made.
+    /// and that is found out before any request is made. A gallery whose
+    /// result the store could not record is left queued too, as
+    /// [`Processed::NotStored`].
     pub async fn process(&self, id: i32) -> Processed {
         let started = Instant::now();
         let language = self.settings.read().await.language.clone();
@@ -711,7 +731,7 @@ impl Grinder {
                 let count = pages.len() as u64;
                 if let Err(err) = self.store.complete(id, &pages) {
                     self.note_error(format!("could not store gallery {id}: {err}")).await;
-                    Processed::Failed
+                    Processed::NotStored
                 } else {
                     self.pages_done.fetch_add(count, Ordering::Relaxed);
                     self.galleries_done.fetch_add(1, Ordering::Relaxed);
@@ -736,9 +756,11 @@ impl Grinder {
                     if let Err(store_err) = self.store.fail(id, &reason) {
                         self.note_error(format!("could not record failure for {id}: {store_err}"))
                             .await;
+                        Processed::NotStored
+                    } else {
+                        self.status.write().await.last_error = Some(status);
+                        Processed::Failed
                     }
-                    self.status.write().await.last_error = Some(status);
-                    Processed::Failed
                 }
             },
         };
@@ -979,6 +1001,16 @@ mod tests {
 
     /// A reader paging through a work in a language with no recognition data
     /// hears about it once, not once a page.
+    /// A store that cannot record a gallery is asked again after a pause,
+    /// not at once with the same gallery downloaded again.
+    #[test]
+    fn the_sweep_waits_before_asking_a_failing_store_again() {
+        assert_eq!(pause_after(Processed::NotStored), Some(Duration::from_secs(10)));
+        assert_eq!(pause_after(Processed::Held), Some(HOLD_RECHECK));
+        assert_eq!(pause_after(Processed::Indexed), None);
+        assert_eq!(pause_after(Processed::Failed), None);
+    }
+
     #[test]
     fn a_message_is_logged_the_first_time_only() {
         let reported = Reported::default();
