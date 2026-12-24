@@ -185,6 +185,10 @@ jobs:
             --invert-paths --paths-from-file "$list" \
             --name-callback 'import os; return os.environb[b"MIRROR_NAME"]' \
             --email-callback 'import os; return os.environb[b"MIRROR_EMAIL"]'
+          # Older filter-repo builds (Ubuntu 24.04 ships 2.38) leave
+          # refs/replace/<old> -> <new>, which make an unrewritten commit read
+          # as its twin here while git push still sends the real one.
+          export GIT_NO_REPLACE_OBJECTS=1
           got="$(git rev-parse 'HEAD^{tree}')"
           [ "$got" = "$expected" ] || {
             echo "::error::the rewritten HEAD holds tree $got, not $expected (HEAD without the listed paths)"
@@ -192,9 +196,15 @@ jobs:
           }
           # Every commit of every ref, merges and merged side branches
           # included, read whole: a path-limited log would skip those.
-          left="$(git rev-list --all | while read -r commit; do
-            GIT_LITERAL_PATHSPECS=1 git ls-tree -r --name-only "$commit" -- "${hidden[@]}"
-          done)"
+          # Read first and checked, and a failed ls-tree counts as a hit: the
+          # step runs without pipefail, so a failing git would otherwise leave
+          # nothing to report and pass.
+          commits="$(git rev-list --all)" || { echo "::error::git rev-list --all failed"; exit 1; }
+          [ -n "$commits" ] || { echo "::error::the rewritten repository has no commits to check"; exit 1; }
+          left="$(while read -r commit; do
+            GIT_LITERAL_PATHSPECS=1 git ls-tree -r --name-only "$commit" -- "${hidden[@]}" ||
+              echo "git ls-tree failed for $commit"
+          done <<< "$commits")"
           [ -z "$left" ] || {
             echo "::error::the rewritten history still holds listed paths:"
             printf '%s\n' "$left" | sort -u | head -n 20
