@@ -62,7 +62,7 @@
 <div class="bar" class:tucked>
   <div class="turn" class:rtl>
     <button onclick={() => move(false)} disabled={current === 0} title={t('gallery.previous')}>
-      <span aria-hidden="true">{rtl ? '→' : '←'}</span>
+      <span class="arrow" aria-hidden="true">{rtl ? '→' : '←'}</span>
       <span class="word">{t('gallery.previous')}</span>
     </button>
     <input
@@ -77,7 +77,7 @@
     />
     <button onclick={() => move(true)} disabled={current >= count - 1} title={t('gallery.next')}>
       <span class="word">{t('gallery.next')}</span>
-      <span aria-hidden="true">{rtl ? '←' : '→'}</span>
+      <span class="arrow" aria-hidden="true">{rtl ? '←' : '→'}</span>
     </button>
   </div>
 
@@ -187,10 +187,29 @@
   .turn.rtl {
     flex-direction: row-reverse;
   }
+  /* Android WebView text zoom enlarges glyphs but leaves rem lengths and
+     the `em` of a media query alone, so no breakpoint sees it coming: the
+     word gives way to an ellipsis before the row can scroll, and the arrow,
+     about an em wide, always has room. The word stays the button's name. */
   .turn button {
+    --pad: 0.6rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3em;
+    flex: 0 1 auto;
+    min-inline-size: calc(1.25em + 2 * var(--pad) + 2px);
     white-space: nowrap;
     font-size: var(--text-sm);
-    padding: 0.25rem 0.6rem;
+    padding: 0.25rem var(--pad);
+  }
+  .turn .arrow {
+    flex: none;
+  }
+  .turn .word {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .scrub {
@@ -297,8 +316,9 @@
     .turn button,
     .group button,
     .wide {
+      --pad: 0.7rem;
       font-size: var(--text-md);
-      padding: 0.45rem 0.7rem;
+      padding: 0.45rem var(--pad);
     }
     /* Anything below 16px zooms the page when iOS opens it. */
     select {
@@ -311,13 +331,20 @@
     .check {
       font-size: var(--text-md);
     }
-    /* The owner's 44px rule for what a thumb presses. 2.75rem alone is
-       33px under a 12px default font. */
+  }
+
+  /* The owner's 44px rule for what a thumb presses, on a phone held
+     sideways and on a tablet too. 2.75rem alone is 33px under a 12px
+     default font. */
+  @media (max-width: 640px), (pointer: coarse) {
     .turn button,
     .group button,
     .wide {
       min-inline-size: max(2.75rem, 44px);
       min-block-size: max(2.75rem, 44px);
+    }
+    .turn button {
+      min-inline-size: max(2.75rem, 44px, calc(1.25em + 2 * var(--pad) + 2px));
     }
   }
 
@@ -337,8 +364,8 @@
       white-space: nowrap;
     }
     .turn button {
-      min-inline-size: 44px;
-      padding-inline: 0.4rem;
+      --pad: 0.4rem;
+      min-inline-size: max(44px, calc(1.25em + 2 * var(--pad) + 2px));
     }
     /* The layout choices were 352px wide in Japanese at 24px; they share
        the row instead, and a word that still does not fit breaks. */

@@ -5,6 +5,8 @@
 /// reaches the network.
 
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { tick } from 'svelte'
 import { compile } from 'svelte/compiler'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -431,7 +433,7 @@ test('the reader bar keeps its controls on one line', () => {
   expect(compiledRule(file, /\.counter(?:\.svelte-[\w-]+)?/)).toMatch(/flex-shrink:\s*0[\s\S]*white-space:\s*nowrap/)
   const word = /header\.reading(?:\.svelte-[\w-]+)? \.word(?::where\(\.svelte-[\w-]+\))?/
   expect(compiledRuleWithin(file, phone, word)).toMatch(/clip-path:\s*inset\(50%\)/)
-  expect(compiledRule(file, word)).toBe(compiledRuleWithin(file, phone, word))
+  expect(compiledRuleOutsideMedia(file, word)).not.toMatch(/clip-path/)
 })
 
 // At a 24px default font the desktop bar in Japanese, with a saved work and
@@ -494,26 +496,76 @@ test('the page-turn row goes to its arrows before it overflows', () => {
   const narrow = '(max-width: 18em)'
   const word = /\.turn(?:\.svelte-[\w-]+)? \.word(?::where\(\.svelte-[\w-]+\))?/
   expect(compiledRuleWithin(file, narrow, word)).toMatch(/clip-path:\s*inset\(50%\)/)
-  expect(compiledRule(file, word)).toBe(compiledRuleWithin(file, narrow, word))
+  expect(compiledRuleOutsideMedia(file, word)).not.toMatch(/clip-path/)
   const button = /\.turn(?:\.svelte-[\w-]+)? button(?::where\(\.svelte-[\w-]+\))?/
-  expect(compiledRuleWithin(file, narrow, button)).toMatch(/min-inline-size:\s*44px/)
+  expect(compiledRuleWithin(file, narrow, button)).toMatch(/min-inline-size:\s*max\(44px,/)
   const group = /\.group(?:\.svelte-[\w-]+)? button(?::where\(\.svelte-[\w-]+\))?/
   expect(compiledRuleWithin(file, narrow, group)).toMatch(/min-inline-size:\s*44px/)
 })
 
-// The owner's rule: what a thumb presses in the reader is a 44px target.
-test('the page-turn and layout buttons are 44px targets on a phone', () => {
+// Android WebView text zoom enlarges glyphs but leaves rem lengths and the
+// `em` of a media query at 16px, so the 18em block never applies there: by
+// arithmetic the English row was about 389px at 200% on a 360px phone. The
+// words give way on their own, the arrow stays whole, and the word is still
+// the button's name.
+test('the page-turn words shrink before the row scrolls, whatever the text size', () => {
   const file = './ReaderBar.svelte'
-  const phone = '(max-width: 640px)'
+  const button = compiledRuleOutsideMedia(file, /\.turn(?:\.svelte-[\w-]+)? button(?::where\(\.svelte-[\w-]+\))?/)
+  expect(button).toMatch(/display:\s*inline-flex/)
+  expect(button).toMatch(/flex:\s*0 1 auto/)
+  expect(button).toMatch(/min-inline-size:\s*calc\(1\.25em \+ 2 \* var\(--pad\) \+ 2px\)/)
+  const word = compiledRuleOutsideMedia(file, /\.turn(?:\.svelte-[\w-]+)? \.word(?::where\(\.svelte-[\w-]+\))?/)
+  expect(word).toMatch(/min-width:\s*0/)
+  expect(word).toMatch(/overflow:\s*hidden/)
+  expect(word).toMatch(/text-overflow:\s*ellipsis/)
+  expect(compiledRuleOutsideMedia(file, /\.turn(?:\.svelte-[\w-]+)? \.arrow(?::where\(\.svelte-[\w-]+\))?/)).toMatch(/flex:\s*none/)
+})
+
+// The same text zoom on a phone held sideways or a tablet, where the top
+// bar shows its words: they give way after the title, never the arrow or
+// the star.
+test('the reader top bar words shrink before the bar scrolls, whatever the text size', () => {
+  const file = '../routes/Gallery.svelte'
+  const button = compiledRuleOutsideMedia(file, /header\.reading(?:\.svelte-[\w-]+)? > button(?::where\(\.svelte-[\w-]+\))?/)
+  expect(button).toMatch(/display:\s*inline-flex/)
+  expect(button).toMatch(/flex-shrink:\s*1/)
+  const word = compiledRuleOutsideMedia(file, /header\.reading(?:\.svelte-[\w-]+)? \.word(?::where\(\.svelte-[\w-]+\))?/)
+  expect(word).toMatch(/min-width:\s*0/)
+  expect(word).toMatch(/overflow:\s*hidden/)
+  expect(word).toMatch(/text-overflow:\s*ellipsis/)
+})
+
+// The owner's rule: what a thumb presses in the reader is a 44px target, on
+// a phone held sideways and on a tablet too, which a coarse pointer names.
+test('the page-turn and layout buttons are 44px targets wherever they are touched', () => {
+  const file = './ReaderBar.svelte'
+  const touched = '(max-width: 640px), (pointer: coarse)'
   for (const selector of [
     /\.turn(?:\.svelte-[\w-]+)? button(?::where\(\.svelte-[\w-]+\))?/,
     /\.group(?:\.svelte-[\w-]+)? button(?::where\(\.svelte-[\w-]+\))?/,
     /\.wide(?:\.svelte-[\w-]+)?/,
   ]) {
-    const rule = compiledRuleWithin(file, phone, selector)
-    expect(rule).toMatch(/min-inline-size:\s*max\(2\.75rem, 44px\)/)
+    const rule = compiledRuleWithin(file, touched, selector)
+    expect(rule).toMatch(/min-inline-size:\s*max\(2\.75rem, 44px/)
     expect(rule).toMatch(/min-block-size:\s*max\(2\.75rem, 44px\)/)
   }
+})
+
+// Under a 12px default font a 3.4rem bar is 40.8px, and its 44px buttons
+// stuck out above and below it. The bar, and what sticks below it, keep
+// room for them.
+test('the sticky header is never shorter than its 44px buttons', () => {
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'app.css'), 'utf8')
+  const heights = [...css.matchAll(/--chrome:\s*([^;]+);/g)].map((found) => found[1])
+  expect(heights).toEqual(['max(4rem, calc(44px + 0.5rem))', 'max(3.4rem, calc(44px + 0.5rem))'])
+})
+
+// While the clear runs both answers are `aria-disabled`, but the app-wide
+// hover and press rules for enabled buttons still drew them as live.
+test('the History answers take no pointer while the clear runs', () => {
+  expect(
+    compiledRule('../routes/History.svelte', /\.choices(?:\.svelte-[\w-]+)? \[aria-disabled='true'\](?::where\(\.svelte-[\w-]+\))?/),
+  ).toMatch(/pointer-events:\s*none/)
 })
 
 test('a Settings tag chip and its text can shrink to the panel', () => {

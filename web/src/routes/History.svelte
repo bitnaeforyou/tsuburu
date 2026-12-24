@@ -171,10 +171,12 @@
     gap: 0.5rem;
     align-items: center;
   }
-  /* Looks like the app's `button:disabled`. */
+  /* Looks like the app's `button:disabled`, and takes no hover or press
+     look from the app's `button:not(:disabled)` rules either; the keyboard
+     path is stopped in `clear()` and `cancel()`. */
   .choices [aria-disabled='true'] {
     opacity: 0.5;
-    cursor: default;
+    pointer-events: none;
   }
   main {
     max-width: var(--page);

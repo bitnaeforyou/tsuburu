@@ -130,7 +130,8 @@
 /* How tall a screen's own sticky header is, so anything else that sticks
    below it knows where the window really begins. */
 :root {
-  --chrome: 4rem;
+  /* Never shorter than the 44px buttons in it, under a small default font. */
+  --chrome: max(4rem, calc(44px + 0.5rem));
   /* The strip a phone draws its clock and battery into. Zero on a desktop,
      and on a phone held sideways. Anything pinned to the top of the window
      has to start below it. */
@@ -394,7 +395,7 @@ main:focus {
    is. `has-tabs` is set by the header that puts it there. */
 @media (max-width: 640px) {
   :root {
-    --chrome: 3.4rem;
+    --chrome: max(3.4rem, calc(44px + 0.5rem));
     --gutter: max(0.75rem, var(--safe-left), var(--safe-right));
   }
   body.has-tabs { padding-bottom: calc(3.4rem + var(--safe-bottom)); }

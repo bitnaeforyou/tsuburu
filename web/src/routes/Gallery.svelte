@@ -570,6 +570,23 @@
     min-inline-size: max(2.75rem, 44px);
     min-block-size: max(2.75rem, 44px);
   }
+  /* Android WebView text zoom enlarges glyphs but leaves rem lengths and the
+     `em` of a media query alone, so the breakpoints below that hide the
+     words never see it: on a phone held sideways or a tablet the words give
+     way to an ellipsis after the title, before the bar can scroll. The arrow
+     and the star stay whole, and the word stays the button's name. */
+  header.reading > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3em;
+    flex-shrink: 1;
+  }
+  header.reading .word {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 
   .star.on {
     color: var(--accent);
