@@ -40,10 +40,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-26 rather than macos-latest: in the last three releases the
-        # macos-latest jobs sat unassigned until cancelled, while the iOS job
-        # on macos-26 got a runner every time. The Intel build stays a
-        # cross-compile on Apple silicon.
+        # macos-26 rather than macos-latest: in three releases the
+        # macos-latest jobs sat unassigned until cancelled. macos-26 is not
+        # spared either: the v0.6.21 run lost its macOS arm64 jobs six times
+        # as not acquired by a runner, so a release re-runs the failed jobs
+        # until they pass. The Intel build stays a cross-compile on Apple
+        # silicon.
         #
         # The deployment targets are rustc's own defaults, which the binary
         # has always declared. Named, because without them `cc` builds ring's
