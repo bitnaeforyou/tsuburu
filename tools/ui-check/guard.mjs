@@ -31,7 +31,8 @@ export const ACTIONS = Object.freeze({
   'model.enable': 'downloads the multi-GB local model',
   'pack.download': 'downloads the published dialogue corpus',
   'backup.handover': 'hands a backup or shard files to the platform share sheet or file manager',
-  'backup.import': 'takes in a backup, shard files or a corpus directory',
+  'backup.import': 'takes in a backup or a shard file',
+  'corpus.import': 'takes in a corpus directory by its path on the machine',
   quit: 'stops the server',
 })
 
@@ -39,6 +40,9 @@ export const ACTIONS = Object.freeze({
  * Every route the server answers, with what each method does. Paths use the
  * axum syntax of `crates/tsuburu-server/src/lib.rs`, so the test can compare
  * this table with the router. `HEAD` follows `GET`, as axum's `get()` does.
+ *
+ * `handlers` names the `module::function` each method calls in the router, so
+ * the test fails when a classified route is pointed at another handler.
  *
  * `opens` marks the content routes that `allow: ['content']` opens for the one
  * check gallery: `id` (the path names it), `ids` (the `ids` query is exactly
@@ -52,82 +56,373 @@ export const SERVER_ROUTES = Object.freeze(
     { path: '/favicon.ico', methods: { GET: LOCAL }, why: 'browser icon probe; answered with the shell', shell: true },
     { path: '/assets/{file}', methods: { GET: LOCAL }, why: 'embedded script and style', shell: true },
 
-    { path: '/api/search', methods: { GET: SEARCH }, why: 'searches hitomi' },
-    { path: '/api/cards', methods: { GET: CONTENT }, why: 'fetches work details from hitomi', opens: 'ids' },
-    { path: '/api/words', methods: { GET: SEARCH }, why: 'asks hitomi for tag list sizes' },
-    { path: '/api/refresh', methods: { POST: LOCAL }, why: 'drops cached answers' },
-    { path: '/api/gallery/{id}', methods: { GET: CONTENT }, why: 'fetches work details from hitomi', opens: 'id' },
-    { path: '/api/favorites', methods: { GET: LOCAL }, why: 'stored favorites' },
-    { path: '/api/favorites/{id}', methods: { PUT: LOCAL, DELETE: LOCAL }, why: 'stores what the page sends' },
-    { path: '/api/folders', methods: { GET: LOCAL, POST: LOCAL }, why: 'stored shelves' },
-    { path: '/api/folders/name/{name}', methods: { DELETE: LOCAL }, why: 'stored shelves' },
-    { path: '/api/folders/{id}', methods: { PUT: LOCAL }, why: 'stored shelves' },
-    { path: '/api/history', methods: { GET: LOCAL, DELETE: LOCAL }, why: 'stored history' },
-    { path: '/api/kept', methods: { GET: LOCAL, DELETE: LOCAL }, why: 'count of kept cards' },
-    { path: '/api/hidden', methods: { GET: LOCAL, PUT: LOCAL }, why: 'stored tag list; resolved only by later searches' },
-    { path: '/api/home', methods: { GET: LOCAL, PUT: LOCAL }, why: 'stored tag list; resolved only by later searches' },
-    { path: '/api/history/{id}', methods: { PUT: LOCAL }, why: 'stores what the page sends' },
-    { path: '/api/traces', methods: { GET: LOCAL }, why: 'stored recent searches and scroll places' },
-    { path: '/api/traces/searches', methods: { POST: LOCAL, DELETE: LOCAL }, why: 'stored recent searches' },
-    { path: '/api/traces/results', methods: { PUT: LOCAL }, why: 'stores what the page sends' },
-    { path: '/api/traces/scroll', methods: { PUT: LOCAL }, why: 'stores what the page sends' },
-    { path: '/api/traces/import', methods: { POST: 'backup.import' }, why: 'takes in traces from a backup' },
-    { path: '/api/artists/following', methods: { GET: LOCAL }, why: 'stored followed artists' },
-    { path: '/api/artists/{name}', methods: { GET: CONTENT }, why: "an artist's works, from hitomi without a snapshot" },
-    { path: '/api/series/{name}', methods: { GET: CONTENT }, why: "a series' works, from hitomi" },
-    { path: '/api/artists/{name}/follow', methods: { PUT: LOCAL, DELETE: LOCAL }, why: 'stored followed artists' },
-    { path: '/api/keywords/search', methods: { GET: CONTENT }, why: 'works by keyword' },
-    { path: '/api/keywords/{id}', methods: { GET: CONTENT }, why: "a work's keywords", opens: 'id' },
-    { path: '/api/keywords/{id}/near', methods: { GET: CONTENT }, why: 'other works near this one' },
-    { path: '/api/meta/status', methods: { GET: LOCAL }, why: 'snapshot size' },
-    { path: '/api/meta/search', methods: { GET: CONTENT }, why: 'works from the snapshot' },
-    { path: '/api/dialogue/status', methods: { GET: CONTENT }, why: "asks hitomi's popularity and type lists" },
+    { path: '/api/search', methods: { GET: SEARCH }, handlers: { GET: 'api::search' }, why: 'searches hitomi' },
+    {
+      path: '/api/cards',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'api::cards' },
+      why: 'fetches work details from hitomi',
+      opens: 'ids',
+    },
+    {
+      path: '/api/words',
+      methods: { GET: SEARCH },
+      handlers: { GET: 'api::words' },
+      why: 'asks hitomi for tag list sizes',
+    },
+    { path: '/api/refresh', methods: { POST: LOCAL }, handlers: { POST: 'api::refresh' }, why: 'drops cached answers' },
+    {
+      path: '/api/gallery/{id}',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'api::gallery' },
+      why: 'fetches work details from hitomi',
+      opens: 'id',
+    },
+    {
+      path: '/api/favorites',
+      methods: { GET: LOCAL },
+      handlers: { GET: 'library::list_favorites' },
+      why: 'stored favorites',
+    },
+    {
+      path: '/api/favorites/{id}',
+      methods: { PUT: LOCAL, DELETE: LOCAL },
+      handlers: { PUT: 'library::add_favorite', DELETE: 'library::remove_favorite' },
+      why: 'stores what the page sends',
+    },
+    {
+      path: '/api/folders',
+      methods: { GET: LOCAL, POST: LOCAL },
+      handlers: { GET: 'library::list_folders', POST: 'library::add_folder' },
+      why: 'stored shelves',
+    },
+    {
+      path: '/api/folders/name/{name}',
+      methods: { DELETE: LOCAL },
+      handlers: { DELETE: 'library::remove_folder' },
+      why: 'stored shelves',
+    },
+    {
+      path: '/api/folders/{id}',
+      methods: { PUT: LOCAL },
+      handlers: { PUT: 'library::set_folder' },
+      why: 'stored shelves',
+    },
+    {
+      path: '/api/history',
+      methods: { GET: LOCAL, DELETE: LOCAL },
+      handlers: { GET: 'library::list_history', DELETE: 'library::clear_history' },
+      why: 'stored history',
+    },
+    {
+      path: '/api/kept',
+      methods: { GET: LOCAL, DELETE: LOCAL },
+      handlers: { GET: 'library::kept_cards', DELETE: 'library::forget_kept_cards' },
+      why: 'count of kept cards',
+    },
+    {
+      path: '/api/hidden',
+      methods: { GET: LOCAL, PUT: LOCAL },
+      handlers: { GET: 'library::hidden_tags', PUT: 'library::set_hidden_tags' },
+      why: 'stored tag list; resolved only by later searches',
+    },
+    {
+      path: '/api/home',
+      methods: { GET: LOCAL, PUT: LOCAL },
+      handlers: { GET: 'library::home_tags', PUT: 'library::set_home_tags' },
+      why: 'stored tag list; resolved only by later searches',
+    },
+    {
+      path: '/api/history/{id}',
+      methods: { PUT: LOCAL },
+      handlers: { PUT: 'library::record_progress' },
+      why: 'stores what the page sends',
+    },
+    {
+      path: '/api/traces',
+      methods: { GET: LOCAL },
+      handlers: { GET: 'traces::all' },
+      why: 'stored recent searches and scroll places',
+    },
+    {
+      path: '/api/traces/searches',
+      methods: { POST: LOCAL, DELETE: LOCAL },
+      handlers: { POST: 'traces::remember_search', DELETE: 'traces::forget_searches' },
+      why: 'stored recent searches',
+    },
+    {
+      path: '/api/traces/results',
+      methods: { PUT: LOCAL },
+      handlers: { PUT: 'traces::keep_results' },
+      why: 'stores what the page sends',
+    },
+    {
+      path: '/api/traces/scroll',
+      methods: { PUT: LOCAL },
+      handlers: { PUT: 'traces::mark_scroll' },
+      why: 'stores what the page sends',
+    },
+    {
+      path: '/api/traces/import',
+      methods: { POST: 'backup.import' },
+      handlers: { POST: 'traces::take_in' },
+      why: 'takes in traces from a backup',
+    },
+    {
+      path: '/api/artists/following',
+      methods: { GET: LOCAL },
+      handlers: { GET: 'artists::following' },
+      why: 'stored followed artists',
+    },
+    {
+      path: '/api/artists/{name}',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'artists::works' },
+      why: "an artist's works, from hitomi without a snapshot",
+    },
+    {
+      path: '/api/series/{name}',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'artists::series' },
+      why: "a series' works, from hitomi",
+    },
+    {
+      path: '/api/artists/{name}/follow',
+      methods: { PUT: LOCAL, DELETE: LOCAL },
+      handlers: { PUT: 'artists::follow', DELETE: 'artists::unfollow' },
+      why: 'stored followed artists',
+    },
+    {
+      path: '/api/keywords/search',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'keywords::search' },
+      why: 'works by keyword',
+    },
+    {
+      path: '/api/keywords/{id}',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'keywords::of' },
+      why: "a work's keywords",
+      opens: 'id',
+    },
+    {
+      path: '/api/keywords/{id}/near',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'keywords::near' },
+      why: 'other works near this one',
+    },
+    { path: '/api/meta/status', methods: { GET: LOCAL }, handlers: { GET: 'meta::status' }, why: 'snapshot size' },
+    {
+      path: '/api/meta/search',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'meta::search' },
+      why: 'works from the snapshot',
+    },
+    {
+      path: '/api/dialogue/status',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'dialogue::status' },
+      why: "asks hitomi's popularity and type lists",
+    },
     {
       path: '/api/dialogue/corpus',
       methods: { GET: LOCAL, POST: 'pack.download' },
+      handlers: { GET: 'dialogue::corpus_state', POST: 'dialogue::fetch_corpus' },
       why: 'corpus state; POST downloads it',
     },
-    { path: '/api/dialogue/settings', methods: { PUT: CONTENT }, why: 'can start the sweep that fetches works and pages' },
-    { path: '/api/dialogue/search', methods: { GET: CONTENT }, why: 'scenes from works; resolves hidden and home tags on hitomi' },
-    { path: '/api/dialogue/phrase', methods: { GET: CONTENT }, why: 'scenes from works; resolves hidden and home tags on hitomi' },
-    { path: '/api/dialogue/pack', methods: { GET: LOCAL, PUT: LOCAL }, why: 'stored embedding server address' },
-    { path: '/api/dialogue/pack/check', methods: { GET: CONTENT }, why: "sends a work's text to the embedding server" },
-    { path: '/api/update', methods: { GET: LOCAL }, why: 'updater state' },
-    { path: '/api/update/check', methods: { POST: 'update.check' }, why: 'asks for a newer version' },
-    { path: '/api/update/apply', methods: { POST: 'update.apply' }, why: 'downloads an update' },
-    { path: '/api/update/allow', methods: { POST: 'update.allow' }, why: 'opens the install permission screen' },
-    { path: '/api/update/settings', methods: { PUT: LOCAL }, why: 'stored switch' },
-    { path: '/api/quit', methods: { GET: LOCAL, POST: 'quit' }, why: 'quit state; POST stops the server' },
-    { path: '/api/model', methods: { GET: LOCAL }, why: 'model state' },
-    { path: '/api/model/enable', methods: { POST: 'model.enable' }, why: 'downloads the model' },
-    { path: '/api/model/disable', methods: { POST: LOCAL }, why: 'stops the local model' },
-    { path: '/api/dialogue/stored', methods: { GET: CONTENT, DELETE: LOCAL }, why: 'text kept from works; DELETE forgets it' },
-    { path: '/api/dialogue/stored/{id}', methods: { DELETE: LOCAL }, why: 'forgets kept text' },
-    { path: '/api/dialogue/enqueue', methods: { POST: CONTENT }, why: 'queues works for recognition' },
-    { path: '/api/dialogue/hunt', methods: { POST: CONTENT }, why: 'searches hitomi and queues works' },
-    { path: '/api/dialogue/import-artifact', methods: { POST: 'backup.import' }, why: 'imports a corpus directory' },
-    { path: '/api/dialogue/export', methods: { POST: LOCAL }, why: 'writes shard files into the data dir' },
-    { path: '/api/dialogue/shards', methods: { GET: LOCAL }, why: 'shard file names' },
-    { path: '/api/dialogue/shards/{name}', methods: { GET: CONTENT }, why: 'a shard file: text kept from works' },
-    { path: '/api/dialogue/shards/hand-over', methods: { POST: 'backup.handover' }, why: 'hands shard files over' },
-    { path: '/api/handoff', methods: { GET: LOCAL, POST: 'backup.handover' }, why: 'hand-over mode; POST hands a backup over' },
-    { path: '/api/dialogue/import', methods: { POST: 'backup.import' }, why: 'imports a shard file' },
-    { path: '/api/downloads', methods: { GET: LOCAL }, why: 'stored downloads' },
-    { path: '/api/downloads/search', methods: { GET: CONTENT }, why: 'fetches tags of stored works from hitomi' },
+    {
+      path: '/api/dialogue/settings',
+      methods: { PUT: CONTENT },
+      handlers: { PUT: 'dialogue::update_settings' },
+      why: 'can start the sweep that fetches works and pages',
+    },
+    {
+      path: '/api/dialogue/search',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'dialogue::search' },
+      why: 'scenes from works; resolves hidden and home tags on hitomi',
+    },
+    {
+      path: '/api/dialogue/phrase',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'dialogue::phrase' },
+      why: 'scenes from works; resolves hidden and home tags on hitomi',
+    },
+    {
+      path: '/api/dialogue/pack',
+      methods: { GET: LOCAL, PUT: CONTENT },
+      handlers: { GET: 'dialogue::get_embedder', PUT: 'dialogue::set_embedder' },
+      why: 'stored embedding server address; PUT sets where recognised page text is posted',
+    },
+    {
+      path: '/api/dialogue/pack/check',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'dialogue::check_pack' },
+      why: "sends a work's text to the embedding server",
+    },
+    { path: '/api/update', methods: { GET: LOCAL }, handlers: { GET: 'update::state' }, why: 'updater state' },
+    {
+      path: '/api/update/check',
+      methods: { POST: 'update.check' },
+      handlers: { POST: 'update::check' },
+      why: 'asks for a newer version',
+    },
+    {
+      path: '/api/update/apply',
+      methods: { POST: 'update.apply' },
+      handlers: { POST: 'update::apply' },
+      why: 'downloads an update',
+    },
+    {
+      path: '/api/update/allow',
+      methods: { POST: 'update.allow' },
+      handlers: { POST: 'update::allow' },
+      why: 'opens the install permission screen',
+    },
+    {
+      path: '/api/update/settings',
+      methods: { PUT: LOCAL },
+      handlers: { PUT: 'update::set_settings' },
+      why: 'stored switch',
+    },
+    {
+      path: '/api/quit',
+      methods: { GET: LOCAL, POST: 'quit' },
+      handlers: { GET: 'quit::state', POST: 'quit::ask' },
+      why: 'quit state; POST stops the server',
+    },
+    { path: '/api/model', methods: { GET: LOCAL }, handlers: { GET: 'dialogue::get_model' }, why: 'model state' },
+    {
+      path: '/api/model/enable',
+      methods: { POST: 'model.enable' },
+      handlers: { POST: 'dialogue::enable_model' },
+      why: 'downloads the model',
+    },
+    {
+      path: '/api/model/disable',
+      methods: { POST: LOCAL },
+      handlers: { POST: 'dialogue::disable_model' },
+      why: 'stops the local model',
+    },
+    {
+      path: '/api/dialogue/stored',
+      methods: { GET: LOCAL, DELETE: LOCAL },
+      handlers: { GET: 'dialogue::stored', DELETE: 'dialogue::forget_read' },
+      why: 'local index of kept text: ids, page and line counts and sizes, no text; never reaches hitomi',
+    },
+    {
+      path: '/api/dialogue/stored/{id}',
+      methods: { DELETE: LOCAL },
+      handlers: { DELETE: 'dialogue::forget' },
+      why: 'forgets kept text',
+    },
+    {
+      path: '/api/dialogue/enqueue',
+      methods: { POST: CONTENT },
+      handlers: { POST: 'dialogue::enqueue' },
+      why: 'queues works for recognition',
+    },
+    {
+      path: '/api/dialogue/hunt',
+      methods: { POST: CONTENT },
+      handlers: { POST: 'dialogue::hunt' },
+      why: 'searches hitomi and queues works',
+    },
+    {
+      path: '/api/dialogue/import-artifact',
+      methods: { POST: 'corpus.import' },
+      handlers: { POST: 'dialogue::import_artifact' },
+      why: 'imports a corpus directory',
+    },
+    {
+      path: '/api/dialogue/export',
+      methods: { POST: LOCAL },
+      handlers: { POST: 'dialogue::export' },
+      why: 'writes shard files into the data dir',
+    },
+    {
+      path: '/api/dialogue/shards',
+      methods: { GET: LOCAL },
+      handlers: { GET: 'dialogue::stored_shards' },
+      why: 'shard file names',
+    },
+    {
+      path: '/api/dialogue/shards/{name}',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'dialogue::download_shard' },
+      why: 'a shard file: text kept from works',
+    },
+    {
+      path: '/api/dialogue/shards/hand-over',
+      methods: { POST: 'backup.handover' },
+      handlers: { POST: 'dialogue::hand_over_shards' },
+      why: 'hands shard files over',
+    },
+    {
+      path: '/api/handoff',
+      methods: { GET: LOCAL, POST: 'backup.handover' },
+      handlers: { GET: 'handoff::state', POST: 'handoff::take' },
+      why: 'hand-over mode; POST hands a backup over',
+    },
+    {
+      path: '/api/dialogue/import',
+      methods: { POST: 'backup.import' },
+      handlers: { POST: 'dialogue::import' },
+      why: 'imports a shard file',
+    },
+    { path: '/api/downloads', methods: { GET: LOCAL }, handlers: { GET: 'downloads::list' }, why: 'stored downloads' },
+    {
+      path: '/api/downloads/search',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'downloads::find' },
+      why: 'fetches tags of stored works from hitomi',
+    },
     {
       path: '/api/downloads/{id}',
       methods: { POST: CONTENT, GET: LOCAL, DELETE: LOCAL },
+      handlers: { POST: 'downloads::start', GET: 'downloads::status', DELETE: 'downloads::remove' },
       why: 'POST fetches every page; GET and DELETE are the stored copy',
       opens: 'id',
     },
-    { path: '/img/{file}', methods: { GET: CONTENT }, why: 'page image from hitomi', opens: 'image' },
-    { path: '/tn/{file}', methods: { GET: CONTENT }, why: 'cover thumbnail from hitomi', opens: 'image' },
-    { path: '/tn/wide/{file}', methods: { GET: CONTENT }, why: 'wide cover from hitomi', opens: 'image' },
+    {
+      path: '/img/{file}',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'proxy::image' },
+      why: 'page image from hitomi',
+      opens: 'image',
+    },
+    {
+      path: '/tn/{file}',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'proxy::thumbnail' },
+      why: 'cover thumbnail from hitomi',
+      opens: 'image',
+    },
+    {
+      path: '/tn/wide/{file}',
+      methods: { GET: CONTENT },
+      handlers: { GET: 'proxy::wide_thumbnail' },
+      why: 'wide cover from hitomi',
+      opens: 'image',
+    },
   ].map((entry) => Object.freeze({ ...entry, matcher: compilePath(entry.path) })),
 )
 
 /** Hash routes every check may open: they list settings or local records only. */
 export const OPENABLE_HASH_ROUTES = Object.freeze(['/settings', '/favorites', '/history', '/downloads'])
+
+/**
+ * Requests the app makes on its own that the default guard aborts by design,
+ * as `{ method, reason }` entries of `aborted`. Settings polls the dialogue
+ * status (it asks hitomi where text recognition exists); the search screen and
+ * the reader hint ask it too.
+ */
+export const EXPECTED_SETTINGS_ABORTS = Object.freeze([
+  Object.freeze({ method: 'GET', reason: 'content: /api/dialogue/status' }),
+])
+
+/** Stands in for the check gallery id in everything the guard records or throws. */
+export const CHECK_GALLERY_MARK = '<check-gallery>'
 
 const WEB_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:'])
 const SERVER_PROTOCOLS = new Set(['http:', 'https:'])
@@ -188,14 +483,15 @@ function emptyPolicy() {
   return { grants: new Set(), galleryId: null, imageHashes: new Set() }
 }
 
-function opensCheckGallery(target, found, verb, policy) {
+function opensCheckGallery(target, found, policy) {
   if (policy.galleryId === null || !found.route.opens) return false
-  if (found.route.path === '/api/downloads/{id}' && verb !== 'POST') return false
   switch (found.route.opens) {
     case 'id':
       return found.values[0] === policy.galleryId
-    case 'ids':
-      return (target.searchParams.get('ids') ?? '').trim() === policy.galleryId
+    case 'ids': {
+      const ids = target.searchParams.getAll('ids')
+      return ids.length === 1 && ids[0].trim() === policy.galleryId
+    }
     case 'image': {
       const file = IMAGE_FILE.exec(found.values[0])
       return file !== null && policy.imageHashes.has(file[1])
@@ -231,9 +527,35 @@ export function blockReason(url, method, server, policy = emptyPolicy()) {
   if (kind === LOCAL) return null
   if (kind === SEARCH) return policy.grants.has(SEARCH) ? null : `search: ${found.route.path}`
   if (kind === CONTENT) {
-    return opensCheckGallery(target, found, verb, policy) ? null : `content: ${found.route.path}`
+    return opensCheckGallery(target, found, policy) ? null : `content: ${found.route.path}`
   }
   return policy.grants.has(kind) ? null : `action ${kind}: ${found.route.path}`
+}
+
+/**
+ * Replaces the check gallery id with {@link CHECK_GALLERY_MARK} wherever it
+ * stands as a whole number, so evidence pasted into a public report cannot
+ * carry the gitignored id.
+ *
+ * @param {string} text
+ * @param {string | null} galleryId
+ * @returns {string}
+ */
+export function maskGalleryId(text, galleryId) {
+  if (galleryId === null) return text
+  return text.replace(new RegExp(`(?<!\\d)${galleryId}(?!\\d)`, 'g'), CHECK_GALLERY_MARK)
+}
+
+/**
+ * The entries of `aborted` that are not expected background requests.
+ *
+ * @param {{ method: string, reason: string }[]} aborted the list the guard returned
+ * @param {readonly { method: string, reason: string }[]} [expected]
+ * @returns {object[]}
+ */
+export function unexpectedAborts(aborted, expected = EXPECTED_SETTINGS_ABORTS) {
+  const isExpected = (entry) => expected.some((known) => known.method === entry.method && known.reason === entry.reason)
+  return aborted.filter((entry) => !isExpected(entry))
 }
 
 function parseServer(serverUrl) {
@@ -263,16 +585,20 @@ function makePolicy(allow, galleryId) {
   }
   if (!wantsContent) return { grants, galleryId: null, imageHashes: new Set() }
   const id = String(galleryId).trim()
-  if (!GALLERY_ID.test(id)) throw new Error(`galleryId must be a work number, got ${JSON.stringify(galleryId)}`)
+  if (!GALLERY_ID.test(id)) throw new Error('galleryId must be a work number (the value is not shown)')
   return { grants, galleryId: id, imageHashes: new Set() }
 }
 
-function learnsImages(url, method, server, policy) {
+function learnsImages(url, server, policy) {
   if (policy.galleryId === null) return false
   const target = new URL(url)
   if (target.host !== server.host) return false
   const found = matchRoute(target.pathname)
   return found !== null && DETAIL_ROUTES.has(found.route.path)
+}
+
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error)
 }
 
 /**
@@ -287,7 +613,8 @@ function learnsImages(url, method, server, policy) {
  *   names from {@link ACTIONS}.
  * @returns {Promise<{ aborted: object[], leaked: object[] }>} live lists of
  *   blocked requests and of responses that arrived although the guard would
- *   block them; a check asserts both
+ *   block them (`mocked: true` when no server answered them); a check asserts
+ *   both. The check gallery id is masked in both.
  * @throws {Error} if the context already has a page or was guarded before,
  *   Playwright has no `routeWebSocket`, `serverUrl` is not an http(s) URL, or
  *   `allow` names something unknown
@@ -302,26 +629,36 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId }
   }
   const server = parseServer(serverUrl)
   const policy = makePolicy(allow, galleryId)
+  const mask = (text) => maskGalleryId(text, policy.galleryId)
   const aborted = []
   const leaked = []
+  const recordAbort = (url, method, reason) => aborted.push({ url: mask(url), method, reason: mask(reason) })
 
   await context.route('**/*', async (route) => {
     const request = route.request()
     const reason = blockReason(request.url(), request.method(), server, policy)
     if (reason !== null) {
-      aborted.push({ url: request.url(), method: request.method(), reason })
+      recordAbort(request.url(), request.method(), reason)
       await route.abort('blockedbyclient')
       return
     }
-    if (!learnsImages(request.url(), request.method(), server, policy)) {
+    if (!learnsImages(request.url(), server, policy)) {
       await route.fallback()
       return
     }
     // The check gallery's page and cover hashes are only known from its
     // details; reading them here, before the page sees the answer, is what
     // lets its images through and no other work's.
-    const response = await route.fetch()
-    const body = await response.text()
+    let response
+    let body
+    try {
+      response = await route.fetch()
+      body = await response.text()
+    } catch (error) {
+      recordAbort(request.url(), request.method(), `detail fetch failed: ${errorText(error)}`)
+      await route.abort('failed')
+      return
+    }
     for (const [, hash] of body.matchAll(IMAGE_PATH)) policy.imageHashes.add(hash)
     await route.fulfill({ response, body })
   })
@@ -331,15 +668,24 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId }
       socket.connectToServer()
       return
     }
-    aborted.push({ url: socket.url(), method: 'WEBSOCKET', reason })
+    recordAbort(socket.url(), 'WEBSOCKET', reason)
     socket.close()
   })
-  context.on('response', (response) => {
+  context.on('response', async (response) => {
     const request = response.request()
     const url = request.url()
     if (url.startsWith('data:') || url.startsWith('blob:')) return
     const reason = blockReason(url, request.method(), server, policy)
-    if (reason !== null) leaked.push({ url, method: request.method(), status: response.status(), reason })
+    if (reason === null) return
+    const entry = { url: mask(url), method: request.method(), status: response.status(), reason: mask(reason) }
+    try {
+      // A response a route fulfilled has no server address: nothing left the browser.
+      entry.mocked = (await response.serverAddr()) === null
+    } catch (error) {
+      entry.mocked = false
+      entry.note = mask(`server address unreadable: ${errorText(error)}`)
+    }
+    leaked.push(entry)
   })
   guarded.set(context, { server, policy })
   return { aborted, leaked }
@@ -367,6 +713,20 @@ export async function newGuardedContext(browser, { serverUrl, allow, galleryId, 
 }
 
 /**
+ * The screens a policy lets a check open, as hash routes; the check gallery
+ * appears as {@link CHECK_GALLERY_MARK}.
+ *
+ * @param {{ grants: Set<string>, galleryId: string | null }} [policy]
+ * @returns {string[]}
+ */
+export function openableScreens(policy = emptyPolicy()) {
+  const screens = OPENABLE_HASH_ROUTES.map((path) => `#${path}`)
+  if (policy.grants.has(SEARCH)) screens.push('#/')
+  if (policy.galleryId !== null) screens.push(`#/g/${CHECK_GALLERY_MARK}`)
+  return screens
+}
+
+/**
  * Whether a check may open this address. Without grants only
  * {@link OPENABLE_HASH_ROUTES}; `content` adds the check gallery's screen
  * (`#/g/<galleryId>`), `search` adds the search screen (`#/`).
@@ -390,7 +750,8 @@ export function isOpenable(url, policy = emptyPolicy()) {
 
 /**
  * Opens a new page at `url` in a guarded context, refusing addresses that
- * show works the check did not allow.
+ * show works the check did not allow. Error messages never repeat the
+ * address's screen, so they carry no work id.
  *
  * @param {import('playwright').BrowserContext} context a context from
  *   {@link newGuardedContext} or {@link guardContext}
@@ -406,15 +767,22 @@ export async function openChecked(context, url) {
   try {
     target = new URL(url)
   } catch {
-    throw new Error(`openChecked refuses ${url}: not a URL`)
+    throw new Error('openChecked refuses an address that is not a URL')
   }
   if (target.origin !== record.server.origin || target.pathname !== '/') {
-    throw new Error(`openChecked refuses ${url}: only the app at ${record.server.origin}/ may be opened`)
+    throw new Error(`openChecked refuses an address off the app: only ${record.server.origin}/ may be opened`)
   }
   if (!isOpenable(url, record.policy)) {
-    throw new Error(`openChecked refuses ${url}: only ${OPENABLE_HASH_ROUTES.join(', ')} may be opened`)
+    const screens = openableScreens(record.policy).join(', ')
+    throw new Error(`openChecked refuses this screen: only ${screens} may be opened`)
   }
   const page = await context.newPage()
-  await page.goto(url)
+  try {
+    await page.goto(url)
+  } catch (error) {
+    await page.close()
+    const reason = maskGalleryId(errorText(error), record.policy.galleryId)
+    throw new Error(`openChecked could not open the screen: ${reason}`)
+  }
   return page
 }

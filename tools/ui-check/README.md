@@ -17,17 +17,21 @@ Start the server with `--no-open --warm-levels 0` on an empty temporary data
 dir, and read its address from the "tsuburu is running at" line.
 
 ```js
+import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
-import { newGuardedContext, openChecked } from './guard.mjs'
+import { newGuardedContext, openChecked, unexpectedAborts } from './guard.mjs'
 
 const browser = await chromium.launch() // headless
 const { context, aborted, leaked } = await newGuardedContext(browser, { serverUrl })
 
 const page = await openChecked(context, `${serverUrl}#/settings`)
 // ... drive the screen, read UI text ...
+await page.close()
 
 console.log(JSON.stringify({ aborted, leaked }))
-// Assert leaked is empty and aborted holds only the requests this check expects.
+// No response reached the server for a blocked route, and no abort is unexpected.
+assert.deepEqual(leaked.filter((entry) => !entry.mocked), [])
+assert.deepEqual(unexpectedAborts(aborted), [])
 await browser.close()
 ```
 
@@ -46,15 +50,30 @@ await browser.close()
   server's root, and for any screen other than `#/settings`, `#/favorites`,
   `#/history` and `#/downloads`. The search screen (`#/`, also a bare
   address), results, artist, series, keyword and gallery or reader screens are
-  refused unless `allow` opens them (below).
+  refused unless `allow` opens them (below); the refusal lists the screens
+  this check may open. Each call opens a new page, and a page left open keeps
+  polling and adds to `aborted`, so close the previous page before opening the
+  next. A page whose navigation fails is closed before the error is thrown.
 - `aborted` lists every blocked request as `{ url, method, reason }`. Some
-  entries are expected: Settings asks `GET /api/dialogue/stored` and polls
-  `GET /api/dialogue/status` every few seconds, and a screen with stored
-  entries asks for their covers.
+  entries are expected: Settings polls `GET /api/dialogue/status` every few
+  seconds (the search screen and the reader hint ask it too), and a screen
+  with stored entries asks for their covers. `EXPECTED_SETTINGS_ABORTS` names
+  the background requests the app makes on its own, and
+  `unexpectedAborts(aborted)` returns every other entry; use it instead of a
+  hand-written filter, which can hide a fixture's cover request.
 - `leaked` lists every response that arrived although the guard would block
-  its request, as `{ url, method, status, reason }`. It must be empty. It
-  catches a later route handler or service worker traffic that got past the
-  guard (not `data:` and `blob:` loads, which are not network requests).
+  its request, as `{ url, method, status, reason, mocked }`. `mocked: true`
+  means no server answered it (a route fulfilled it, so nothing left the
+  browser); answering a blocked route with a `page.route` fixture is allowed
+  and lands here as mocked. Entries with `mocked: false` must be none. It catches
+  a later route handler or service worker traffic that got past the guard
+  (not `data:` and `blob:` loads, which are not network requests). A request
+  that reached the server but never got a response is not seen.
+- With `galleryId` set, the guard writes `<check-gallery>` in place of the id
+  in every recorded URL, reason and error, and `openChecked` and the
+  `galleryId` check never repeat an id they were given. Evidence in reports
+  (`aborted`, `leaked`, logs, error text) must not contain the id; keep it out
+  of anything the check prints by other means.
 - The guard throws when Playwright has no `context.routeWebSocket`, since
   `context.route` does not see WebSockets.
 
@@ -87,10 +106,14 @@ things names it in its code with `allow`; an unknown name throws.
 | `model.enable` | `POST /api/model/enable` | downloads the multi-GB local model |
 | `pack.download` | `POST /api/dialogue/corpus` | downloads the published dialogue corpus |
 | `backup.handover` | `POST /api/handoff`, `POST /api/dialogue/shards/hand-over` | hands a backup or shard files over |
-| `backup.import` | `POST /api/traces/import`, `POST /api/dialogue/import`, `POST /api/dialogue/import-artifact` | takes in a backup, shards or a corpus directory |
+| `backup.import` | `POST /api/traces/import`, `POST /api/dialogue/import` | takes in a backup or a shard file |
+| `corpus.import` | `POST /api/dialogue/import-artifact` | takes in a corpus directory by its path on the machine |
 | `quit` | `POST /api/quit` | stops the server |
 
 For example `newGuardedContext(browser, { serverUrl, allow: ['update.apply'] })`.
+
+Restoring a backup through the UI also writes favorites and history through
+local routes, which pass without any grant.
 
 ## What it blocks
 
@@ -100,7 +123,9 @@ For example `newGuardedContext(browser, { serverUrl, allow: ['update.apply'] })`
   each route of `crates/tsuburu-server/src/lib.rs` as one of:
   - `local`: answered from this machine's data (settings, favorites, history,
     folders, followed artists, recent searches, the downloads list, the
-    states of the updater, model, corpus and quit switch). Passes.
+    states of the updater, model, corpus and quit switch, and
+    `GET /api/dialogue/stored`, which lists the ids, page and line counts and
+    sizes of kept text, no text, and never reaches hitomi). Passes.
   - `content`: reaches hitomi or another host for works, or hands work data
     to the page. Blocked, except the check gallery under `allow: ['content']`.
     This includes the cover and page images, work details and cards, artist
@@ -110,7 +135,8 @@ For example `newGuardedContext(browser, { serverUrl, allow: ['update.apply'] })`
     pages), `GET /api/dialogue/status` (asks hitomi's popularity and type
     lists), the dialogue searches (resolve hidden and home tags on hitomi),
     the recognition queue and hunt, the pack check (sends a work's text to the
-    embedding server), and the stored text and shard files.
+    embedding server), `PUT /api/dialogue/pack` (sets the address recognised
+    page text is later posted to), and the shard files.
   - `search`: `GET /api/search` and `GET /api/words`. Blocked unless
     `allow: ['search']`.
   - an action from the table above. Blocked unless named in `allow`.
@@ -119,7 +145,11 @@ For example `newGuardedContext(browser, { serverUrl, allow: ['update.apply'] })`
   `/assets/*` of the app's own files pass.
 
 When a route is added to the router, `guard.test.mjs` fails until the route
-and each of its methods is classified in `SERVER_ROUTES`.
+and each of its methods is classified in `SERVER_ROUTES`. Each method also
+records its handler (`module::function`), and the test fails when `lib.rs`
+points a route at another one. The test cannot see a change inside a
+handler's body: when a `local` handler changes what it does, re-read it and
+re-classify the route.
 
 ## What it does not cover
 
@@ -128,8 +158,8 @@ and each of its methods is classified in `SERVER_ROUTES`.
   use them to call any route that is not `local`.
 - A `page.route` handler runs before every context handler, and a
   `context.route` handler added after the guard runs before it. Either one
-  that fulfills or continues a request bypasses the guard; `leaked` shows the
-  ones that reached the server.
+  that fulfills or continues a request bypasses the guard; `leaked` shows
+  both, and marks the fulfilled ones `mocked: true`.
 - Fetches the server starts on its own: the update check at start, the warm
   levels (hence `--warm-levels 0`) and an indexing sweep left on in the data
   dir (hence an empty temporary data dir).
