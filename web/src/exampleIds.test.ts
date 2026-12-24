@@ -1,6 +1,6 @@
-/// Interface strings and the READMEs are public, and a work number in them
-/// points every reader at one real work. Examples use numbers made up for
-/// the purpose, and this keeps it that way.
+/// Interface strings, placeholders and the READMEs are public, and a work
+/// number in them points every reader at one real work. Examples use numbers
+/// made up for the purpose, and this keeps it that way.
 
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -9,13 +9,22 @@ import { expect, test } from 'vitest'
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..')
 const LOCALES = join(WEB, 'src', 'lib', 'locales')
-/// hitomi numbers its works with up to seven digits today; a run of six to
-/// eight could be one. Nine-digit fakes such as 777000777 are out of range.
-const PLAUSIBLE_WORK_ID = /(?<![0-9A-Za-z_])[0-9]{6,8}(?![0-9A-Za-z_])/g
-const MADE_UP = new Set(['1234567', '7654321'])
+/// The app reads a run of five digits or more as a work number
+/// (`galleryNamed` in `router.ts`), so any such run is one to the reader.
+const WORK_NUMBER = /(?<![0-9A-Za-z_#])[0-9]{5,}(?![0-9A-Za-z_])/g
+/// Nine digits starting 777000, two orders of magnitude past the
+/// seven-digit numbers hitomi issues today.
+const MADE_UP = /^777000[0-9]{3}$/
+/// Hard-coded `placeholder="..."` attributes; only their values are read, so
+/// sizes and colours elsewhere in a component are not mistaken for numbers.
+const PLACEHOLDER = /placeholder="([^"]*)"/g
 
-function plausibleIds(text: string): string[] {
-  return [...text.matchAll(PLAUSIBLE_WORK_ID)].map((found) => found[0]).filter((id) => !MADE_UP.has(id))
+function realLookingIds(text: string): string[] {
+  return [...text.matchAll(WORK_NUMBER)].map((found) => found[0]).filter((id) => !MADE_UP.test(id))
+}
+
+function placeholders(text: string): string {
+  return [...text.matchAll(PLACEHOLDER)].map((found) => found[1]).join('\n')
 }
 
 const files = [
@@ -26,10 +35,26 @@ const files = [
   join('..', 'README.ko.md'),
 ]
 
-test.each(files)('%s names no plausible work number', (file) => {
-  expect(plausibleIds(readFileSync(join(WEB, file), 'utf8'))).toEqual([])
+const components = [join('src', 'routes', 'Downloads.svelte'), join('src', 'routes', 'Settings.svelte')]
+
+test.each(files)('%s names no real-looking work number', (file) => {
+  expect(realLookingIds(readFileSync(join(WEB, file), 'utf8'))).toEqual([])
 })
 
-test('the check finds a seven-digit run and lets the made-up ones pass', () => {
-  expect(plausibleIds('like 0000000, or 1234567 and 7654321; 777000777; v0.6.22; #a1b2c3d')).toEqual(['0000000'])
+test.each(components)('the placeholders in %s name no real-looking work number', (file) => {
+  const found = placeholders(readFileSync(join(WEB, file), 'utf8'))
+  expect(found).not.toBe('')
+  expect(realLookingIds(found)).toEqual([])
+})
+
+test('the check finds five digits and more and lets the made-up ones pass', () => {
+  expect(realLookingIds('like 00000, 0000000 or 777000999; 777000777; 1700; v0.6.22; #00000040')).toEqual([
+    '00000',
+    '0000000',
+  ])
+})
+
+test('only placeholder values are read from a component', () => {
+  const component = '<input placeholder="…-0000000.html" /> <style>.a { color: #00000040 }</style> 1048576'
+  expect(placeholders(component)).toBe('…-0000000.html')
 })

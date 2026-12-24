@@ -20,6 +20,8 @@ const PUBLIC_VECTORS = new Set([createHash('sha256').update('hello').digest('hex
 const GALLERY_PREFIX = 'var galleryinfo = '
 const INVENTED_TITLES = new Set(['Sketchbook - fernlow', '風の小箱'])
 const INVENTED_ARTISTS = new Set(['fernlow'])
+/// The same made-up range `exampleIds.test.ts` allows.
+const MADE_UP_WORK_NUMBER = /^777000[0-9]{3}$/
 
 /// A made-up page hash repeats a block of up to 16 digits for its first 48,
 /// which leaves the last 16 free for the digits a test needs (the image
@@ -78,17 +80,21 @@ test.each(scanned.map((entry) => [entry.file, entry.text]))(
 const galleryFixtures = scanned.filter((entry) => entry.text.startsWith(GALLERY_PREFIX))
 
 test.each(galleryFixtures.map((entry) => [entry.file, entry.text]))(
-  '%s names only invented titles and artists',
+  '%s names only invented titles, artists and work numbers',
   (_file, text) => {
     const info = JSON.parse(text.slice(GALLERY_PREFIX.length).replace(/;\s*$/, '')) as {
       title?: string | null
       japanese_title?: string | null
       artists?: { artist?: string }[] | null
+      id?: string | number
+      related?: number[] | null
     }
     const titles = [info.title, info.japanese_title].filter((title) => title != null)
     expect(titles.filter((title) => !INVENTED_TITLES.has(title))).toEqual([])
     const artists = (info.artists ?? []).map((entry) => entry.artist ?? '')
     expect(artists.filter((artist) => !INVENTED_ARTISTS.has(artist))).toEqual([])
+    const ids = [info.id, ...(info.related ?? [])].filter((id) => id != null).map(String)
+    expect(ids.filter((id) => !MADE_UP_WORK_NUMBER.test(id))).toEqual([])
   },
 )
 
