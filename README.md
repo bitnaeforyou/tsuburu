@@ -119,8 +119,8 @@ of them warns once, the first time only:
 
 A browser opens at `http://127.0.0.1:8420/`. Confirm you are an adult once and
 the search screen appears. The first time, it offers the dialogue of about
-108,000 works, published for tsuburu: about 500 MB, fetched once, after which a
-remembered line finds works you have never opened. Say *Not now* and it is
+110,000 works, published for tsuburu: about 500 MB, fetched once, after which the
+words of a line you remember find works you have never opened. Say *Not now* and it is
 still in the Settings tab.
 
 <a id="container"></a>
@@ -197,7 +197,7 @@ Nothing beyond the file you just ran:
 Everything above works without anything else. Two kinds of corpus make it
 much more capable, and neither is shipped inside tsuburu.
 
-**tsuburu's own dialogue corpus.** The recognised dialogue of about 108,000
+**tsuburu's own dialogue corpus.** The recognised dialogue of about 110,000
 works, published as the `corpus` release of this repository. The app fetches
 it itself, about 500 MB once: the search screen offers it the first time, and
 the Settings tab keeps the button and fetches whatever is published later.
@@ -387,6 +387,10 @@ hitomi's index knows titles and tags. To find a work by a line you remember,
 the pages have to be read — recognised by the operating system, and the text
 kept. Images are discarded as soon as they are read.
 
+It finds a line by the words you remember from it, not by what it means. A
+fragment of the actual line, typed as it is on the page, works best; a word or
+two wrong can still match, but the same line in other words will not.
+
 <a id="dialogue-while-reading"></a>
 
 ### While reading
@@ -518,7 +522,7 @@ all three files imported.
 | Dialogue, over 108,340 works | |
 | :-- | --: |
 | A line you remember, exact | **1.2 s** |
-| The same, allowing for misremembering | 0.7 s |
+| The same, with a word or two wrong | 0.7 s |
 
 | The reader | |
 | :-- | --: |
