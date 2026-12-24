@@ -62,7 +62,26 @@ const COUNTED_BY: Partial<Record<Key, string>> = {
   'corpus.updated': 'works',
   'dialogue.cacheSummary': 'works',
   'dialogue.huntQueued': 'found',
+  'dialogue.importQueued': 'found',
+  'dialogue.artifactStarted': 'chunks',
+  'dialogue.exported': 'files',
+  'dialogue.exportedHere': 'files',
 }
+
+/// One formatter per interface language, built the first time it is asked
+/// for: a results grid says a count and a language on every card.
+function perLocale<T>(make: (locale: Locale) => T): (locale: Locale) => T {
+  const made = new Map<Locale, T>()
+  return (locale) => {
+    const held = made.get(locale)
+    if (held !== undefined) return held
+    const fresh = make(locale)
+    made.set(locale, fresh)
+    return fresh
+  }
+}
+
+const pluralRules = perLocale((locale) => new Intl.PluralRules(locale))
 
 /// The key to say a count with: `<key>.one` where the catalogue has one and
 /// the interface language calls this number singular, else the key itself.
@@ -75,7 +94,7 @@ function counted(key: Key, values: Record<string, string | number>): Key {
   const count = values[COUNTED_BY[key] ?? 'n']
   if (count === undefined) return key
   const digits = Number(String(count).replace(/\D/g, ''))
-  const rule = new Intl.PluralRules(i18n.locale).select(digits)
+  const rule = pluralRules(i18n.locale).select(digits)
   return rule === 'one' ? one : key
 }
 
@@ -142,12 +161,16 @@ const LANGUAGE_TAGS: Record<string, string> = {
   vietnamese: 'vi',
 }
 
+const languageNames = perLocale(
+  (locale) => new Intl.DisplayNames([locale], { type: 'language', fallback: 'none' }),
+)
+
 /// What the platform calls a language in the interface language, or
 /// nothing where it cannot say. iOS before 14.5 has no `Intl.DisplayNames`.
 function platformLanguageName(tag: string): string | undefined {
   if (typeof Intl.DisplayNames !== 'function') return undefined
   try {
-    const said = new Intl.DisplayNames([i18n.locale], { type: 'language', fallback: 'none' }).of(tag)
+    const said = languageNames(i18n.locale).of(tag)
     return said || undefined
   } catch {
     // A tag this engine's data does not cover is the same as no name.

@@ -56,7 +56,6 @@
   async function copyNumbers() {
     const ids = ordered.map((item) => item.id)
     if (!(await copy(numberList(ids)))) copied = t('copy.failed')
-    else if (ids.length === 1) copied = t('copy.allDoneOne')
     else copied = t('copy.allDone', { n: ids.length })
   }
 
@@ -336,7 +335,7 @@
     />
     <div class="tidy">
       <p class="muted">
-        {items.length === 1 ? t('downloads.work') : t('downloads.works', { n: items.length })}
+        {t('downloads.works', { n: items.length })}
         &middot; {t('downloads.onDisk', { size: size(bytes) })}
         {#if lookingFor && answer}&middot; {t('downloads.found', { n: ordered.length })}{/if}
       </p>

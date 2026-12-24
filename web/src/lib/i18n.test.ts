@@ -88,9 +88,38 @@ describe('a count in English', () => {
     expect(t('card.downloadedPart', { have: 1, pages: 2 })).toBe('1 of 2 pages downloaded')
   })
 
-  test('is the one form in languages that have one', () => {
+  test('is the same form for every number in a language with no singular', () => {
     i18n.set('ko')
     expect(t('common.pages', { n: 1 })).toBe('1쪽')
     expect(t('common.pages', { n: 2 })).toBe('2쪽')
+  })
+
+  test('is singular for one in every counted message', () => {
+    expect(t('copy.allDone', { n: 1 })).toBe('Copied 1 number')
+    expect(t('downloads.works', { n: 1 })).toBe('1 work')
+    expect(t('downloads.deleteMany', { n: 1, size: '2 MB' })).toBe(
+      'Delete 1 download (2 MB)? Its pages are removed from this device.',
+    )
+    expect(t('dialogue.importQueued', { found: 1, added: 1 })).toBe(
+      '1 id found, 1 queued ahead of everything else.',
+    )
+    expect(t('dialogue.artifactStarted', { chunks: 1, directory: 'out' })).toBe(
+      'Importing 1 chunk from out',
+    )
+    expect(t('dialogue.exported', { files: 1, directory: 'out' })).toBe('1 file written to out')
+    expect(t('dialogue.exportedHere', { files: 1 })).toMatch(/^1 file is ready\. Share it /)
+    expect(t('backup.restoredSome', { n: 1, failed: 1 })).toMatch(/^Put 1 thing back\. /)
+  })
+
+  test('reads right at one for a second count too', () => {
+    const one = { added: 1, skipped: 1, works: 1, artists: 1, read: 1, n: 1, failed: 1 }
+    for (const key of [
+      'dialogue.imported',
+      'backup.saved',
+      'backup.sent',
+      'backup.restoredSome',
+    ] as const) {
+      expect(t(key, one), key).not.toMatch(/\b1 (\w+s|were)\b/)
+    }
   })
 })
