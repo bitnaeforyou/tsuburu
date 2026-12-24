@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dry runs of tools/sign-corpus.sh and of the corpus check in
+# Dry runs of tools/sign-corpus.sh and of the corpus and source checks in
 # tools/publish-release.sh, against a stub `gh` that keeps a fake `corpus`
 # release in a temporary folder, with a throwaway key. Nothing reaches the
 # network or a real key: HOME is a temporary folder, GH_TOKEN is empty,
@@ -957,6 +957,81 @@ case_run "anchor only in the older of two git stashes: check-anchor stops" 1 \
   '[ "$(git -C "$stashed" stash list | wc -l)" -eq 2 ] && no_gh_calls && grep -q "git history of $stashed records a signed list in tools/corpus" "$root/out"' \
   "$stashed/tools/sign-corpus.sh" check-anchor
 rm -rf "$stashed"
+
+# --- tools/publish-release.sh check_source, over local tags only ---
+# The mirror's tree comes from a `gh` function standing in for the API; the
+# filtered tree is built here with a plain `git rm`, apart from how the script
+# builds it.
+src="$root/source"
+mkdir -p "$src/.claude" "$src/docs/context" "$src/docs/plans" "$src/docs/images" "$src/tools"
+for file in CLAUDE.md .claude/settings.json docs/context/overview.md docs/plans/a.md \
+  docs/images/a.txt paseo.json tools/a.sh README.md; do
+  echo "$file" > "$src/$file"
+done
+git -C "$src" -c init.defaultBranch=main init -q
+git -C "$src" add -A
+git -C "$src" commit -q -m "chore: before the list"
+git -C "$src" tag -a -m v1.0.0 v1.0.0
+mkdir -p "$src/.github"
+printf '# the paths\n%s\n' CLAUDE.md .claude/ docs/context/ docs/plans/ paseo.json > "$src/.github/mirror-hidden-paths"
+git -C "$src" add -A
+git -C "$src" commit -q -m "ci: the list"
+git -C "$src" tag -a -m v1.1.0 v1.1.0
+filtered_tree() {
+  git -C "$src" checkout -q --detach "$1"
+  git -C "$src" rm -r -q --cached CLAUDE.md .claude docs/context docs/plans paseo.json
+  git -C "$src" write-tree
+  git -C "$src" reset -q --hard
+}
+whole_v10="$(git -C "$src" rev-parse 'v1.0.0^{tree}')"
+filtered_v10="$(filtered_tree v1.0.0)"
+whole_v11="$(git -C "$src" rev-parse 'v1.1.0^{tree}')"
+filtered_v11="$(filtered_tree v1.1.0)"
+git -C "$src" checkout -q main
+echo tools/ >> "$src/.github/mirror-hidden-paths"
+git -C "$src" commit -q -am "ci: hide more"
+git -C "$src" tag -a -m v1.2.0 v1.2.0
+sed 's/^CLAUDE\.md$/CLADE.md/' "$src/.github/mirror-hidden-paths" | grep -v '^tools/$' > "$src/list"
+mv "$src/list" "$src/.github/mirror-hidden-paths"
+git -C "$src" commit -q -am "ci: a typo"
+git -C "$src" tag -a -m v1.3.0 v1.3.0
+whole_v13="$(git -C "$src" rev-parse 'v1.3.0^{tree}')"
+filtered_v13="$(filtered_tree v1.3.0)"
+git -C "$src" checkout -q main
+# $1 is the tag, $2 the tree the mirror's commit holds.
+check_source_of() (
+  cd "$src"
+  # shellcheck source=tools/publish-release.sh
+  . "$tools/publish-release.sh"
+  tag="$1"
+  repo=stub/mirror
+  work="$(mktemp -d "$root/publish-work.XXXXXX")"
+  mirror_tree="$2"
+  gh() { printf '%s\n' "$mirror_tree"; }
+  check_source stub-commit
+)
+checkout_untouched() {
+  [ -z "$(git -C "$src" status --porcelain)" ] && [ "$(git -C "$src" rev-parse HEAD)" = "$(git -C "$src" rev-parse main)" ]
+}
+case_run "check_source, tag with the list, mirror without the paths: accepted" 0 \
+  'checkout_untouched' check_source_of v1.1.0 "$filtered_v11"
+case_run "check_source, tag with the list, mirror with the paths: refused" 1 \
+  'checkout_untouched && grep -q "the mirror published" "$root/out"' check_source_of v1.1.0 "$whole_v11"
+case_run "check_source, tag with the list, other source: refused" 1 \
+  'grep -q "the release was not built from this source" "$root/out"' check_source_of v1.1.0 "$filtered_v10"
+case_run "check_source, tag with a widened list: refused, naming the line" 1 \
+  'grep -q "listed there, not here: tools/" "$root/out" && ! grep -q "expected here" "$root/out"' \
+  check_source_of v1.2.0 "$filtered_v11"
+case_run "check_source, tag with a misspelt list: refused, naming both lines" 1 \
+  'grep -q "listed there, not here: CLADE.md" "$root/out" && grep -q "expected here, not listed there: CLAUDE.md" "$root/out"' \
+  check_source_of v1.3.0 "$filtered_v13"
+case_run "check_source, tag with a misspelt list, mirror whole: refused" 1 \
+  'grep -q "listed there, not here: CLADE.md" "$root/out"' check_source_of v1.3.0 "$whole_v13"
+case_run "check_source, tag without the list, mirror whole: accepted" 0 \
+  'checkout_untouched' check_source_of v1.0.0 "$whole_v10"
+case_run "check_source, tag without the list, mirror without the paths: refused" 1 \
+  'grep -q "the release was not built from this source" "$root/out"' check_source_of v1.0.0 "$filtered_v10"
+rm -rf "$src"
 
 real_corpus_after="$(real_corpus_state)"
 echo

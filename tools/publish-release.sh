@@ -34,8 +34,9 @@
 #
 # Before anything is signed or uploaded, the tag on owner/repo is checked to
 # hold the same source as the tag in the checkout this runs in (the mirror
-# rewrites authorship and drops the paths in .github/mirror-hidden-paths, so
-# its tree is this tag's tree without those paths), and every file SHA256SUMS
+# rewrites authorship and, for a tag carrying .github/mirror-hidden-paths,
+# drops the paths mirror_hidden_paths below names, so its tree is this tag's
+# tree without them), and every file SHA256SUMS
 # lists, apart from the Android package made here, is downloaded and checked
 # to come to what the list says and to carry a build provenance attestation
 # from the release workflow of owner/repo, run for that commit and tag. The
@@ -117,60 +118,84 @@ release_commit() {
   printf '%s\n' "$sha"
 }
 
-# The list of paths the Mirror workflow drops from what it publishes, as the
-# tagged commit has it: the run for that tag reads the list from there.
+# The paths the Mirror workflow drops from what it publishes. Kept here, not
+# read from the tag: the check below must not take what it may ignore from the
+# commit it checks, or one line added to the list in a later commit would let a
+# mirror tree through that nobody built here. Changing the set takes an edit to
+# this script, and a tag whose list says otherwise is refused.
+mirror_hidden_paths=(CLAUDE.md .claude/ docs/context/ docs/plans/ paseo.json)
 hidden_paths_file=.github/mirror-hidden-paths
 
-# Prints the tree $tag in this checkout comes to once the paths the tagged
-# commit's $hidden_paths_file names are dropped, the tree the mirror's copy of
-# the tag holds. Prints nothing when that commit has no such list: a tag from
-# before the list was mirrored whole. The tree is built in a scratch index, so
-# the checkout's own index and work tree are not touched.
+# Succeeds if the commit $tag points at carries $hidden_paths_file, which marks
+# a tag the Mirror workflow publishes without those paths.
+tag_hides_paths() {
+  git cat-file -e "refs/tags/$tag^{commit}:$hidden_paths_file" 2> /dev/null
+}
+
+# Stops unless $hidden_paths_file in $tag names exactly mirror_hidden_paths,
+# line for line apart from comments and blank lines, and names the lines that
+# differ. Any other spelling (a trailing space, a CR, `./`, `literal:`) is a
+# difference too: filter-repo might read it otherwise than this script.
+check_hidden_list() {
+  local listed="$work/hidden-listed" expected="$work/hidden-expected" extra missing line
+  git show "refs/tags/$tag^{commit}:$hidden_paths_file" > "$work/hidden-paths" || return 1
+  awk '!/^#/ && $0 != ""' "$work/hidden-paths" | LC_ALL=C sort > "$listed"
+  printf '%s\n' "${mirror_hidden_paths[@]}" | LC_ALL=C sort > "$expected"
+  cmp -s "$listed" "$expected" && return 0
+  extra="$(LC_ALL=C comm -23 "$listed" "$expected")"
+  missing="$(LC_ALL=C comm -13 "$listed" "$expected")"
+  echo "$hidden_paths_file in $tag does not list what this script expects the mirror to drop." >&2
+  [ -z "$extra" ] || printf '%s\n' "$extra" | while IFS= read -r line; do
+    printf '  listed there, not here: %q\n' "$line" >&2
+  done
+  [ -z "$missing" ] || printf '%s\n' "$missing" | while IFS= read -r line; do
+    printf '  expected here, not listed there: %q\n' "$line" >&2
+  done
+  [ -n "$extra$missing" ] || echo "  a line is listed more than once" >&2
+  echo "Change mirror_hidden_paths in tools/publish-release.sh and the list together, reviewed." >&2
+  return 1
+}
+
+# Prints the tree $tag in this checkout comes to once mirror_hidden_paths are
+# dropped, the tree the mirror's copy of such a tag holds. Built in a scratch
+# index, so the checkout's own index and work tree are not touched.
 mirrored_tree() {
-  local list="$work/hidden-paths" index="$work/mirror-index" line
-  local -a hidden=()
-  git cat-file -e "refs/tags/$tag^{commit}:$hidden_paths_file" 2> /dev/null || return 0
-  git show "refs/tags/$tag^{commit}:$hidden_paths_file" > "$list" || return 1
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      '' | '#'*) ;;
-      # filter-repo reads these as patterns or renames; this check only
-      # knows literal paths, so a list using them has to be taught here first.
-      glob:* | regex:* | *'==>'*)
-        echo "$hidden_paths_file in $tag has a line this script cannot follow: $line" >&2
-        return 1
-        ;;
-      *) hidden+=("${line#literal:}") ;;
-    esac
-  done < "$list"
+  local index="$work/mirror-index"
   GIT_INDEX_FILE="$index" git read-tree "refs/tags/$tag^{tree}" || return 1
-  if [ "${#hidden[@]}" -gt 0 ]; then
-    GIT_INDEX_FILE="$index" GIT_LITERAL_PATHSPECS=1 \
-      git rm -r -q -f --cached --ignore-unmatch -- "${hidden[@]}" > /dev/null || return 1
-  fi
+  GIT_INDEX_FILE="$index" GIT_LITERAL_PATHSPECS=1 \
+    git rm -r -q -f --cached --ignore-unmatch -- "${mirror_hidden_paths[@]}" > /dev/null || return 1
   GIT_INDEX_FILE="$index" git write-tree
 }
 
 # Stops unless the commit $1 on $repo carries the same source as $tag in this
-# checkout. The mirror rewrites authorship and drops the paths in
-# $hidden_paths_file, so the commits differ and the tree is $tag's tree minus
-# those paths; a tag mirrored before the list existed holds $tag's tree whole.
-# A tag moved to other source on the mirror shows up here.
+# checkout. The mirror rewrites authorship, so the commits differ and only the
+# trees are compared. A tag that carries $hidden_paths_file is mirrored without
+# mirror_hidden_paths, so only $tag's tree minus those paths is accepted, and
+# the whole tree means the mirror published them. A tag without the list was
+# mirrored before it existed and holds $tag's tree whole. A tag moved to other
+# source on the mirror shows up here.
 check_source() {
-  local commit="$1" remote_tree local_tree filtered_tree
+  local commit="$1" remote_tree local_tree expected_tree
   local_tree="$(git rev-parse --verify --quiet "refs/tags/$tag^{tree}")" || {
     echo "$tag is not a tag in this checkout; run this from the checkout the release was tagged in" >&2
     return 1
   }
-  filtered_tree="$(mirrored_tree)" || return 1
+  expected_tree="$local_tree"
+  if tag_hides_paths; then
+    check_hidden_list || return 1
+    expected_tree="$(mirrored_tree)" || return 1
+  fi
   remote_tree="$(gh api "repos/$repo/git/commits/$commit" --jq .tree.sha)" || return 1
-  [ "$remote_tree" = "$local_tree" ] && return 0
-  [ -n "$filtered_tree" ] && [ "$remote_tree" = "$filtered_tree" ] && return 0
+  [ "$remote_tree" = "$expected_tree" ] && return 0
   echo "$tag on $repo (commit $commit) holds tree $remote_tree," >&2
-  if [ -n "$filtered_tree" ]; then
-    echo "but $tag here holds tree $local_tree, or $filtered_tree without the paths in $hidden_paths_file:" >&2
-  else
+  if [ "$expected_tree" = "$local_tree" ]; then
     echo "but $tag here holds tree $local_tree:" >&2
+  elif [ "$remote_tree" = "$local_tree" ]; then
+    echo "which is $tag here whole, with ${mirror_hidden_paths[*]}: the mirror published" >&2
+    echo "the paths it should drop, and $tag here without them holds tree $expected_tree." >&2
+  else
+    echo "but $tag here holds tree $expected_tree without ${mirror_hidden_paths[*]}," >&2
+    echo "and tree $local_tree with them:" >&2
   fi
   echo "the release was not built from this source." >&2
   return 1
@@ -311,6 +336,10 @@ unattested_notice() {
     echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
   } >&2
 }
+
+# Sourced, this only defines the functions above, for the dry runs in
+# tools/testdata.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 tag="${1:?usage: publish-release.sh <tag> <owner/repo>}"
 repo="${2:?usage: publish-release.sh <tag> <owner/repo>}"
