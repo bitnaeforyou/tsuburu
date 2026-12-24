@@ -549,11 +549,7 @@
           </p>
         </div>
 
-        {#if update?.state === 'found' && update.platform === 'ios'}
-          <!-- Nothing on an iPhone may install anything, this app included.
-               Saying what to do is all there is to offer. -->
-          <p class="muted small">{t('update.resign')}</p>
-        {:else if update?.state === 'found'}
+        {#if update?.state === 'found' && update.platform !== 'ios'}
           <button class="primary" onclick={() => void api.applyUpdate().then(showUpdate)}>
             {t('update.get', { version: update.version ?? '' })}
           </button>
@@ -568,12 +564,19 @@
           >
             {t('update.allow')}
           </button>
-        {:else if update?.published && update.state !== 'fetching' && update.state !== 'ready'}
+        {:else if update?.published && !['found', 'fetching', 'ready'].includes(update.state)}
           <button onclick={() => void api.checkUpdate().then(showUpdate)}>
             {t('update.check')}
           </button>
         {/if}
       </div>
+      <!-- Nothing on an iPhone may install anything, this app included.
+           Saying what to do is all there is to offer. A line of its own:
+           beside the version text in the row that does not wrap, it took
+           the room the title needs. -->
+      {#if update?.state === 'found' && update.platform === 'ios'}
+        <p class="muted small">{t('update.resign')}</p>
+      {/if}
       <!-- Only once it is known. Before the first answer arrives this said
            "Running" and then nothing, which on a phone is long enough to
            read. -->

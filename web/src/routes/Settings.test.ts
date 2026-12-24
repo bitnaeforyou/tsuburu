@@ -272,6 +272,26 @@ describe('the update panel', () => {
     expect(screen.queryByRole('checkbox', { name: t('update.atStart') })).toBeNull()
   })
 
+  // The version row does not wrap, so a sentence inside it takes the room
+  // its title needs and squeezes that title to one word a line.
+  test('on an iPhone the re-sign line sits under the version text, not beside it', async () => {
+    const screen = await panel({ state: 'found', version: '9.9.9', platform: 'ios' })
+    const resign = screen.getByText(t('update.resign'))
+    const found = screen.getByText(t('update.found', { version: '9.9.9' }))
+    expect(resign.closest('.row')).toBeNull()
+    expect(found.closest('.row')).toBeTruthy()
+    expect(found.compareDocumentPosition(resign) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByRole('button', { name: t('update.check') })).toBeNull()
+    expect(screen.queryByRole('button', { name: t('update.get', { version: '9.9.9' }) })).toBeNull()
+  })
+
+  test('elsewhere a found update is offered beside the version text', async () => {
+    const screen = await panel({ state: 'found', version: '9.9.9' })
+    const get = screen.getByRole('button', { name: t('update.get', { version: '9.9.9' }) })
+    expect(get.closest('.row')).toBeTruthy()
+    expect(screen.queryByText(t('update.resign'))).toBeNull()
+  })
+
   test('says nothing has been asked before a check', async () => {
     const screen = await panel({ state: 'idle' })
     expect(screen.getByText(t('update.unasked'))).toBeTruthy()
