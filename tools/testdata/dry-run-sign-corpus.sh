@@ -905,6 +905,14 @@ publish_from_plain() {
 case_run "publish-release.sh outside a git checkout: stops first, no gh call" 1 \
   'no_gh_calls && grep -qF "$plain is not the top of a git checkout; run publish-release.sh from a git checkout that carries the tag" "$root/out" && ! grep -q "not committed" "$root/out" && gate_stopped' \
   publish_from_plain
+rm -rf "$plain/tools/corpus"
+case_run "publish-release.sh outside a git checkout, no anchor: stops first, no gh call" 1 \
+  'no_gh_calls && grep -qF "$plain is not the top of a git checkout" "$root/out" && ! grep -q -- "--first-signing" "$root/out" && gate_stopped' \
+  publish_from_plain
+printf 'gitdir: %s\n' "$root/no-such-git" > "$plain/.git"
+case_run "publish-release.sh where git refuses the checkout: shows git's message, no gh call" 1 \
+  'no_gh_calls && grep -q "^fatal: " "$root/out" && grep -qF "$plain is not the top of a git checkout" "$root/out" && gate_stopped' \
+  publish_from_plain
 rm -rf "$plain"
 
 # --- an anchor in git history that the working tree lacks ---
@@ -935,6 +943,13 @@ git -C "$stashed" stash push -q -u -m dry-run
 : > "$STUB/calls.log"
 case_run "anchor only in a git stash, none in the working tree: check-anchor stops" 1 \
   '[ ! -e "$stashed/tools/corpus/SHA256SUMS" ] && no_gh_calls && grep -q "git history of $stashed records a signed list in tools/corpus" "$root/out"' \
+  "$stashed/tools/sign-corpus.sh" check-anchor
+# A later stash pushes it down to the reflog of refs/stash, which --all alone
+# does not walk.
+printf 'later\n' >> "$stashed/tools/testdata/shard-names.txt"
+git -C "$stashed" stash push -q -m dry-run-later
+case_run "anchor only in the older of two git stashes: check-anchor stops" 1 \
+  '[ "$(git -C "$stashed" stash list | wc -l)" -eq 2 ] && no_gh_calls && grep -q "git history of $stashed records a signed list in tools/corpus" "$root/out"' \
   "$stashed/tools/sign-corpus.sh" check-anchor
 rm -rf "$stashed"
 

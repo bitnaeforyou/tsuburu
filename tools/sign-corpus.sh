@@ -313,11 +313,12 @@ check_anchor() {
   has_anchor=1
 }
 
-# Succeeds if this checkout is the top of a git repository.
+# Succeeds if this checkout is the top of a git repository. What git said
+# when it failed is kept in $work/git-errors.
 in_git_checkout() {
   local cdup
   command -v git > /dev/null || return 1
-  cdup="$(git -C "$root" rev-parse --show-cdup 2> /dev/null)" || return 1
+  cdup="$(git -C "$root" rev-parse --show-cdup 2> "$work/git-errors")" || return 1
   [ -z "$cdup" ]
 }
 
@@ -325,12 +326,13 @@ in_git_checkout() {
 # one: a checkout cut before the anchor was committed would otherwise look
 # like a corpus that was never signed. --full-history, because a path-limited
 # walk otherwise follows only one parent of a merge, and so never reaches the
-# side parent where `git stash -u` keeps untracked files.
+# side parent where `git stash -u` keeps untracked files; --reflog, because
+# --all reaches only the newest stash and the older ones live in its reflog.
 check_anchor_history() {
   local found
   [ "$has_anchor" -eq 0 ] || return 0
   in_git_checkout || return 0
-  found="$(git -C "$root" rev-list --full-history -n 1 --all -- "tools/corpus/$SUMS")" \
+  found="$(git -C "$root" rev-list --full-history -n 1 --all --reflog -- "tools/corpus/$SUMS")" \
     || die "could not read the git history of $root."
   [ -z "$found" ] \
     || die "the git history of $root records a signed list in tools/corpus (commit ${found:0:12}), but its working tree has none; run this from a checkout that carries tools/corpus, such as an up-to-date main."
@@ -345,8 +347,12 @@ anchor_committed() {
 
 # Inside publish-release.sh: stops unless the anchor is there and committed.
 check_anchor_for_gate() {
-  in_git_checkout \
-    || die "$root is not the top of a git checkout; run publish-release.sh from a git checkout that carries the tag."
+  if ! in_git_checkout; then
+    # A checkout git refuses (ownership, a broken gitdir) has a .git, and
+    # git's own message names the cause the stop below would hide.
+    { [ -e "$root/.git" ] && [ -s "$work/git-errors" ]; } && cat "$work/git-errors" >&2
+    die "$root is not the top of a git checkout; run publish-release.sh from a git checkout that carries the tag."
+  fi
   if [ "$has_anchor" -eq 0 ]; then
     echo "no signed list is recorded in tools/corpus of $root, and a release needs one." >&2
     echo "If the corpus was never signed, run tools/sign-corpus.sh sign $repo --first-signing first." >&2
