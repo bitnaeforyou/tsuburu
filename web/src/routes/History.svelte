@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import * as api from '../lib/api'
   import { t } from '../lib/i18n.svelte'
   import { library, read } from '../lib/library.svelte'
@@ -12,6 +13,8 @@
   let error = $state<unknown>(null)
   let loading = $state(true)
   let confirming = $state(false)
+  let clearButton = $state<HTMLButtonElement>()
+  let cancelButton = $state<HTMLButtonElement>()
 
   // Coming back out of a work should land where the list was left.
   $effect(() => keepScroll('history', () => items.length > 0))
@@ -33,6 +36,25 @@
     }
   }
 
+  /// The question takes the place of the button that asked it, so focus
+  /// would fall to the page; it goes to the safe answer instead.
+  async function ask() {
+    confirming = true
+    await tick()
+    cancelButton?.focus()
+  }
+
+  /// Back to the button that asked, or, once the list is cleared and that
+  /// button is gone, to the page as the header's skip link does.
+  async function settle() {
+    confirming = false
+    await tick()
+    if (clearButton) return clearButton.focus()
+    const main = document.querySelector('main')
+    main?.setAttribute('tabindex', '-1')
+    main?.focus()
+  }
+
   async function clear() {
     try {
       await api.clearHistory()
@@ -42,7 +64,7 @@
     } catch (cause) {
       error = cause
     } finally {
-      confirming = false
+      await settle()
     }
   }
 </script>
@@ -55,11 +77,11 @@
           {t('history.confirm')}
           <span class="choices">
             <button onclick={clear}>{t('history.confirmYes')}</button>
-            <button onclick={() => (confirming = false)}>{t('common.cancel')}</button>
+            <button bind:this={cancelButton} onclick={settle}>{t('common.cancel')}</button>
           </span>
         </span>
       {:else}
-        <button onclick={() => (confirming = true)}>{t('history.clear')}</button>
+        <button bind:this={clearButton} onclick={ask}>{t('history.clear')}</button>
       {/if}
     {/if}
   {/snippet}
