@@ -124,9 +124,9 @@ impl AppState {
             keywords: None,
             downloads: None,
             download_jobs: Default::default(),
-            model: tsuburu_embed::runner::Runner::new(
-                tsuburu_store::data_dir().ok().map(|dir| dir.join(tsuburu_store::MODEL_DIR)),
-            ),
+            // No directory, so building the state touches no disk; boot hands
+            // over the runner that keeps its files in the data directory.
+            model: tsuburu_embed::runner::Runner::new(None),
             updater: tsuburu_update::Updater::new(),
             corpus: crate::corpus::Corpus::new(),
             listing: Default::default(),
@@ -340,5 +340,19 @@ impl AppState {
         *self.gg.write().await =
             Some(Cached { value: Arc::clone(&fresh), fetched_at: Instant::now() });
         Ok(fresh)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tsuburu_fetch::FetchConfig;
+
+    #[test]
+    fn a_new_state_has_a_model_with_nowhere_to_keep_it() {
+        let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+        let state = AppState::new(fetcher, Config::default());
+        assert!(!state.model.available());
+        assert!(!state.model.wanted());
     }
 }

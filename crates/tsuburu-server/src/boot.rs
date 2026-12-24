@@ -75,6 +75,7 @@ pub async fn assemble(cfg: Config) -> Result<Arc<AppState>, BootError> {
         state = state.with_dialogue(dialogue);
     }
     if let Ok(dir) = tsuburu_store::data_dir() {
+        state = state.with_model(model_runner(&dir));
         state = state.with_shards_dir(shards_dir(&dir));
         match tsuburu_downloads::DownloadStore::open(&dir) {
             Ok(downloads) => {
@@ -113,6 +114,11 @@ pub async fn assemble(cfg: Config) -> Result<Arc<AppState>, BootError> {
         grinder.use_model(Arc::clone(&state.model));
     }
     Ok(state)
+}
+
+/// The embedding model, kept in its folder under the data directory.
+fn model_runner(data: &std::path::Path) -> Arc<tsuburu_embed::runner::Runner> {
+    tsuburu_embed::runner::Runner::new(Some(data.join(tsuburu_store::MODEL_DIR)))
 }
 
 /// Where an exported dialogue shard is written.
@@ -210,6 +216,22 @@ mod tests {
         let kept_out = tsuburu_store::KEPT_OUT_OF_SYSTEM_BACKUP;
         assert!(kept_out.contains(&tsuburu_downloads::DATABASE_FILE), "{kept_out:?}");
         assert!(kept_out.contains(&tsuburu_downloads::IMAGES_DIR), "{kept_out:?}");
+    }
+
+    #[test]
+    fn the_model_runner_reads_the_model_folder_in_the_data_directory() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::create_dir(data.path().join("model")).unwrap();
+        std::fs::write(data.path().join("model").join("wanted"), b"").unwrap();
+        assert!(model_runner(data.path()).wanted());
+    }
+
+    #[test]
+    fn making_the_model_runner_creates_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let runner = model_runner(data.path());
+        assert!(!runner.wanted());
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
     }
 
     #[test]
