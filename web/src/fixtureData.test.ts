@@ -4,8 +4,8 @@
 /// page-sized hashes and the captured-format gallery fixtures.
 
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
-import { dirname, join, relative, sep } from 'node:path'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 
@@ -15,9 +15,16 @@ const SCANNED_TREES = ['crates', join('mobile', 'src-tauri', 'src'), join('web',
 const SCANNED_DOCS = join('docs', 'superpowers')
 const SKIPPED_DIRS = new Set(['target', 'node_modules', 'dist', 'gen'])
 
+/// `#[cfg(test)]` or `#[cfg(all(test, …))]`, and the attributes and
+/// visibility that may follow it before `mod`.
+const TEST_CFG = String.raw`#\[cfg\((?:test|all\(test\b[^\]]*\))\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+`
 /// A `#[cfg(test)]` on a single item (a helper, a hook) can sit well above
-/// the test module, so the test region starts at the one that opens a module.
-const TEST_MODULE_START = /#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+\w+\s*\{/
+/// the test module, so the test region starts at one that opens a module, or
+/// at the first test function, whichever comes first.
+const TEST_MODULE_START = new RegExp(TEST_CFG + String.raw`\w+\s*\{`)
+const TEST_ATTRIBUTE = /#\[(?:tokio::)?test\b/
+/// A test module kept in its own file is test code from its first line.
+const OUT_OF_LINE_TEST_MODULE = new RegExp(TEST_CFG + String.raw`(\w+)\s*;`, 'g')
 
 const SHA256_HEX = /(?<![0-9A-Za-z_])[0-9a-f]{64}(?![0-9A-Za-z_])/g
 /// Digests of public test vectors that tests compare against on purpose.
@@ -51,26 +58,46 @@ function filesUnder(dir: string): string[] {
 }
 
 /// The part of a file that is test data: all of a file under `tests/`, a
-/// web test or an old plan or spec, and in Rust sources what follows the
-/// first `#[cfg(test)]` module, which is where this repository keeps its tests.
-function testText(path: string): string | null {
+/// web test, an old plan or spec, or an out-of-line Rust test module, and in
+/// other Rust sources what follows the first test module or test function,
+/// which is where this repository keeps its tests.
+function testText(path: string, testModuleFiles: Set<string>): string | null {
   const parts = relative(ROOT, path).split(sep)
   const text = () => readFileSync(path, 'utf8')
   if (parts.includes('tests') && /\.(rs|js|json|txt)$/.test(path)) return text()
   if (path.endsWith('.test.ts')) return text()
   if (path.endsWith('.md')) return text()
+  if (testModuleFiles.has(path)) return text()
   if (path.endsWith('.rs')) return testRegion(text())
   return null
 }
 
 function testRegion(source: string): string | null {
-  const at = source.search(TEST_MODULE_START)
-  return at < 0 ? null : source.slice(at)
+  const starts = [source.search(TEST_MODULE_START), source.search(TEST_ATTRIBUTE)].filter((at) => at >= 0)
+  return starts.length === 0 ? null : source.slice(Math.min(...starts))
 }
 
-const scanned = [...SCANNED_TREES, SCANNED_DOCS]
-  .flatMap((tree) => filesUnder(join(ROOT, tree)))
-  .map((path) => ({ file: relative(ROOT, path), text: testText(path) }))
+/// The files `#[cfg(test)] mod name;` in `path` loads, by Rust's module path
+/// rules: beside a `lib.rs`, `main.rs` or `mod.rs`, else in a folder named
+/// after the declaring file.
+function outOfLineTestModules(path: string, source: string): string[] {
+  const file = basename(path)
+  const dir = ['lib.rs', 'main.rs', 'mod.rs'].includes(file)
+    ? dirname(path)
+    : join(dirname(path), file.replace(/\.rs$/, ''))
+  return [...source.matchAll(OUT_OF_LINE_TEST_MODULE)]
+    .map((found) => [join(dir, `${found[1]}.rs`), join(dir, found[1], 'mod.rs')])
+    .map((candidates) => candidates.find((candidate) => existsSync(candidate)))
+    .filter((candidate): candidate is string => candidate !== undefined)
+}
+
+const scannedPaths = [...SCANNED_TREES, SCANNED_DOCS].flatMap((tree) => filesUnder(join(ROOT, tree)))
+const rustSources = scannedPaths
+  .filter((path) => path.endsWith('.rs'))
+  .map((path) => ({ path, source: readFileSync(path, 'utf8') }))
+const testModuleFiles = new Set(rustSources.flatMap(({ path, source }) => outOfLineTestModules(path, source)))
+const scanned = scannedPaths
+  .map((path) => ({ file: relative(ROOT, path), text: testText(path, testModuleFiles) }))
   .filter((entry): entry is { file: string; text: string } => entry.text !== null)
 
 test('the scan reaches the captured-format fixture and the Rust test modules', () => {
@@ -93,6 +120,36 @@ test('the Rust test region starts at the test module, not at an earlier test-onl
   ].join('\n')
   expect(testRegion(source)).toBe(['#[cfg(test)]', '#[allow(dead_code)]', 'mod tests {', '}'].join('\n'))
   expect(testRegion('#[cfg(test)]\nmod outside;\nfn main() {}')).toBeNull()
+})
+
+test('the Rust test region also starts at a cfg(all(test, …)) module or a bare test function', () => {
+  const gated = ['const PINNED: &str = "digest";', '#[cfg(all(test, unix))]', 'mod private {', '}'].join('\n')
+  expect(testRegion(gated)).toBe(['#[cfg(all(test, unix))]', 'mod private {', '}'].join('\n'))
+  const bare = ['const PINNED: &str = "digest";', '#[tokio::test]', 'async fn works() {}'].join('\n')
+  expect(testRegion(bare)).toBe(['#[tokio::test]', 'async fn works() {}'].join('\n'))
+  expect(testRegion('#[test_case]\nfn not_a_test() {}')).toBeNull()
+})
+
+test('an out-of-line test module is read whole', () => {
+  const lib = join(ROOT, 'crates', 'tsuburu-store', 'src', 'lib.rs')
+  expect(outOfLineTestModules(lib, '#[cfg(test)]\nmod system_backup;\n#[cfg(all(test, unix))]\nmod gone;')).toEqual([
+    join(ROOT, 'crates', 'tsuburu-store', 'src', 'system_backup.rs'),
+  ])
+  const files = scanned.map((entry) => entry.file.split(sep).join('/'))
+  expect(files).toContain('crates/tsuburu-store/src/system_backup.rs')
+  const backup = scanned.find((entry) => entry.file.split(sep).join('/') === 'crates/tsuburu-store/src/system_backup.rs')
+  expect(backup?.text).toBe(readFileSync(join(ROOT, 'crates', 'tsuburu-store', 'src', 'system_backup.rs'), 'utf8'))
+})
+
+test('every Rust test function is inside the scanned region', () => {
+  const missed = rustSources
+    .filter(({ source }) => TEST_ATTRIBUTE.test(source))
+    .filter(({ path, source }) => {
+      const text = testText(path, testModuleFiles) ?? ''
+      return source.length - text.length > source.search(TEST_ATTRIBUTE)
+    })
+    .map(({ path }) => relative(ROOT, path))
+  expect(missed).toEqual([])
 })
 
 test.each(scanned.map((entry) => [entry.file, entry.text]))(

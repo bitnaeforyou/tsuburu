@@ -97,7 +97,7 @@ vi.mock('./api', async (importOriginal) => {
       words: [KOREAN, JAPANESE, HAN, LATIN].map((word) => ({ word, score: 1 })),
     }),
     nearWorks: async () => [
-      { id: 1, score: 1, shared: ['친구에게', '고백하는'] },
+      { id: 1, score: 1, shared: ['자리표시', '제목'] },
       { id: 2, score: 1, shared: [HAN] },
     ],
   }
