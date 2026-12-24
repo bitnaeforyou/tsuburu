@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for tools/altstore-source.py on IPAs built here from fixture plists.
+"""Tests for tools/altstore-source.py on IPAs built here from fixture plists,
+and for tools/latest-release.py, which decides whether that release becomes
+latest. Both run here so the one CI step and the release step cover both.
 
     python3 -I -B tools/testdata/test_altstore_source.py
 
@@ -14,7 +16,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent.parent
@@ -31,6 +33,7 @@ def load(module_name, file_name):
 
 
 altstore_source = load("altstore_source", "altstore-source.py")
+latest_release = load("latest_release", "latest-release.py")
 
 REPOSITORY = "example/tsuburu"
 TAG = "v1.2.3"
@@ -429,6 +432,53 @@ class CommandLine(unittest.TestCase):
                     )
                 )
                 self.assertEqual(len(stderr.getvalue().splitlines()), 1)
+
+
+class LatestRelease(unittest.TestCase):
+    PUBLISHED = ["v0.6.19", "v0.6.20", "corpus"]
+
+    def test_first_release_with_this_workflow_becomes_latest(self):
+        self.assertTrue(latest_release.is_latest("v0.6.21", self.PUBLISHED))
+
+    def test_first_release_of_the_repository_becomes_latest(self):
+        self.assertTrue(latest_release.is_latest("v0.1.0", []))
+
+    def test_hotfix_after_an_unpublished_higher_tag_becomes_latest(self):
+        # v0.7.0 was tagged but its build failed, so it has no release and
+        # is not among the published tags.
+        published = self.PUBLISHED + ["v0.6.21"]
+        self.assertTrue(latest_release.is_latest("v0.6.22", published))
+
+    def test_rerun_of_the_latest_release_stays_latest(self):
+        published = self.PUBLISHED + ["v0.6.21"]
+        self.assertTrue(latest_release.is_latest("v0.6.21", published))
+
+    def test_older_tag_released_out_of_order_does_not_become_latest(self):
+        published = self.PUBLISHED + ["v0.6.22"]
+        self.assertFalse(latest_release.is_latest("v0.6.21", published))
+
+    def test_versions_compare_by_number(self):
+        self.assertTrue(latest_release.is_latest("v0.6.10", ["v0.6.9"]))
+        self.assertFalse(latest_release.is_latest("v0.6.9", ["v0.6.10"]))
+        self.assertTrue(latest_release.is_latest("v1.0.0", ["v0.99.99"]))
+
+    def test_suffix_tags_take_no_part(self):
+        published = self.PUBLISHED + ["v0.7.0-rc1", "v0.7.0rc1"]
+        self.assertTrue(latest_release.is_latest("v0.7.0", published))
+        for tag in ["v0.7.1-rc1", "v0.7.1+build", "v0.7", "v0.7.1.1", "0.7.1"]:
+            with self.subTest(tag=tag):
+                self.assertFalse(latest_release.is_latest(tag, published))
+
+    def test_command_line_reads_published_tags_and_prints_the_answer(self):
+        for tag, expected in [("v0.6.21", "true\n"), ("v0.6.19", "false\n")]:
+            with self.subTest(tag=tag):
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    code = latest_release.main(
+                        [tag], stdin=io.StringIO("v0.6.20\n\n  corpus  \nv0.6.19\n")
+                    )
+                self.assertEqual(code, 0)
+                self.assertEqual(stdout.getvalue(), expected)
 
 
 if __name__ == "__main__":
