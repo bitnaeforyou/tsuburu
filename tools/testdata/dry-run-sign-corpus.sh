@@ -7,7 +7,7 @@
 #
 #   tools/testdata/dry-run-sign-corpus.sh
 #
-# Needs bash, jq, openssl with Ed25519, and sha256sum or shasum. Prints each
+# Needs bash, git, jq, openssl with Ed25519, and sha256sum or shasum. Prints each
 # case with its exit code and last lines, and exits non-zero if any case did
 # not end as expected.
 set -euo pipefail
@@ -24,6 +24,10 @@ export GH_HOST=stub.invalid
 export TSUBURU_SIGNING_DIR="$root/keys"
 export STUB="$root/stub"
 mkdir -p "$HOME" "$TSUBURU_SIGNING_DIR" "$root/bin" "$root/fixtures"
+# The checkouts made into git repositories below commit as this, with no
+# configuration from this machine.
+export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=dry-run GIT_AUTHOR_EMAIL=dry-run@stub.invalid
+export GIT_COMMITTER_NAME=dry-run GIT_COMMITTER_EMAIL=dry-run@stub.invalid
 
 # sign writes the list it uploads into tools/corpus of the checkout it runs
 # from. Every case runs from a copy of the checkout, without the list this
@@ -38,7 +42,7 @@ real_corpus_before="$(real_corpus_state)"
 copy_checkout() {
   mkdir -p "$1/crates/tsuburu-update/src"
   cp -R "$real_tools" "$1/tools"
-  rm -f "$1/tools/corpus/SHA256SUMS" "$1/tools/corpus/SHA256SUMS.sig"
+  rm -rf "$1/tools/corpus"
   cp "$real_tools/../crates/tsuburu-update/src/signed.rs" "$1/crates/tsuburu-update/src/signed.rs"
 }
 copy_checkout "$root/repo"
@@ -72,6 +76,7 @@ cat > "$root/bin/gh" << 'STUB_GH'
 #   $STUB/skip/<name>     left out of a download
 #   $STUB/hide/<name>     left out of the page listing, still named by the release
 #   $STUB/fail-pages      the page listing prints one asset, then gh exits 1
+#   $STUB/fail-pages-from the page listing fails like that from this call on
 set -euo pipefail
 echo "gh $*" >> "$STUB/calls.log"
 mkdir -p "$STUB/assets"
@@ -122,7 +127,8 @@ case "${1:-} ${2:-}" in
     shift 2
     [ "${1:-}" = "repos/stub/corpus/releases/42/assets?per_page=100" ] || { echo "stub gh: api --paginate $*" >&2; exit 97; }
     [ "${2:-}" = --jq ] || { echo "stub gh: api without --jq" >&2; exit 97; }
-    if [ -f "$STUB/fail-pages" ]; then
+    if [ -f "$STUB/fail-pages" ] \
+      || { [ -f "$STUB/fail-pages-from" ] && [ "$(grep -c '^gh api --paginate' "$STUB/calls.log")" -ge "$(cat "$STUB/fail-pages-from")" ]; }; then
       assets_json pages | jq -r "$3" | sed -n 1p
       echo "stub gh: the listing broke off" >&2
       exit 1
@@ -272,8 +278,12 @@ shards_fetched() {
 }
 
 prints_commit_steps() {
-  grep -qF "git add tools/corpus/SHA256SUMS tools/corpus/SHA256SUMS.sig" "$root/out" \
-    && grep -qF 'git commit -m "chore(corpus): record the signed corpus list"' "$root/out"
+  grep -qF "git -C $root/repo add tools/corpus/SHA256SUMS tools/corpus/SHA256SUMS.sig" "$root/out" \
+    && grep -qF "git -C $root/repo commit -m \"chore(corpus): record the signed corpus list\" -- tools/corpus/SHA256SUMS tools/corpus/SHA256SUMS.sig" "$root/out"
+}
+
+no_gh_calls() {
+  [ ! -s "$STUB/calls.log" ]
 }
 
 release_list_verifies() {
@@ -358,7 +368,7 @@ case_run "verify with the app's key refuses a list signed with another key" 1 \
 # --- sign-corpus.sh sign ---
 release "$A" "$B"
 case_run "no signed list, without --first-signing: stops" 1 \
-  '[ "$(uploads)" -eq 0 ] && grep -q "holds no signed list" "$root/out" && grep -q "run again with --first-signing" "$root/out"' \
+  '[ "$(uploads)" -eq 0 ] && grep -q "holds no signed list" "$root/out" && grep -q "never signed, run again with --first-signing" "$root/out" && grep -q "checkout that carries" "$root/out"' \
   sign
 case_run "no signed list, with --first-signing (trust on first use): signs and writes the anchor" 0 \
   '[ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B")" ] && release_list_verifies && ! grep -q / "$STUB/assets/SHA256SUMS" && [ "$(uploads)" -eq 1 ] && grep -q "first signing" "$root/out" && grep -q "TSUBURU_TEST_PUBLISHER_PEM is set" "$root/out" && anchor_is_release_list && prints_commit_steps' \
@@ -382,12 +392,29 @@ case_run "new shard added, with an anchor: signs and updates the anchor" 0 \
   '[ "$(uploads)" -eq 1 ] && grep -q "^new: $C" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && anchor_is_release_list && prints_commit_steps' \
   sign
 
+# The upload goes through and the check after it fails: the anchor already
+# records the uploaded pair, so the next signing has nothing to upload.
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+anchor_release_list
+cp "$root/fixtures/$C" "$STUB/assets/$C"
+echo 2 > "$STUB/fail-pages-from"
+case_run "upload succeeds, the check after it fails: the anchor records the uploaded list" 1 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "the listing broke off" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && anchor_is_release_list && prints_commit_steps' \
+  sign
+rm "$STUB/fail-pages-from"
+age_anchor
+: > "$STUB/calls.log"
+case_run "signing again after that: nothing to upload, anchor untouched" 0 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "nothing to upload" "$root/out" && anchor_untouched && anchor_is_release_list' sign
+
 # The release carries a list that verifies, but the checkout records none.
 release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
 "
 case_run "the release has a verifying list but there is no anchor: stops" 1 \
-  '! shards_fetched && [ "$(uploads)" -eq 0 ] && grep -q "but tools/corpus records none" "$root/out" && no_anchor' sign
+  '! shards_fetched && [ "$(uploads)" -eq 0 ] && grep -q "but tools/corpus records none" "$root/out" && grep -q -- "-D $root/repo/tools/corpus" "$root/out" && grep -q "sign-corpus.sh verify stub/corpus" "$root/out" && no_anchor' sign
 case_run "the release has a verifying list but there is no anchor, with --first-signing: stops" 1 \
   '! shards_fetched && [ "$(uploads)" -eq 0 ] && grep -q "but tools/corpus records none" "$root/out" && no_anchor' \
   sign --first-signing
@@ -468,6 +495,17 @@ changed_previous
 rm "$STUB/assets/SHA256SUMS" "$STUB/assets/SHA256SUMS.sig"
 case_run "release list deleted, anchor present, changed hash without --replace: stops" 1 \
   '[ "$(uploads)" -eq 0 ] && grep -q "was signed as" "$root/out"' sign
+changed_previous
+rm "$STUB/assets/SHA256SUMS" "$STUB/assets/SHA256SUMS.sig"
+case_run "release list deleted, anchor present, changed hash with --replace: signs and updates the anchor" 0 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "replaced on purpose: $B" "$root/out" && ! grep -q "first signing" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B")" ] && release_list_verifies && anchor_is_release_list && prints_commit_steps' \
+  sign --replace "$B"
+
+lost_release_list
+cp "$anchor/SHA256SUMS" "$STUB/assets/SHA256SUMS"
+case_run "only SHA256SUMS on the release, anchor present, shards unchanged: signs again against the anchor" 0 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "holds SHA256SUMS without SHA256SUMS.sig; the new list must match the one recorded in tools/corpus" "$root/out" && release_list_verifies && anchor_is_release_list' \
+  sign
 
 release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
@@ -475,7 +513,7 @@ put_signed_list "$(expected_list "$A" "$B")
 put_signed_anchor "$(expected_list "$A" "$B" "$C")
 "
 case_run "release list differs from the anchor: stops before any shard is fetched" 1 \
-  '! shards_fetched && [ "$(uploads)" -eq 0 ] && grep -q "release list and the repository anchor in tools/corpus disagree" "$root/out"' sign
+  '! shards_fetched && [ "$(uploads)" -eq 0 ] && grep -q "release list and the repository anchor in tools/corpus disagree" "$root/out" && grep -q -- "-D $root/repo/tools/corpus --clobber" "$root/out" && grep -q "sign-corpus.sh verify stub/corpus" "$root/out"' sign
 
 release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
@@ -494,6 +532,46 @@ rm "$anchor/SHA256SUMS.sig"
 : > "$STUB/calls.log"
 case_run "anchor with the list but no signature: stops before anything is fetched" 1 \
   '[ ! -s "$STUB/calls.log" ] && grep -q "tools/corpus holds only one of" "$root/out"' sign
+
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+put_signed_anchor "$(expected_list "$A" "$B")
+not a line of a list
+"
+case_run "anchor that verifies but is not a valid list: stops before anything is fetched" 1 \
+  'no_gh_calls && grep -q "anchor in tools/corpus is not a valid list of shards" "$root/out"' sign
+
+# The anchor must be the plain files in the checkout, not links to elsewhere.
+release "$A" "$B"
+put_signed_list "$(expected_list "$A" "$B")
+"
+anchor_release_list "$root/elsewhere"
+ln -s "$root/elsewhere/tools/corpus" "$anchor"
+case_run "tools/corpus is a symbolic link: stops before anything is fetched" 1 \
+  'no_gh_calls && grep -q "symbolic link" "$root/out"' sign
+rm "$anchor"
+mkdir "$anchor"
+ln -s "$root/nowhere" "$anchor/SHA256SUMS"
+ln -s "$root/nowhere.sig" "$anchor/SHA256SUMS.sig"
+case_run "the anchor files are dangling symbolic links: verify stops before anything is fetched" 1 \
+  'no_gh_calls && grep -q "symbolic link" "$root/out"' verify
+rm -rf "$root/elsewhere"
+
+# tools/corpus cannot be written: the upload went through, so the run stops
+# and says how to take the release's pair instead.
+release "$A" "$B"
+mkdir "$anchor"
+chmod 555 "$anchor"
+if [ "$(id -u)" -eq 0 ]; then
+  echo
+  echo "== tools/corpus cannot be written: skipped, file modes do not hold for root"
+else
+  case_run "tools/corpus cannot be written: stops, says how to take the release's pair" 1 \
+    '[ "$(uploads)" -eq 1 ] && grep -q "writing it to $root/repo/tools/corpus failed" "$root/out" && grep -q -- "--clobber" "$root/out" && ! grep -q "wrote the signed list" "$root/out" && no_anchor' \
+    sign --first-signing
+fi
+chmod 755 "$anchor"
 
 release "$A" "$B"
 printf 'not a shard\n' > "$STUB/assets/tsuburu-9.9.9.apk"
@@ -583,6 +661,21 @@ case_run "releases.pub is not the app's key: stops before anything is fetched" 1
   '[ ! -s "$STUB/calls.log" ] && grep -q "releases.pub is not the key copies of tsuburu check with" "$root/out"' \
   env TSUBURU_TEST_PUBLISHER_PEM="$root/other.pub" "$tools/sign-corpus.sh" sign stub/corpus --first-signing
 
+# --- sign-corpus.sh check-anchor, which CI runs ---
+check_anchor() { "$tools/sign-corpus.sh" check-anchor; }
+release "$A" "$B"
+case_run "check-anchor without an anchor: passes with a notice, no gh call" 0 \
+  'no_gh_calls && grep -q "no signed list is recorded in tools/corpus yet" "$root/out"' check_anchor
+put_signed_anchor "$(expected_list "$A" "$B")
+"
+case_run "check-anchor with a valid anchor: passes, no gh call" 0 \
+  'no_gh_calls && grep -q "records a signed list of 2 shards" "$root/out"' check_anchor
+printf 'changed\n' >> "$anchor/SHA256SUMS"
+case_run "check-anchor with an anchor that does not verify: fails, no gh call" 1 \
+  'no_gh_calls && grep -q "anchor in tools/corpus does not verify" "$root/out"' check_anchor
+case_run "check-anchor with an argument: usage" 1 'no_gh_calls && grep -q "usage:" "$root/out"' \
+  "$tools/sign-corpus.sh" check-anchor stub/corpus
+
 # --- sign-corpus.sh verify ---
 release "$A" "$B"
 case_run "verify without a list: fails" 1 'grep -q "has no signed list" "$root/out"' verify
@@ -651,6 +744,7 @@ case_run "the test key inside the publish gate: refused" 1 \
 # --- tools/publish-release.sh stops unless the corpus is signed ---
 # It refuses the test key, so it runs from a copy of the checkout whose
 # signed.rs carries the throwaway key as PUBLISHER, with the test key unset.
+# The gate needs the anchor committed, so that copy is a git repository.
 checkout="$root/checkout"
 copy_checkout "$checkout"
 {
@@ -659,19 +753,38 @@ copy_checkout "$checkout"
     | tr -s ' \n' '\n\n' | sed -n 's/^\([0-9a-f][0-9a-f]\)$/    0x\1,/p'
   echo '];'
 } > "$checkout/crates/tsuburu-update/src/signed.rs"
+git -C "$checkout" -c init.defaultBranch=main init -q
+git -C "$checkout" add -A
+git -C "$checkout" commit -q -m "chore: the checkout"
+commit_checkout_anchor() {
+  git -C "$checkout" add tools/corpus/SHA256SUMS tools/corpus/SHA256SUMS.sig
+  git -C "$checkout" commit -q -m "chore(corpus): record the signed corpus list" -- tools/corpus/SHA256SUMS tools/corpus/SHA256SUMS.sig
+}
 # It sources the Android SDK next, which this machine does not have: getting
 # that far is what "continues" means here.
 publish() {
   (cd "$root" && env -u TSUBURU_TEST_PUBLISHER_PEM ANDROID_HOME="$root/no-sdk" "$checkout/tools/publish-release.sh" v9.9.9 stub/corpus)
 }
+checkout_sign_corpus() {
+  env -u TSUBURU_TEST_PUBLISHER_PEM "$checkout/tools/sign-corpus.sh" "$@"
+}
+gate_stopped() {
+  grep -q "the corpus check did not pass; see the lines above" "$root/out" && ! grep -q "no Android SDK" "$root/out"
+}
 release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
 "
-case_run "publish-release.sh with the corpus signed: continues" 1 \
-  'grep -q "valid signed list" "$root/out" && grep -q "no Android SDK" "$root/out" && ! grep -q TSUBURU_TEST_PUBLISHER_PEM "$root/out"' publish
+case_run "publish-release.sh with the corpus signed but no anchor: stops, no gh call" 1 \
+  'no_gh_calls && grep -q "no signed list is recorded in tools/corpus" "$root/out" && grep -q -- "-D $checkout/tools/corpus" "$root/out" && gate_stopped' publish
+anchor_release_list "$checkout"
+case_run "publish-release.sh with an anchor that is not committed: stops, no gh call" 1 \
+  'no_gh_calls && grep -q "not committed" "$root/out" && gate_stopped' publish
+commit_checkout_anchor
+case_run "publish-release.sh with the corpus signed and the anchor committed: continues" 1 \
+  'grep -q "valid signed list" "$root/out" && grep -q "is the one recorded in tools/corpus" "$root/out" && grep -q "no Android SDK" "$root/out" && ! grep -q TSUBURU_TEST_PUBLISHER_PEM "$root/out"' publish
 release "$A" "$B"
 case_run "publish-release.sh with the corpus not signed: stops" 1 \
-  'grep -q "run tools/sign-corpus.sh sign stub/corpus" "$root/out" && ! grep -q "no Android SDK" "$root/out"' publish
+  'grep -q "has no signed list" "$root/out" && gate_stopped' publish
 publish_with_test_key() {
   (cd "$root" && ANDROID_HOME="$root/no-sdk" "$checkout/tools/publish-release.sh" v9.9.9 stub/corpus)
 }
@@ -679,19 +792,29 @@ release "$A" "$B"
 put_signed_list "$(expected_list "$A" "$B")
 "
 case_run "publish-release.sh with the test key set: stops" 1 \
-  'grep -q "refused while publish-release.sh checks the corpus" "$root/out" && ! grep -q "no Android SDK" "$root/out"' \
+  'grep -q "refused while publish-release.sh checks the corpus" "$root/out" && gate_stopped' \
   publish_with_test_key
-release "$A" "$B"
-put_signed_list "$(expected_list "$A" "$B")
-"
-anchor_release_list "$checkout"
-case_run "publish-release.sh with the anchor equal to the release list: continues" 1 \
-  'grep -q "is the one recorded in tools/corpus" "$root/out" && grep -q "no Android SDK" "$root/out"' publish
 put_signed_anchor "$(expected_list "$A" "$B" "$C")
 " "$checkout"
-case_run "publish-release.sh with an anchor that differs from the release list: stops" 1 \
-  'grep -q "release list and the repository anchor in tools/corpus disagree" "$root/out" && ! grep -q "no Android SDK" "$root/out"' publish
+case_run "publish-release.sh with a changed anchor that is not committed: stops, no gh call" 1 \
+  'no_gh_calls && grep -q "not committed" "$root/out" && gate_stopped' publish
+commit_checkout_anchor
+case_run "publish-release.sh with a committed anchor that differs from the release list: stops" 1 \
+  'grep -q "release list and the repository anchor in tools/corpus disagree" "$root/out" && gate_stopped' publish
+
+# --- an anchor in git history that the working tree lacks ---
 rm -rf "$checkout/tools/corpus"
+: > "$STUB/calls.log"
+case_run "anchor in git history, none in the working tree: sign stops, no gh call" 1 \
+  'no_gh_calls && grep -q "git history of $checkout records a signed list in tools/corpus" "$root/out" && grep -q "checkout that carries" "$root/out"' \
+  checkout_sign_corpus sign stub/corpus --first-signing
+case_run "anchor in git history, none in the working tree: verify stops, no gh call" 1 \
+  'no_gh_calls && grep -q "git history of $checkout records a signed list in tools/corpus" "$root/out"' \
+  checkout_sign_corpus verify stub/corpus
+git -C "$checkout" checkout -q -- tools/corpus
+case_run "anchor restored from git: check-anchor passes" 0 \
+  'no_gh_calls && grep -q "records a signed list of 3 shards" "$root/out"' checkout_sign_corpus check-anchor
+rm -rf "$checkout"
 
 real_corpus_after="$(real_corpus_state)"
 echo

@@ -28,8 +28,9 @@
 # refuses to update, which is the safe direction but is still broken.
 #
 # Before anything else, the `corpus` release on owner/repo has to carry a
-# valid signed list of its shards, the same bytes as tools/corpus in this
-# checkout when that records one (tools/sign-corpus.sh verify).
+# valid signed list of its shards, the same bytes as the anchor in
+# tools/corpus, which this checkout must carry, tracked and committed
+# unchanged (tools/sign-corpus.sh verify).
 #
 # Before anything is signed or uploaded, the tag on owner/repo is checked to
 # hold the same source as the tag in the checkout this runs in (the mirror
@@ -279,8 +280,7 @@ keys="${TSUBURU_SIGNING_DIR:-$HOME/.tsuburu-signing}"
 # TSUBURU_CORPUS_GATE makes it refuse the test key, so this checks with the
 # app's key whatever the shell holds.
 TSUBURU_CORPUS_GATE=1 "$(cd "$(dirname "$0")" && pwd)/sign-corpus.sh" verify "$repo" || {
-  echo "the corpus release on $repo has no valid signed list." >&2
-  echo "run tools/sign-corpus.sh sign $repo, then run this again." >&2
+  echo "the corpus check did not pass; see the lines above, fix that, then run this again." >&2
   exit 1
 }
 # apksigner and aapt2 are Java programs, so this needs the JDK as much as the
