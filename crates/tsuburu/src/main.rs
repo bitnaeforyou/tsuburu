@@ -368,7 +368,7 @@ async fn serve(
     if console::in_a_window(output, reach) {
         state.quit.offer();
     }
-    let hangup = hangup_for(output, reach);
+    let hangup = hangup_for(output, std::process::id());
 
     let banner = console::banner(console::Language::of_this_machine(), &url, output, reach);
     let _title = console::show(&banner);
@@ -408,22 +408,32 @@ async fn stop_asked(quit: &tsuburu_server::quit::Quit, hangup: Hangup) {
 enum Hangup {
     /// Caught and handled as a stop, so the stores close cleanly.
     Quits,
-    /// Left as it was inherited: ignored under `nohup`, and otherwise ending
-    /// the process as it always did.
+    /// Left as it was inherited: ignored under `nohup` and for PID 1, and
+    /// otherwise ending the process as it always did.
     LeftAlone,
 }
 
-/// Closing the window a program runs in hangs it up, and the window says
-/// that is how to quit, so there the hangup is caught. Anywhere else it is
-/// not ours to take: listening for it replaces the disposition the process
-/// inherited, which would undo `nohup`, or a container's PID 1 ignoring the
-/// hangup `docker run` forwards when its own terminal goes away.
+/// The process id the kernel shields from signals it has no handler for.
+const INIT_PID: u32 = 1;
+
+/// Closing the terminal a program runs in hangs it up, and redb repairs the
+/// files it did not close, so wherever stdout is a terminal the hangup is
+/// caught, on loopback or on a network. Anywhere else it is not ours to
+/// take: listening for it replaces the disposition the process inherited,
+/// which would undo `nohup`. Under `nohup`, in a service, or in a container
+/// without `-t`, stdout is never a terminal. In a container with `-t` the
+/// program is PID 1, which the kernel already keeps from being hung up, and
+/// catching the hangup there would stop the container when the terminal
+/// that started it goes away.
 ///
 /// The inherited disposition itself cannot be read without a new dependency
-/// (`sigaction`), so the window decides: under `nohup` or in a container
-/// without `-t`, stdout is never a terminal.
-fn hangup_for(output: console::Output, reach: tsuburu_server::guard::Reach) -> Hangup {
-    if console::in_a_window(output, reach) { Hangup::Quits } else { Hangup::LeftAlone }
+/// (`sigaction`), so `trap '' HUP` in a terminal is still overridden.
+fn hangup_for(output: console::Output, pid: u32) -> Hangup {
+    if output == console::Output::Window && pid != INIT_PID {
+        Hangup::Quits
+    } else {
+        Hangup::LeftAlone
+    }
 }
 
 /// Completes on whichever comes first: `signal`, or `quit` being asked.
@@ -850,14 +860,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_window_on_this_machine_quits_on_a_hangup() {
+    fn a_terminal_quits_on_a_hangup_whatever_the_reach() {
         use console::Output;
-        assert_eq!(hangup_for(Output::Window, Reach::ThisMachine), Hangup::Quits);
+        assert_eq!(hangup_for(Output::Window, 4242), Hangup::Quits);
         // `nohup`, a service, a container without a terminal, a shell that
         // pipes the output somewhere: the hangup is left as it was inherited.
-        assert_eq!(hangup_for(Output::Elsewhere, Reach::ThisMachine), Hangup::LeftAlone);
-        assert_eq!(hangup_for(Output::Elsewhere, Reach::Network), Hangup::LeftAlone);
-        assert_eq!(hangup_for(Output::Window, Reach::Network), Hangup::LeftAlone);
+        assert_eq!(hangup_for(Output::Elsewhere, 4242), Hangup::LeftAlone);
+        assert_eq!(hangup_for(Output::Elsewhere, INIT_PID), Hangup::LeftAlone);
+        // `docker run -t`: the kernel ignores the hangup for PID 1, and
+        // catching it would stop the container when its terminal goes away.
+        assert_eq!(hangup_for(Output::Window, INIT_PID), Hangup::LeftAlone);
     }
 
     /// Fails every write, as stderr does once its window is gone.
