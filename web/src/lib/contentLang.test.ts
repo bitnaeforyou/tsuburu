@@ -316,6 +316,8 @@ describe.each(['en', 'ko', 'ja'] as const)('under the %s interface', (locale) =>
     expect(words).toEqual([t('gallery.back'), t('gallery.save')])
     expect(screen.getByRole('button', { name: `← ${t('gallery.back')}` })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: `☆ ${t('gallery.save')}` })).toBeInTheDocument()
+    const tips = [...screen.container.querySelectorAll('header > button')].map((button) => button.getAttribute('title'))
+    expect(tips).toEqual([t('gallery.back'), t('gallery.save'), t('gallery.info')])
   })
 
   test.each(CASES)('the reader bar title of work $id', async ({ id, tag }) => {
@@ -353,10 +355,43 @@ describe.each(['en', 'ko', 'ja'] as const)('under the %s interface', (locale) =>
 /// The compiled declarations of every rule for one selector in a
 /// component's stylesheet, media queries included.
 function compiledRule(file: string, selector: RegExp): string {
+  return rulesIn(compiledCss(file), selector)
+}
+
+/// The same, but only from the rules inside `@media <query>` blocks.
+function compiledRuleWithin(file: string, query: string, selector: RegExp): string {
+  return mediaBodies(compiledCss(file), query)
+    .map((body) => rulesIn(body, selector))
+    .join(';')
+}
+
+function compiledCss(file: string): string {
   const source = readFileSync(new URL(file, import.meta.url), 'utf8')
-  const { css } = compile(source, { filename: file, css: 'external' })
-  const rules = css?.code.matchAll(new RegExp(`${selector.source}\\s*\\{([^}]*)\\}`, 'g')) ?? []
+  return compile(source, { filename: file, css: 'external' }).css?.code ?? ''
+}
+
+function rulesIn(css: string, selector: RegExp): string {
+  const rules = css.matchAll(new RegExp(`(?:^|[\\s{};,])${selector.source}\\s*\\{([^}]*)\\}`, 'g'))
   return [...rules].map((rule) => rule[1]).join(';')
+}
+
+/// The bodies of every `@media <query> { ... }` block, found by counting
+/// braces, since a block holds rules of its own.
+function mediaBodies(css: string, query: string): string[] {
+  const bodies: string[] = []
+  const opening = `@media ${query}`
+  for (let at = css.indexOf(opening); at !== -1; at = css.indexOf(opening, at + 1)) {
+    const start = css.indexOf('{', at) + 1
+    let depth = 1
+    let end = start
+    while (depth > 0 && end < css.length) {
+      if (css[end] === '{') depth += 1
+      else if (css[end] === '}') depth -= 1
+      end += 1
+    }
+    bodies.push(css.slice(start, end - 1))
+  }
+  return bodies
 }
 
 // jsdom lays nothing out, so the rule itself is read from the compiled
@@ -382,8 +417,33 @@ test('the search count line can shrink to the row', () => {
 // the arrow and the star alone.
 test('the reader bar keeps its controls on one line', () => {
   const file = '../routes/Gallery.svelte'
+  const phone = '(max-width: 640px)'
   expect(compiledRule(file, /\.counter(?:\.svelte-[\w-]+)?/)).toMatch(/flex-shrink:\s*0[\s\S]*white-space:\s*nowrap/)
-  expect(compiledRule(file, /header\.reading(?:\.svelte-[\w-]+)? \.word(?::where\(\.svelte-[\w-]+\))?/)).toMatch(/clip-path:\s*inset\(50%\)/)
+  const word = /header\.reading(?:\.svelte-[\w-]+)? \.word(?::where\(\.svelte-[\w-]+\))?/
+  expect(compiledRuleWithin(file, phone, word)).toMatch(/clip-path:\s*inset\(50%\)/)
+  expect(compiledRule(file, word)).toBe(compiledRuleWithin(file, phone, word))
+  const button = compiledRuleWithin(file, phone, /header\.reading(?:\.svelte-[\w-]+)? > button(?::where\(\.svelte-[\w-]+\))?/)
+  expect(button).toMatch(/min-inline-size:\s*2\.75rem/)
+  expect(button).toMatch(/min-block-size:\s*2\.75rem/)
+})
+
+// A page count in the thousands at 320px, or a larger default font size,
+// left no room even with a title of no width: the info button gives way
+// next, never below a 44px target.
+test('the reader bar info button gives way after the title', () => {
+  const info = compiledRule(
+    '../routes/Gallery.svelte',
+    /header(?:\.svelte-[\w-]+)? > button\.info(?::where\(\.svelte-[\w-]+\))?/,
+  )
+  expect(info).toMatch(/flex-shrink:\s*1/)
+  expect(info).toMatch(/min-inline-size:\s*2\.75rem/)
+  expect(info).toMatch(/text-overflow:\s*ellipsis/)
+})
+
+test('a Settings tag chip and its text can shrink to the panel', () => {
+  const file = '../routes/Settings.svelte'
+  expect(compiledRule(file, /\.chips(?:\.svelte-[\w-]+)? li(?::where\(\.svelte-[\w-]+\))?/)).toMatch(/min-width:\s*0/)
+  expect(compiledRule(file, /\.chips(?:\.svelte-[\w-]+)? li(?::where\(\.svelte-[\w-]+\))? > span(?::where\(\.svelte-[\w-]+\))?/)).toMatch(/min-width:\s*0/)
 })
 
 test('a search term chip can shrink to the row', () => {
