@@ -66,6 +66,18 @@ describe('whole-words is on', () => {
     expect(question.classList.contains('whole-words')).toBe(true)
   })
 
+  test('the History confirm keeps both answers in a group without the question', async () => {
+    const screen = render(History)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('history.clear') }))
+    const yes = screen.getByRole('button', { name: t('history.confirmYes') })
+    const cancel = screen.getByRole('button', { name: t('common.cancel') })
+    const group = yes.parentElement!
+    expect(cancel.parentElement).toBe(group)
+    expect(group.classList.contains('confirm')).toBe(false)
+    expect(group.textContent).not.toContain(t('history.confirm'))
+  })
+
   test('the count and the link in an everywhere-search section head', async () => {
     const screen = render(AllResults, {
       params: {
