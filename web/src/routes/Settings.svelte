@@ -1135,14 +1135,21 @@
     flex-wrap: wrap;
     gap: 0.4rem;
   }
+  /* A typed Hangul tag keeps whole words; without `min-width: 0` here and on
+     its text, one long unspaced tag is as wide as the whole run and pushes
+     the chip past the panel. */
   .chips li {
     display: flex;
     align-items: center;
     gap: 0.15rem;
+    min-width: 0;
     padding: 0.15rem 0.2rem 0.15rem 0.5rem;
     border-radius: var(--radius-sm);
     background: var(--surface);
     font-size: var(--text-md);
+  }
+  .chips li > span {
+    min-width: 0;
   }
   .chips .drop {
     display: grid;
