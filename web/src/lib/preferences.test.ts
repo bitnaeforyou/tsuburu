@@ -35,6 +35,15 @@ describe('what a reader usually asks for', () => {
     expect(preferred.language).toBe('korean')
     expect(preferred.kind).toBe('manga')
   })
+
+  test('keeps a language another tab saved since this one loaded', () => {
+    remember({ kind: 'all' })
+    localStorage.setItem('tsuburu.search', '{"language":"korean"}')
+    remember({ kind: 'manga' })
+    expect(JSON.parse(localStorage.getItem('tsuburu.search') ?? '{}'))
+      .toEqual({ language: 'korean', kind: 'manga', order: 'default' })
+    expect(preferred.language).toBe('korean')
+  })
 })
 
 describe('the order a reader picked', () => {

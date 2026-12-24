@@ -62,10 +62,14 @@ const chosen: Partial<Stored> = read()
 
 export const preferred: Stored = { ...DEFAULTS, ...chosen }
 
+/// Merges onto what is stored at write time, not at load, so a tab opened
+/// earlier cannot drop a filter another tab saved since.
 export function remember(next: Partial<Stored>) {
-  if (next.language !== undefined) chosen.language = next.language
-  if (next.kind !== undefined) chosen.kind = next.kind
-  if (next.order !== undefined) chosen.order = next.order
+  const picked: Partial<Stored> = {}
+  if (next.language !== undefined) picked.language = next.language
+  if (next.kind !== undefined) picked.kind = next.kind
+  if (next.order !== undefined) picked.order = next.order
+  Object.assign(chosen, read(), picked)
   Object.assign(preferred, chosen)
   keep(STORED, JSON.stringify(chosen))
 }
