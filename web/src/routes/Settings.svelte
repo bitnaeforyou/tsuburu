@@ -229,6 +229,20 @@
     }
   }
 
+  // What a delete took leaves the list at once, so a list that then cannot be
+  // read again does not keep offering works that are gone.
+  function dropFromCache(id: number) {
+    if (!cache) return
+    const gone = cache.items.find((item) => item.id === id)
+    if (!gone) return
+    cache = {
+      ...cache,
+      items: cache.items.filter((item) => item.id !== id),
+      total: Math.max(0, cache.total - 1),
+      bytes: Math.max(0, cache.bytes - gone.bytes),
+    }
+  }
+
   // The list is read again after a refusal too: the delete goes one work at
   // a time, so some may be gone already.
   async function forgetOne(id: number) {
@@ -236,6 +250,7 @@
     cacheError = null
     try {
       await api.forget(id)
+      dropFromCache(id)
     } catch (cause) {
       cacheError = cause
     } finally {
@@ -250,6 +265,7 @@
     try {
       await api.forgetRead()
       forgetting = false
+      if (cache) cache = { ...cache, items: [], total: 0, bytes: 0 }
     } catch (cause) {
       cacheError = cause
     } finally {
@@ -955,7 +971,7 @@
               </li>
             {/each}
           </ul>
-        {:else if !cacheListError}
+        {:else if cache && !cacheListError}
           <p class="muted small">{t('dialogue.cacheEmpty')}</p>
         {/if}
         {#if cacheError}
@@ -967,6 +983,7 @@
             cacheListError,
             explainRefusal(cacheListError, 'settings.failed.cacheList'),
           )}
+          <button onclick={loadCache} aria-describedby="cache-list-failure">{t('common.retry')}</button>
         {/if}
       </div>
 

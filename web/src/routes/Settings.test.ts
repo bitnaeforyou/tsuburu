@@ -812,6 +812,76 @@ describe('deleting what reading kept', () => {
     }
   })
 
+  // The list route walks every job record, so on a phone with a large index
+  // it can take a while; until it answers nothing is known either way.
+  test('a list read that has not answered says nothing about what is kept', async () => {
+    const screen = render(Settings)
+    await settle()
+    expect(screen.queryByText(t('dialogue.cacheEmpty'))).toBeNull()
+    expect(screen.queryByRole('button', { name: t('dialogue.forget') })).toBeNull()
+  })
+
+  test('a list that could not be read can be asked for again', async () => {
+    kept.refusal = new Error('Failed to fetch')
+    try {
+      const screen = render(Settings)
+      await settle()
+      const retry = screen
+        .getAllByRole('button', { name: t('common.retry') })
+        .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
+      if (!retry) throw new Error('the failure line offers no retry')
+      kept.refusal = null
+      kept.works = works as never
+      await fireEvent.click(retry)
+      await settle()
+      expect(screen.getByRole('button', { name: t('dialogue.forget') })).toBeInTheDocument()
+      expect(screen.queryByText(t('settings.failed.cacheList'))).toBeNull()
+    } finally {
+      kept.works = null
+      kept.refusal = null
+    }
+  })
+
+  test('a work deleted is not listed when the list cannot be read again', async () => {
+    kept.works = works as never
+    forgettingOne.mockClear()
+    forgettingOne.mockResolvedValueOnce(undefined)
+    try {
+      const screen = render(Settings)
+      await settle()
+      kept.refusal = new Error('Failed to fetch')
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forget') }))
+      await settle()
+      expect(forgettingOne).toHaveBeenCalledWith(1)
+      expect(screen.queryByRole('button', { name: t('dialogue.forget') })).toBeNull()
+      expect(screen.getByRole('alert').textContent).toBe(t('settings.failed.cacheList'))
+    } finally {
+      kept.works = null
+      kept.refusal = null
+    }
+  })
+
+  test('everything deleted is not listed when the list cannot be read again', async () => {
+    kept.works = works as never
+    forgettingRead.mockClear()
+    forgettingRead.mockResolvedValueOnce(undefined)
+    try {
+      const screen = render(Settings)
+      await settle()
+      kept.refusal = new Error('Failed to fetch')
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+      await settle()
+      expect(forgettingRead).toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: t('dialogue.forget') })).toBeNull()
+      expect(screen.queryByRole('button', { name: t('dialogue.forgetAll') })).toBeNull()
+      expect(screen.getByRole('alert').textContent).toBe(t('settings.failed.cacheList'))
+    } finally {
+      kept.works = null
+      kept.refusal = null
+    }
+  })
+
   test('a list that cannot be read is not shown as empty', async () => {
     kept.refusal = new Error('Failed to fetch')
     try {
