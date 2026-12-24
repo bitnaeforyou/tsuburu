@@ -13,13 +13,16 @@ Playwright image); this repository does not depend on it. Import it from the
 checkout: the content pass reads `.agent-data/check-gallery.txt` two folders up
 from `guard.mjs`. Its only source is that file in the Mac checkout, kept
 read-only there (`chmod 444 .agent-data/check-gallery.txt`). A job on the build
-server mounts the Mac checkout's file read-only, for example
-`-v <checkout>/.agent-data/check-gallery.txt:/work/.agent-data/check-gallery.txt:ro`;
-copying it is no longer allowed, and no script writes it. A fixture id goes to
-`mockedWorks`. The guard refuses the content pass when the file is missing or
-when the running process can write it (`access(W_OK)` succeeds: root can write
-a file without write bits, so in a container as root only a `:ro` mount
-passes).
+server gets it by one transfer: send that one file from the Mac checkout into
+the job folder with the job's other inputs, then mount it read-only into the
+container, for example
+`-v <job folder>/.agent-data/check-gallery.txt:/work/.agent-data/check-gallery.txt:ro`,
+where `<job folder>` is the job's folder on the build server. That transfer is
+its only write: nothing in the job creates or edits it, and it never holds a
+fixture id (a fixture id goes to `mockedWorks`). The guard refuses the content
+pass when the file is missing or when the running process can write it now
+(`access(W_OK)` succeeds, probed in `check-file-access.mjs`): root can write a
+file without write bits, so in a container as root only a `:ro` mount passes.
 
 ## Use
 
@@ -234,7 +237,7 @@ When a route is added to the router, `guard.test.mjs` fails until the route
 and each of its methods is classified in `SERVER_ROUTES`. Each method also
 records its handler (`module::function`), and the test fails when `lib.rs`
 points a route at another one, or when `crates/tsuburu/src/main.rs` adds a
-route, layer or router of its own. The test cannot see a change inside a
+route, layer, fallback or another router. The test cannot see a change inside a
 handler's body: when a `local` handler changes what it does, re-read it and
 re-classify the route.
 
@@ -254,6 +257,14 @@ re-classify the route.
   handlers, never the guard's (`unrouteAll` ignores `behavior`). A handler
   that fulfills a blocked request with a body it got elsewhere (for example
   from the API client above) is counted as mocked.
+- Where the check file came from. The refusal proves only that the checking
+  process cannot write the file now, not who wrote it: a file written earlier
+  and then made read-only (`chmod 444` as a non-root user), one the job wrote
+  in its folder before a `:ro` mount, or one replaced through a writable
+  parent folder with its mode kept all pass. As a non-root user the check is
+  only the mode bit; as root in a container only a `:ro` mount passes. Keeping
+  the file to its one source and one transfer (above) is the rule that covers
+  this.
 - Fetches the server starts on its own: the update check at start, the warm
   levels (hence `--warm-levels 0`) and an indexing sweep left on in the data
   dir (hence an empty temporary data dir).
@@ -266,9 +277,10 @@ node --test tools/ui-check/*.test.mjs
 
 The test mocks the context and needs no browser. It also reads
 `crates/tsuburu-server/src/lib.rs` and fails when a route is not classified,
-and `crates/tsuburu/src/main.rs` and fails when it adds a route, layer or
-merge. Run it as a user other than root (in a container, pass `--user`): its
-temporary check files are read-only by mode, which root can still write.
+and `crates/tsuburu/src/main.rs` and fails when it adds a route, layer,
+fallback or another router. Its temporary copies of `guard.mjs` get a stub
+`check-file-access.mjs`, so the content tests pass as root and as any other
+user; the real probe is tested on its own.
 CI runs it on the public mirror for every push of `main` and every pull
 request. It is also a line of the verification commands in `CLAUDE.md`; run it
 whenever this folder or the router changes.

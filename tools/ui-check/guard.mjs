@@ -13,7 +13,9 @@
  * import it without adding Playwright (or anything else) to this repository.
  */
 
-import { accessSync, constants as fsConstants, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+
+import { canWrite } from './check-file-access.mjs'
 
 /** Answered from this machine's own data; never reaches another host. */
 export const LOCAL = 'local'
@@ -746,28 +748,10 @@ function parseServer(serverUrl) {
 
 /** How to make the check file read-only, for both places a check runs. */
 const READ_ONLY_HINT =
-  'on the Mac checkout run `chmod 444 .agent-data/check-gallery.txt`; in a build server job mount ' +
-  "the Mac checkout's file read-only (for example `-v <checkout>/.agent-data/check-gallery.txt:" +
-  '/work/.agent-data/check-gallery.txt:ro`) and never write it from a script'
-
-/** `access(W_OK)` failures that mean the file really is read-only for this process. */
-const READ_ONLY_CODES = new Set(['EACCES', 'EPERM', 'EROFS'])
-
-/**
- * Whether this process could write the check file. `access(W_OK)` answers for
- * the running user: root passes it on a file without write bits, but gets
- * EROFS on a read-only mount, so a mode check alone would accept a file root
- * can still rewrite.
- */
-function canWrite(file) {
-  try {
-    accessSync(file, fsConstants.W_OK)
-    return true
-  } catch (error) {
-    if (READ_ONLY_CODES.has(error.code)) return false
-    throw new Error(`cannot tell whether .agent-data/check-gallery.txt is read-only (${error.code ?? 'unknown'})`)
-  }
-}
+  'on the Mac checkout run `chmod 444 .agent-data/check-gallery.txt`; for a build server job send that ' +
+  "one file from the Mac checkout into the job folder with the job's other inputs, then mount it read-only " +
+  '(for example `-v <job folder>/.agent-data/check-gallery.txt:/work/.agent-data/check-gallery.txt:ro`); ' +
+  'nothing in the job creates or edits it, and it never holds a fixture id'
 
 /**
  * The check gallery id from {@link CHECK_GALLERY_FILE}.
@@ -786,8 +770,9 @@ function readCheckGallery() {
         `its only source is the file in the Mac checkout: ${READ_ONLY_HINT}; open a fixture id with mockedWorks`,
     )
   }
-  // A file the check can write is a file its setup could have filled with a
-  // fixture id, which would then get the content pass.
+  // Refuses a file this process could rewrite in place now. That is all it
+  // proves: a file written earlier and then made read-only, or one the job
+  // wrote before a `:ro` mount, passes.
   if (canWrite(CHECK_GALLERY_FILE)) {
     throw new Error(`.agent-data/check-gallery.txt is writable by this process; make it read-only: ${READ_ONLY_HINT}`)
   }

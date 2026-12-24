@@ -22,6 +22,7 @@ import {
   summarize,
   unexpectedAborts,
 } from './guard.mjs'
+import { canWrite } from './check-file-access.mjs'
 
 const SERVER = 'http://127.0.0.1:41234/'
 /** Stands in for the gitignored check gallery id; written into a temporary check file. */
@@ -36,28 +37,22 @@ const OTHER_HASH = 'c'.repeat(64)
 
 /**
  * A copy of guard.mjs beside a temporary `.agent-data/check-gallery.txt` that
- * holds `id`, read-only unless `writable`, so the content pass can be tested
- * without the real check file. Contexts must be guarded and opened with the
- * same copy.
+ * holds `id`, so the content pass can be tested without the real check file.
+ * The copy's writability probe is a stub that answers `writable`, so the
+ * refusal does not depend on the uid (root can write a mode-444 file). Contexts
+ * must be guarded and opened with the same copy.
  */
 const temporaryCheckouts = []
 async function guardWithCheckFile(id = GALLERY, { writable = false } = {}) {
-  // Root may write a file without write bits, so the guard refuses it; only a
-  // read-only mount would do, which a test cannot make.
-  if (!writable && process.getuid?.() === 0) {
-    throw new Error('run guard.test.mjs as a user other than root (in a container, pass --user)')
-  }
   const root = mkdtempSync(join(tmpdir(), 'tsuburu-guard-'))
   temporaryCheckouts.push(root)
-  mkdirSync(join(root, 'tools', 'ui-check'), { recursive: true })
+  const tools = join(root, 'tools', 'ui-check')
+  mkdirSync(tools, { recursive: true })
   mkdirSync(join(root, '.agent-data'))
-  copyFileSync(new URL('./guard.mjs', import.meta.url), join(root, 'tools', 'ui-check', 'guard.mjs'))
-  if (id !== null) {
-    const file = join(root, '.agent-data', 'check-gallery.txt')
-    writeFileSync(file, `${id}\n`)
-    if (!writable) chmodSync(file, 0o444)
-  }
-  return import(pathToFileURL(join(root, 'tools', 'ui-check', 'guard.mjs')).href)
+  copyFileSync(new URL('./guard.mjs', import.meta.url), join(tools, 'guard.mjs'))
+  writeFileSync(join(tools, 'check-file-access.mjs'), `export function canWrite() { return ${writable} }\n`)
+  if (id !== null) writeFileSync(join(root, '.agent-data', 'check-gallery.txt'), `${id}\n`)
+  return import(pathToFileURL(join(tools, 'guard.mjs')).href)
 }
 after(() => {
   for (const root of temporaryCheckouts) rmSync(root, { recursive: true, force: true })
@@ -401,6 +396,8 @@ test('refuses a serverUrl that is not loopback, without quoting it', async () =>
     'http://127.0.0.1@example.com/',
     'http://0.0.0.0/',
     'http://[::2]/',
+    'http://notlocalhost/',
+    'http://example.localhost/',
   ]) {
     const context = fakeContext()
     await assert.rejects(guardContext(context, { serverUrl }), (error) => {
@@ -696,6 +693,7 @@ test('refuses a check file this process can write, without quoting it', async ()
       assert.match(error.message, /check-gallery\.txt is writable by this process/)
       assert.match(error.message, /chmod 444 \.agent-data\/check-gallery\.txt/)
       assert.match(error.message, /check-gallery\.txt:ro/)
+      assert.match(error.message, /send that one file from the Mac checkout into the job folder/)
       assert.doesNotMatch(error.message, new RegExp(GALLERY))
       return true
     },
@@ -705,6 +703,22 @@ test('refuses a check file this process can write, without quoting it', async ()
   await checked.guardContext(fakeContext(), { serverUrl: SERVER, allow: ['content'], galleryId: GALLERY })
   // Without the content pass the file is never read, so a writable one does not matter.
   await writable.guardContext(fakeContext(), { serverUrl: SERVER })
+})
+
+test('the real writability probe answers what this process can do', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tsuburu-access-'))
+  temporaryCheckouts.push(root)
+  const file = join(root, 'check-gallery.txt')
+  writeFileSync(file, `${GALLERY}\n`)
+  assert.equal(canWrite(file), true)
+  chmodSync(file, 0o444)
+  // Root can still rewrite a file without write bits; only a read-only mount stops it.
+  assert.equal(canWrite(file), process.getuid?.() === 0)
+  assert.throws(() => canWrite(join(root, 'missing.txt')), (error) => {
+    assert.match(error.message, /cannot tell whether .* is read-only \(ENOENT\)/)
+    assert.ok(!error.message.includes(root))
+    return true
+  })
 })
 
 test('content needs a gallery id, and a gallery id needs content', async () => {
@@ -733,6 +747,7 @@ test('only the id in the check file gets the content pass', async () => {
     assert.match(error.message, /needs \.agent-data\/check-gallery\.txt/)
     assert.match(error.message, /chmod 444 \.agent-data\/check-gallery\.txt/)
     assert.match(error.message, /check-gallery\.txt:ro/)
+    assert.match(error.message, /send that one file from the Mac checkout into the job folder/)
     return true
   })
   const garbled = await guardWithCheckFile('not a number')
