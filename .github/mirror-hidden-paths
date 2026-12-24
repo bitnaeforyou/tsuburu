@@ -3,7 +3,10 @@
 # tools/publish-release.sh, which compares the mirror's tree with this
 # checkout's tree minus these paths. One literal path per line: a file, or a
 # directory and everything under it. These are the agents' working notes,
-# which the published program does not need.
+# which the published program does not need. A line stays after its path is
+# deleted or renamed, or the path's old versions would be published again.
+# tools/publish-release.sh holds the same set as mirror_hidden_paths; change
+# both in one commit, or the Mirror workflow stops.
 CLAUDE.md
 .claude/
 docs/context/

@@ -119,31 +119,60 @@ jobs:
           list=.github/mirror-hidden-paths
           # filter-repo matches a literal line as a path prefix, so a line
           # that names nothing hides nothing and a folder named without its
-          # slash goes whole. Each line has to name a file at HEAD as it is,
-          # or a folder with its slash; patterns and renames are refused.
+          # slash goes whole. Patterns, renames and odd spellings are refused.
           hidden=()
           while IFS= read -r line || [ -n "$line" ]; do
             case "$line" in
               '' | '#'*) continue ;;
-              glob:* | regex:* | literal:* | *'==>'* | /* | ./* | *//* | *'/./'* | ../* | *'/../'* | */.. | */.)
-                echo "::error::$list: refused line: $line"
+              glob:* | regex:* | literal:* | *'==>'* | /* | ./* | *//* | *'/./'* | ../* | *'/../'* | */.. | */. | . | .. | \
+                *$'\r'* | *[[:space:]] | [[:space:]]*)
+                echo "::error::$list: refused line: $(printf '%q' "$line")"
                 exit 1
                 ;;
-              */) want=tree path="${line%/}" ;;
-              *) want=blob path="$line" ;;
             esac
-            [ "$(git cat-file -t "HEAD:$path" 2> /dev/null)" = "$want" ] || {
-              echo "::error::$list: '$line' is not a $want at HEAD"
-              exit 1
-            }
             hidden+=("$line")
           done < "$list"
           [ "${#hidden[@]}" -gt 0 ] || { echo "::error::$list lists nothing"; exit 1; }
+          # The same set as the one tools/publish-release.sh signs against, so
+          # a list that hides too much or too little stops here, before it is
+          # published, and not only at the next signing.
+          listed="$(printf '%s\n' "${hidden[@]}" | LC_ALL=C sort)"
+          constant="$(bash -c '. tools/publish-release.sh && printf "%s\n" "${mirror_hidden_paths[@]}"' | LC_ALL=C sort)"
+          [ -n "$constant" ] || { echo "::error::tools/publish-release.sh names no mirror_hidden_paths"; exit 1; }
+          if [ "$listed" != "$constant" ]; then
+            echo "::error::$list does not name what tools/publish-release.sh signs against (mirror_hidden_paths); change both in one commit"
+            printf '%s\n' "$listed" | LC_ALL=C uniq -d | sed 's/^/listed more than once: /'
+            LC_ALL=C comm -23 <(printf '%s\n' "$listed" | LC_ALL=C uniq) <(printf '%s\n' "$constant") | sed "s|^|only in $list: |"
+            LC_ALL=C comm -13 <(printf '%s\n' "$listed" | LC_ALL=C uniq) <(printf '%s\n' "$constant") | sed 's|^|only in mirror_hidden_paths: |'
+            exit 1
+          fi
+          # A line outlives its path: one deleted or renamed later stays
+          # listed so its old versions stay hidden. So a line has to name a
+          # file (or, with its slash, a folder) at HEAD or in some earlier
+          # commit of the history being rewritten.
+          for line in "${hidden[@]}"; do
+            case "$line" in
+              */) want=tree path="${line%/}" ;;
+              *) want=blob path="$line" ;;
+            esac
+            found=
+            if git cat-file -e "HEAD:$path" 2> /dev/null; then
+              [ "$(git cat-file -t "HEAD:$path")" = "$want" ] && found=HEAD
+            else
+              while read -r commit; do
+                [ "$(git cat-file -t "$commit:$path" 2> /dev/null)" = "$want" ] && { found="$commit"; break; }
+              done < <(GIT_LITERAL_PATHSPECS=1 git rev-list --all --full-history -- "$path")
+            fi
+            [ -n "$found" ] || {
+              echo "::error::$list: '$line' is not a $want at HEAD or anywhere in the history"
+              exit 1
+            }
+          done
           # The tree HEAD has to come to, built in a scratch index so the
           # checkout's own index is not touched.
           GIT_INDEX_FILE="$RUNNER_TEMP/expected-index" git read-tree HEAD
           GIT_INDEX_FILE="$RUNNER_TEMP/expected-index" GIT_LITERAL_PATHSPECS=1 \
-            git rm -r -q --cached -- "${hidden[@]}" > /dev/null
+            git rm -r -q --cached --ignore-unmatch -- "${hidden[@]}" > /dev/null
           expected="$(GIT_INDEX_FILE="$RUNNER_TEMP/expected-index" git write-tree)"
           # Read from the environment rather than interpolating into the
           # callback: a name with a quote in it would otherwise be code.
@@ -161,7 +190,11 @@ jobs:
             echo "::error::the rewritten HEAD holds tree $got, not $expected (HEAD without the listed paths)"
             exit 1
           }
-          left="$(GIT_LITERAL_PATHSPECS=1 git log --all --format= --name-only -- "${hidden[@]}")"
+          # Every commit of every ref, merges and merged side branches
+          # included, read whole: a path-limited log would skip those.
+          left="$(git rev-list --all | while read -r commit; do
+            GIT_LITERAL_PATHSPECS=1 git ls-tree -r --name-only "$commit" -- "${hidden[@]}"
+          done)"
           [ -z "$left" ] || {
             echo "::error::the rewritten history still holds listed paths:"
             printf '%s\n' "$left" | sort -u | head -n 20
