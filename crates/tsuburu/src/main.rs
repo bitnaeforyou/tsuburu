@@ -796,8 +796,8 @@ mod artifact_meta {
         #[test]
         fn parses_both_date_forms() {
             assert_eq!(parse_published("2026-03-14 09:26:00"), Some(1_773_480_360));
-            // 633309743400000000 ticks = 2007-11-18 10:39:00 UTC
-            assert_eq!(parse_published("633309743400000000"), Some(1_195_377_540));
+            // 633032064000000000 ticks = 2007-01-01 00:00:00 UTC
+            assert_eq!(parse_published("633032064000000000"), Some(1_167_609_600));
             assert_eq!(parse_published(""), None);
         }
 
