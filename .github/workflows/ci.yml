@@ -108,18 +108,21 @@ jobs:
       - run: cargo test --workspace
       # The tests never start the program itself, and on Windows nothing else
       # here does before a release: this one start shows the built binary
-      # boots on a fresh data folder and serves its first page.
+      # boots on a fresh data folder and serves its first page. No index
+      # warm-up, so nothing is fetched from the site, as with the tests.
       - name: Start the program and open its first page
         if: matrix.os == 'windows-latest'
         shell: pwsh
+        timeout-minutes: 15
         run: |
           $ErrorActionPreference = 'Stop'
           cargo build -p tsuburu --bin tsuburu
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed with $LASTEXITCODE" }
           $env:TSUBURU_DATA_DIR = Join-Path $env:RUNNER_TEMP 'tsuburu-data'
           $out = Join-Path $env:RUNNER_TEMP 'tsuburu-stdout.txt'
           $err = Join-Path $env:RUNNER_TEMP 'tsuburu-stderr.txt'
           $proc = Start-Process -FilePath 'target\debug\tsuburu.exe' `
-            -ArgumentList 'serve', '--no-open' -NoNewWindow -PassThru `
+            -ArgumentList 'serve', '--no-open', '--warm-levels', '0' -NoNewWindow -PassThru `
             -RedirectStandardOutput $out -RedirectStandardError $err
           try {
             $deadline = (Get-Date).AddSeconds(60)
