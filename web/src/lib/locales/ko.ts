@@ -30,8 +30,8 @@ export const ko: Messages = {
   'update.unpublished': '받아온 것이 아니라 직접 빌드한 복사본이라, 업데이트할 곳이 없습니다.',
   'update.atStart': '시작할 때 업데이트 확인',
   'settings.failed.atStart': '설정을 저장하지 못해 그대로 두었습니다. 다시 시도하세요.',
-  'settings.failed.model': '모델에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.',
-  'settings.failed.pack': '팩을 저장하거나 확인하지 못했습니다. 서버 주소와 모델 이름을 확인하고 다시 시도하세요.',
+  'settings.failed.model': '설정을 바꾸지 못했습니다. 잠시 뒤 다시 시도하세요.',
+  'settings.failed.pack': '팩을 저장하거나 확인하지 못했습니다. 서버 주소와 모델 이름을 살펴보고 다시 시도하세요.',
   'settings.failed.handoff': '파일을 보여 주거나 공유하지 못했습니다. 다시 시도하세요.',
 
   'quit.title': 'tsuburu 끄기',
@@ -97,6 +97,8 @@ export const ko: Messages = {
     '공개된 코퍼스가 배포자가 서명한 목록과 맞지 않아 더는 받지 않았습니다. 갱신 중이라면 나중에 다시 시도하세요.',
   'error.code.corpus_incomplete':
     '공개된 코퍼스를 갱신하는 중입니다. 아무것도 받지 않았습니다. 나중에 다시 시도하세요.',
+  'error.code.no_handoff': '시스템이 파일을 보여 주거나 공유하지 못했습니다. 파일을 옮기거나 지웠다면 다시 내보내세요.',
+  'error.code.no_dialogue': '대사 색인을 열지 못해 검색하거나 바꿀 수 없습니다. 대개 tsuburu를 다시 켜면 됩니다.',
   'error.code.unpublished': '내려받은 것이 아니라 직접 빌드한 것이라, 코퍼스를 받아올 곳이 없습니다.',
   'error.changedHint': 'tsuburu가 갱신되기 전에는 다시 시도해도 소용이 없습니다.',
   'error.details': '자세히',

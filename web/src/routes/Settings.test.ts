@@ -35,12 +35,26 @@ const kept = vi.hoisted(() => ({
 const quitting = vi.hoisted(() => ({ available: null as boolean | null }))
 /// Stands in for `POST /api/quit`.
 const quit = vi.hoisted(() => vi.fn(async () => {}))
+/// Whether meaning search is offered; off, as it ships, unless a test turns it on.
+const meaning = vi.hoisted(() => ({ offered: false }))
+/// Stand in for the model switch, its poll, the pack form and the hand-over;
+/// each test that uses one gives it an answer.
+const modelPoll = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
+const modelSwitch = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
+const packSave = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
+const handingOver = vi.hoisted(() => vi.fn((_names: string[]): Promise<unknown> => new Promise(() => {})))
+const shardFiles = vi.hoisted(() => ({ names: [] as string[] }))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/CorpusOffer.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Card.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Backup.svelte', () => ({ default: () => {} }))
+vi.mock('../lib/meaning', () => ({
+  get meaningSearchOffered() {
+    return meaning.offered
+  },
+}))
 vi.mock('../lib/api', async (original) => {
   const real = await original<typeof import('../lib/api')>()
   // Every other section stays loading; only the first-screen and hidden tags answer.
@@ -68,6 +82,20 @@ vi.mock('../lib/api', async (original) => {
         ? new Promise(() => {})
         : Promise.resolve({ available: quitting.available }),
     quit: () => quit(),
+    modelState: () => modelPoll(),
+    enableModel: () => modelSwitch(),
+    disableModel: () => modelSwitch(),
+    getPack: async () => ({ url: '', model: '' }),
+    setPack: () => packSave(),
+    handoffState: async () => ({ handoff: 'reveal' }),
+    storedShards: () =>
+      shardFiles.names.length
+        ? Promise.resolve({
+            directory: 'shards',
+            files: shardFiles.names.map((name) => ({ name, bytes: 1024, galleries: 1 })),
+          })
+        : new Promise(() => {}),
+    handOverShards: (names: string[]) => handingOver(names),
   }
 })
 
@@ -361,5 +389,138 @@ describe('quitting', () => {
     askedForUpdate.mockClear()
     await vi.advanceTimersByTimeAsync(10_000)
     expect(askedForUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('the other Settings controls say why they failed', () => {
+  afterEach(() => {
+    meaning.offered = false
+    shardFiles.names = []
+    modelPoll.mockReset()
+    modelPoll.mockImplementation(() => new Promise(() => {}))
+    modelSwitch.mockReset()
+    modelSwitch.mockImplementation(() => new Promise(() => {}))
+    packSave.mockReset()
+    packSave.mockImplementation(() => new Promise(() => {}))
+    handingOver.mockReset()
+    handingOver.mockImplementation(() => new Promise(() => {}))
+    vi.useRealTimers()
+  })
+
+  const off = { state: 'off', supported: true, kept: true, bytes: 0 }
+
+  test('the model switch says the switch did not go through', async () => {
+    meaning.offered = true
+    modelPoll.mockResolvedValue(off)
+    modelSwitch.mockRejectedValueOnce(new ApiError('network', 'could not reach the tsuburu server'))
+    const screen = render(Settings)
+    await settle()
+    const button = screen.getByRole('button', { name: t('model.turnOn') })
+    await fireEvent.click(button)
+    await settle()
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toBe(t('settings.failed.model'))
+    expect(button.getAttribute('aria-describedby')).toBe(alert.id)
+  })
+
+  test('a failed poll of the model raises no alert, and leaves a failed switch\'s line', async () => {
+    vi.useFakeTimers()
+    meaning.offered = true
+    modelPoll.mockResolvedValue(off)
+    const screen = render(Settings)
+    await settle()
+    modelPoll.mockRejectedValue(new ApiError('network', 'could not reach the tsuburu server'))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    modelSwitch.mockRejectedValueOnce(new Error('no answer'))
+    await fireEvent.click(screen.getByRole('button', { name: t('model.turnOn') }))
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe(t('settings.failed.model'))
+    modelPoll.mockResolvedValue(off)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(screen.getByRole('alert').textContent).toBe(t('settings.failed.model'))
+  })
+
+  test('the pack form keeps its own sentence over a vague kind', async () => {
+    meaning.offered = true
+    packSave.mockRejectedValueOnce(new ApiError('bad_request', "give the embedding server's URL"))
+    const screen = render(Settings)
+    await settle()
+    const save = screen.getByRole('button', { name: t('dialogue.packSave') })
+    await fireEvent.submit(save.closest('form')!)
+    await settle()
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toBe(t('settings.failed.pack'))
+    expect(save.getAttribute('aria-describedby')).toBe(alert.id)
+    expect(screen.getByText("give the embedding server's URL").getAttribute('lang')).toBe('en')
+  })
+
+  test('the pack form names a dialogue index that could not be opened', async () => {
+    meaning.offered = true
+    packSave.mockRejectedValueOnce(
+      new ApiError('unsupported', 'the dialogue index could not be opened', 'no_dialogue'),
+    )
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.submit(screen.getByRole('button', { name: t('dialogue.packSave') }).closest('form')!)
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe(t('error.code.no_dialogue'))
+  })
+
+  test('a failed hand-over is described only on the button that was pressed', async () => {
+    shardFiles.names = ['a.tsd', 'b.tsd']
+    handingOver.mockRejectedValueOnce(
+      new ApiError('unsupported', 'no such file', 'no_handoff'),
+    )
+    const screen = render(Settings)
+    await settle()
+    const [first, second] = screen.getAllByRole('button', { name: t('handoff.reveal') })
+    const all = screen.getByRole('button', { name: t('handoff.revealAll', { n: 2 }) })
+    await fireEvent.click(first)
+    await settle()
+    expect(handingOver).toHaveBeenCalledWith(['a.tsd'])
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toBe(t('error.code.no_handoff'))
+    expect(first.getAttribute('aria-describedby')).toBe(alert.id)
+    expect(second.hasAttribute('aria-describedby')).toBe(false)
+    expect(all.hasAttribute('aria-describedby')).toBe(false)
+  })
+
+  test('a hand-over of every file that fails is described on that button', async () => {
+    shardFiles.names = ['a.tsd', 'b.tsd']
+    handingOver.mockRejectedValueOnce(new ApiError('unsupported', 'the share sheet failed'))
+    const screen = render(Settings)
+    await settle()
+    const all = screen.getByRole('button', { name: t('handoff.revealAll', { n: 2 }) })
+    await fireEvent.click(all)
+    await settle()
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toBe(t('settings.failed.handoff'))
+    expect(all.getAttribute('aria-describedby')).toBe(alert.id)
+    for (const button of screen.getAllByRole('button', { name: t('handoff.reveal') })) {
+      expect(button.hasAttribute('aria-describedby')).toBe(false)
+    }
+  })
+
+  test('a storage failure with no named cause says the database could not be read', async () => {
+    switching.mockClear()
+    switching.mockRejectedValueOnce(new ApiError('storage', 'disk full'))
+    updating.state = {
+      state: 'current',
+      here: '0.6.18',
+      published: true,
+      platform: 'android',
+      check_at_start: true,
+    }
+    const screen = render(Settings)
+    await settle()
+    const toggle = screen.getByRole('checkbox', { name: t('update.atStart') })
+    await fireEvent.click(toggle)
+    await settle()
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toBe(t('error.storage'))
+    expect(toggle.getAttribute('aria-describedby')).toBe(alert.id)
+    updating.state = null
   })
 })

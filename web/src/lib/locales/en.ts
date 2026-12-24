@@ -30,7 +30,7 @@ export const en = {
   'update.unpublished': 'This copy was built rather than downloaded, so there is nowhere to update from.',
   'update.atStart': 'Check for updates on start',
   'settings.failed.atStart': 'The setting could not be saved, so it stays as it was. Try again.',
-  'settings.failed.model': 'tsuburu could not reach the model. Try again in a moment.',
+  'settings.failed.model': 'The switch did not go through. Try again in a moment.',
   'settings.failed.pack': 'The pack could not be saved or checked. Check the server URL and model name, then try again.',
   'settings.failed.handoff': 'The files could not be shown or shared. Try again.',
 
@@ -98,6 +98,8 @@ export const en = {
     'The published corpus does not match the list its publisher signed, so nothing more was fetched. If it is being updated, try again later.',
   'error.code.corpus_incomplete':
     'The published corpus is being updated. Nothing was fetched; try again later.',
+  'error.code.no_handoff': 'The system could not show or share the files. If they were moved or deleted, export them again.',
+  'error.code.no_dialogue': 'The dialogue index could not be opened, so it cannot be searched or changed. Starting tsuburu again usually fixes it.',
   'error.code.unpublished': 'This copy was built rather than downloaded, so there is nowhere to fetch the corpus from.',
   'error.changedHint': 'Retrying will not help until tsuburu is updated.',
   'error.details': 'Details',

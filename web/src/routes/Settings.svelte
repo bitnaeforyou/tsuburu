@@ -59,26 +59,21 @@
   // offering the wrong one is how a phone came to list files it could not
   // reach.
   let handoff = $state<api.HandoffMode | null>(null)
-  let handoffError = $state<unknown>(null)
-
-  // Kinds whose catalogue sentence fits any control here. `network` is left
-  // out: its sentence is about hitomi, and these controls only talk to
-  // tsuburu itself.
-  const FAILURE_KINDS: Partial<Record<api.ApiErrorKind, Key>> = {
-    storage: 'error.storage',
-    bad_request: 'error.badRequest',
-    unsupported: 'error.unsupported',
-  }
+  // The names of the hand-over that failed, so only the button that asked
+  // for it is described by the failure.
+  let handoffFailure = $state<{ cause: unknown; names: string[] } | null>(null)
 
   /// The reader's own sentence for a failed control: the server's named
-  /// cause when the catalogue has one, else its kind, else what the control
-  /// could not do.
+  /// cause when the catalogue has one, else what the control could not do.
+  /// Of the kinds only `storage` says more than the control's own sentence.
+  /// `bad_request` and `unsupported` are vaguer, and `network` names hitomi
+  /// while `request()` also gives it to a page that never reached tsuburu
+  /// and to the reader's own embedding server not answering.
   function explainFailure(cause: unknown, fallback: Key): string {
     if (cause instanceof api.ApiError) {
       const named = cause.code ? (`error.code.${cause.code}` as Key) : null
       if (named && named in MESSAGES) return t(named)
-      const kind = FAILURE_KINDS[cause.kind]
-      if (kind) return t(kind)
+      if (cause.kind === 'storage') return t('error.storage')
     }
     return t(fallback)
   }
@@ -98,17 +93,17 @@
   async function refreshModel() {
     try {
       model = await api.modelState()
-      modelError = null
-    } catch (cause) {
-      modelError = cause
+    } catch {
+      // Keeps the last answer and says nothing: nobody pressed anything, and
+      // the line under the switch is the switch's own alert.
     }
   }
 
   async function toggleModel() {
     const on = model?.state === 'ready' || model?.state === 'fetching' || model?.state === 'starting'
+    modelError = null
     try {
       model = on ? await api.disableModel() : await api.enableModel()
-      modelError = null
     } catch (cause) {
       modelError = cause
     }
@@ -348,13 +343,16 @@
   }
 
   async function handOver(names: string[]) {
-    handoffError = null
+    handoffFailure = null
     try {
       await api.handOverShards(names)
     } catch (cause) {
-      handoffError = cause
+      handoffFailure = { cause, names }
     }
   }
+
+  const describesHandoff = (names: string[]) =>
+    handoffFailure && handoffFailure.names.join('/') === names.join('/') ? 'handoff-failure' : undefined
 
   // Both asked once: what this machine does with a file, and which files are
   // already written. Without the second, restarting tsuburu left shards on
@@ -938,7 +936,7 @@
                 {#if handoff === 'share' || handoff === 'reveal'}
                   <button
                     onclick={() => void handOver([file.name])}
-                    aria-describedby={handoffError ? 'handoff-failure' : undefined}
+                    aria-describedby={describesHandoff([file.name])}
                   >
                     {handoff === 'share' ? t('handoff.share') : t('handoff.reveal')}
                   </button>
@@ -949,14 +947,14 @@
           {#if (handoff === 'share' || handoff === 'reveal') && names.length > 1}
             <button
               onclick={() => void handOver(names)}
-              aria-describedby={handoffError ? 'handoff-failure' : undefined}
+              aria-describedby={describesHandoff(names)}
             >
               {handoff === 'share'
                 ? t('handoff.shareAll', { n: names.length })
                 : t('handoff.revealAll', { n: names.length })}
             </button>
           {/if}
-          {#if handoffError}{@render failure('handoff-failure', handoffError, 'settings.failed.handoff')}{/if}
+          {#if handoffFailure}{@render failure('handoff-failure', handoffFailure.cause, 'settings.failed.handoff')}{/if}
         {/if}
       </div>
     </section>

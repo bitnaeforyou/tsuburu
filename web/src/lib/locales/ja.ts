@@ -29,10 +29,10 @@ export const ja: Messages = {
   'update.failed': '取得できませんでした: {error}',
   'update.unpublished': 'ダウンロードしたものではなく自分でビルドした複製なので、更新元がありません。',
   'update.atStart': '起動時にアップデートを確認',
-  'settings.failed.atStart': '設定を保存できなかったため、元のままです。もう一度お試しください。',
-  'settings.failed.model': 'モデルに接続できませんでした。少し待ってからもう一度お試しください。',
-  'settings.failed.pack': 'パックを保存または確認できませんでした。サーバーの URL とモデル名を確かめて、もう一度お試しください。',
-  'settings.failed.handoff': 'ファイルを表示または共有できませんでした。もう一度お試しください。',
+  'settings.failed.atStart': '設定を保存できなかったため、元のままです。やり直してください。',
+  'settings.failed.model': '切り替えできませんでした。少し待ってからやり直してください。',
+  'settings.failed.pack': 'パックを保存または確認できませんでした。サーバーの URL とモデル名を確かめて、やり直してください。',
+  'settings.failed.handoff': 'ファイルを表示または共有できませんでした。やり直してください。',
 
   'quit.title': 'tsuburu を終了',
   'quit.note': 'tsuburu のウィンドウを閉じるのと同じです。また使うときは tsuburu をもう一度起動してください。',
@@ -97,6 +97,8 @@ export const ja: Messages = {
     '公開されたコーパスが配布者の署名した一覧と一致しないため、これ以上は取得しませんでした。更新中であれば、しばらくしてからやり直してください。',
   'error.code.corpus_incomplete':
     '公開されたコーパスは更新中です。何も取得していません。しばらくしてからやり直してください。',
+  'error.code.no_handoff': 'システムがファイルを表示または共有できませんでした。移動または削除した場合は、もう一度書き出してください。',
+  'error.code.no_dialogue': 'セリフの索引を開けないため、検索も変更もできません。たいていは tsuburu を開き直せば直ります。',
   'error.code.unpublished': 'ダウンロードしたものではなくビルドしたものなので、コーパスを取得する先がありません。',
   'error.changedHint': 'tsuburu が更新されるまで、やり直しても直りません。',
   'error.details': '詳細',
