@@ -274,7 +274,7 @@ tesseract가 없는 리눅스에서는 명령을 쓰세요. 디렉터리는 있�
 
 ```console
 tsuburu search "glasses -school"   # 검색
-tsuburu gallery 4170351            # 작품 하나 살펴보기
+tsuburu gallery 1234567            # 작품 하나 살펴보기
 tsuburu serve --port 9000          # 포트 지정 (0이면 빈 포트)
 tsuburu serve --no-open            # 브라우저를 열지 않음
 ```
