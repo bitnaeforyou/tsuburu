@@ -238,6 +238,13 @@ jobs:
       && needs.build.result == 'success' && needs.image.result == 'success'
       && needs.ios.result == 'success'
     runs-on: ubuntu-latest
+    # Two tags in flight would each decide "latest" before the other has
+    # published, so the second waits for the first instead.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    # It takes well under a minute (v0.6.11 to v0.6.20); this bounds a hang.
+    timeout-minutes: 15
     permissions:
       # Creates the release and uploads its files.
       contents: write
