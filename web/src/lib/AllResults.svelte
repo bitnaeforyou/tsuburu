@@ -210,9 +210,17 @@
   section {
     margin-bottom: 2rem;
   }
+  /* When the row runs short only the heading gives way; the count and the
+     link are short and read wrong split, これだけ見る over its arrow. */
   .head h2 {
     font-size: var(--text-base);
     margin: 0;
+    min-width: 0;
+  }
+  .head .muted,
+  .head .more {
+    flex: none;
+    white-space: nowrap;
   }
   .head {
     display: flex;
