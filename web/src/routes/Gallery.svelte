@@ -278,8 +278,8 @@
   const kindOf = (kind: string | null) => (kind ? kindName(kind) : null)
 </script>
 
-<header class:bare class:tucked>
-  <button onclick={back}>&larr; {t('gallery.back')}</button>
+<header class:bare class:tucked class:reading>
+  <button onclick={back}>&larr; <span class="word">{t('gallery.back')}</span></button>
   {#if reading}
     <!-- While the pages have the screen, the bar is the only thing left
          saying which work they belong to. -->
@@ -294,7 +294,7 @@
       onclick={() => library.toggle(id, summary())}
       aria-pressed={favorited}
     >
-      {favorited ? `★ ${t('gallery.saved')}` : `☆ ${t('gallery.save')}`}
+      {favorited ? '★' : '☆'} <span class="word">{favorited ? t('gallery.saved') : t('gallery.save')}</span>
     </button>
   {/if}
   {#if gallery && reading}
@@ -536,12 +536,21 @@
     font-size: var(--text-md);
     font-weight: 500;
     flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .rest {
     flex: 1;
+  }
+
+  /* The title is the one thing on the bar that can give up room; a control
+     that shrank wrapped to two lines and stuck out above and below it. */
+  header > button,
+  .counter {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
   .star.on {
@@ -798,6 +807,21 @@
     header {
       gap: 0.5rem;
       padding-inline: var(--gutter);
+    }
+    /* Back, save, info and the page count were wider than a phone together
+       in Japanese and Korean, and in English at 320px. The arrow and the star
+       say back and save on their own; their words stay for screen readers. */
+    header.reading .word {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    header.reading > button {
+      min-inline-size: 2.75rem;
     }
     header h1 {
       font-size: var(--text-sm);

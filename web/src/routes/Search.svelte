@@ -691,6 +691,9 @@
   .count {
     color: var(--muted);
     margin: 0 0 1rem;
+    /* A flex item is as wide as its longest unbreakable run, and a long
+       unspaced Hangul query keeps whole under keep-all. */
+    min-width: 0;
   }
 
   .above {

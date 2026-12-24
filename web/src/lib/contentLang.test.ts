@@ -309,6 +309,15 @@ describe.each(['en', 'ko', 'ja'] as const)('under the %s interface', (locale) =>
     expect(contentLangOf(screen.container.querySelector('.other'))).toBe(japaneseTag)
   })
 
+  test('the reader bar back and save words stay in the buttons', async () => {
+    const screen = render(Gallery, { id: 1, startPage: 0 })
+    await settle()
+    const words = [...screen.container.querySelectorAll('header button .word')].map((word) => word.textContent)
+    expect(words).toEqual([t('gallery.back'), t('gallery.save')])
+    expect(screen.getByRole('button', { name: `← ${t('gallery.back')}` })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `☆ ${t('gallery.save')}` })).toBeInTheDocument()
+  })
+
   test.each(CASES)('the reader bar title of work $id', async ({ id, tag }) => {
     const screen = render(Gallery, { id, startPage: 0 })
     await settle()
@@ -341,11 +350,13 @@ describe.each(['en', 'ko', 'ja'] as const)('under the %s interface', (locale) =>
   })
 })
 
-/// The compiled declarations of one rule in a component's stylesheet.
-function compiledRule(file: string, selector: RegExp): string | undefined {
+/// The compiled declarations of every rule for one selector in a
+/// component's stylesheet, media queries included.
+function compiledRule(file: string, selector: RegExp): string {
   const source = readFileSync(new URL(file, import.meta.url), 'utf8')
   const { css } = compile(source, { filename: file, css: 'external' })
-  return css?.code.match(new RegExp(`${selector.source}\\s*\\{([^}]*)\\}`))?.[1]
+  const rules = css?.code.matchAll(new RegExp(`${selector.source}\\s*\\{([^}]*)\\}`, 'g')) ?? []
+  return [...rules].map((rule) => rule[1]).join(';')
 }
 
 // jsdom lays nothing out, so the rule itself is read from the compiled
@@ -359,6 +370,20 @@ test('a keyword chip can break anywhere', () => {
   )
   expect(chip).toMatch(/overflow-wrap:\s*anywhere/)
   expect(chip).toMatch(/min-width:\s*0/)
+})
+
+test('the search count line can shrink to the row', () => {
+  expect(compiledRule('../routes/Search.svelte', /\.count(?:\.svelte-[\w-]+)?/)).toMatch(/min-width:\s*0/)
+})
+
+// Measured in headless Chromium: on a phone the bar's controls shrank,
+// wrapped to two lines and stuck out of it. They keep one line, the title
+// gives up the room, and on a phone the reader bar says back and save by
+// the arrow and the star alone.
+test('the reader bar keeps its controls on one line', () => {
+  const file = '../routes/Gallery.svelte'
+  expect(compiledRule(file, /\.counter(?:\.svelte-[\w-]+)?/)).toMatch(/flex-shrink:\s*0[\s\S]*white-space:\s*nowrap/)
+  expect(compiledRule(file, /header\.reading(?:\.svelte-[\w-]+)? \.word(?::where\(\.svelte-[\w-]+\))?/)).toMatch(/clip-path:\s*inset\(50%\)/)
 })
 
 test('a search term chip can shrink to the row', () => {
