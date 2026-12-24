@@ -9,11 +9,13 @@ import {
   SERVER_ROUTES,
   blockReason,
   classify,
+  expectedAborts,
   guardContext,
   isOpenable,
   maskGalleryId,
   newGuardedContext,
   openChecked,
+  summarize,
   unexpectedAborts,
 } from './guard.mjs'
 
@@ -25,40 +27,56 @@ const PAGE_HASH = 'a'.repeat(64)
 const COVER_HASH = 'b'.repeat(64)
 const OTHER_HASH = 'c'.repeat(64)
 
+/** The `route` and `unroute` a Playwright context and page share. */
+function fakeRoutes(target) {
+  target.routes = []
+  target.route = async (pattern, handler) => target.routes.push({ pattern, handler })
+  target.unroute = async (pattern, handler) => {
+    target.routes = target.routes.filter((entry) => entry.pattern !== pattern || entry.handler !== handler)
+  }
+  return target
+}
+
+function fakePage(opened = []) {
+  return fakeRoutes({ goto: async (url) => opened.push(url), close: async () => {} })
+}
+
 function fakeContext({ pages = [], webSockets = true } = {}) {
-  const routes = []
   const sockets = []
   const opened = []
   const listeners = {}
-  const context = {
-    routes,
+  const context = fakeRoutes({
     sockets,
     opened,
     listeners,
     closed: false,
     pages: () => pages,
-    route: async (pattern, handler) => routes.push({ pattern, handler }),
     on: (event, handler) => {
       listeners[event] = handler
     },
-    newPage: async () => ({ goto: async (url) => opened.push(url), close: async () => {} }),
+    newPage: async () => fakePage(opened),
     close: async () => {
       context.closed = true
     },
-  }
+  })
   if (webSockets) context.routeWebSocket = async (pattern, handler) => sockets.push({ pattern, handler })
   return context
 }
 
 function fakeRoute(url, method = 'GET', answer = '') {
-  const outcome = { aborted: null, passed: false, fulfilled: null }
+  const outcome = { aborted: null, passed: false, fulfilled: null, fetched: false, continued: null }
   const fetch = async () => {
     if (answer instanceof Error) throw answer
+    outcome.fetched = true
     return { text: async () => answer }
   }
+  const request = { url: () => url, method: () => method }
   return {
     outcome,
-    request: () => ({ url: () => url, method: () => method }),
+    request: () => request,
+    continue: async (options = {}) => {
+      outcome.continued = options
+    },
     abort: async (code) => {
       outcome.aborted = code
     },
@@ -80,10 +98,11 @@ async function send(context, path, method = 'GET', answer = '') {
 
 const SERVER_ADDR = { ipAddress: '127.0.0.1', port: 41234 }
 
-function fakeResponse(path, method = 'GET', { status = 200, serverAddr = SERVER_ADDR } = {}) {
+function fakeResponse(path, method = 'GET', { status = 200, serverAddr = SERVER_ADDR, request } = {}) {
   const url = new URL(path, SERVER).href
+  const answered = request ?? { url: () => url, method: () => method }
   return {
-    request: () => ({ url: () => url, method: () => method }),
+    request: () => answered,
     status: () => status,
     serverAddr: async () => serverAddr,
   }
@@ -551,6 +570,92 @@ test('the tripwire marks answers a route fulfilled as mocked', async () => {
   )
 })
 
+/** Runs the handler a check added to `target` (newest first, as Playwright does) on a request for `path`. */
+async function sendToCheck(target, path, method = 'GET') {
+  const route = fakeRoute(new URL(path, SERVER).href, method)
+  const { handler } = target.routes.at(-1)
+  return { route, done: handler(route, route.request()) }
+}
+
+test('a check route cannot fetch or continue a request the guard blocks', async () => {
+  const context = fakeContext()
+  const { aborted } = await guardContext(context, { serverUrl: SERVER })
+  await context.route('**/api/dialogue/status', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: {} })
+  })
+  const status = await sendToCheck(context, '/api/dialogue/status')
+  await assert.rejects(status.done, /refused route\.fetch: content: \/api\/dialogue\/status/)
+  assert.equal(status.route.outcome.fetched, false)
+  assert.equal(status.route.outcome.aborted, 'blockedbyclient')
+  assert.equal(status.route.outcome.fulfilled, null)
+
+  await context.route('**/tn/**', (route) => route.continue())
+  const cover = await sendToCheck(context, '/tn/abc.webp')
+  await cover.done
+  assert.equal(cover.route.outcome.continued, null)
+  assert.equal(cover.route.outcome.aborted, 'blockedbyclient')
+
+  await context.route('**/api/history', (route) => route.continue({ url: `${SERVER}tn/abc.webp` }))
+  const redirected = await sendToCheck(context, '/api/history')
+  await redirected.done
+  assert.equal(redirected.route.outcome.continued, null)
+
+  await context.route('**/api/update', async (route) => route.fulfill({ response: await route.fetch() }))
+  const update = await sendToCheck(context, '/api/update')
+  await update.done
+  assert.equal(update.route.outcome.fetched, true)
+  assert.notEqual(update.route.outcome.fulfilled, null)
+  assert.deepEqual(
+    aborted.map((entry) => entry.reason),
+    ['content: /api/dialogue/status', 'content: /tn/{file}', 'content: /tn/{file}'],
+  )
+})
+
+test('an answer a check handler took from a real response is not counted as mocked', async () => {
+  const context = fakeContext()
+  const { leaked } = await guardContext(context, { serverUrl: SERVER })
+  const fromServer = { status: () => 200 }
+  await context.route('**/api/dialogue/status', (route) => route.fulfill({ response: fromServer }))
+  const status = await sendToCheck(context, '/api/dialogue/status')
+  await status.done
+  await context.route('**/tn/**', (route) => route.fulfill({ body: '' }))
+  const cover = await sendToCheck(context, '/tn/abc.webp')
+  await cover.done
+  for (const { route } of [status, cover]) {
+    const request = route.request()
+    await context.listeners.response(fakeResponse('/', 'GET', { serverAddr: null, request }))
+  }
+  assert.deepEqual(
+    leaked.map((entry) => [entry.reason, entry.mocked]),
+    [
+      ['content: /api/dialogue/status', false],
+      ['content: /tn/{file}', true],
+    ],
+  )
+})
+
+test('check routes on every page are guarded, and unroute still removes them', async () => {
+  const context = fakeContext()
+  const { aborted } = await guardContext(context, { serverUrl: SERVER })
+  const popup = fakePage()
+  context.listeners.page(popup)
+  await popup.route('**/tn/**', (route) => route.continue())
+  await (await sendToCheck(popup, '/tn/abc.webp')).done
+  const page = await openChecked(context, `${SERVER}#/settings`)
+  await page.route('**/img/**', (route) => route.continue())
+  await (await sendToCheck(page, '/img/abc.avif')).done
+  assert.deepEqual(
+    aborted.map((entry) => entry.reason),
+    ['content: /tn/{file}', 'content: /img/{file}'],
+  )
+  const handler = (route) => route.continue()
+  await context.route('**/api/history', handler)
+  assert.equal(context.routes.length, 2)
+  await context.unroute('**/api/history', handler)
+  assert.equal(context.routes.length, 1)
+})
+
 test('an idle Settings page aborts only the expected background requests', async () => {
   const context = fakeContext()
   const { aborted } = await guardContext(context, { serverUrl: SERVER })
@@ -571,6 +676,71 @@ test('an idle Settings page aborts only the expected background requests', async
   )
   assert.deepEqual(unexpectedAborts(aborted, []).length, 3)
   assert.ok(Object.isFrozen(EXPECTED_SETTINGS_ABORTS))
+})
+
+test('summarize counts entries by method and reason and quotes no URL', async () => {
+  const context = fakeContext()
+  const { aborted, leaked } = await guardContext(context, {
+    serverUrl: SERVER,
+    allow: ['content'],
+    galleryId: SECRET_GALLERY,
+  })
+  const placeholder = '777000777'
+  await send(context, `/api/cards?ids=${placeholder}`)
+  await send(context, `/api/cards?ids=${placeholder}5`)
+  await send(context, `/api/gallery/${placeholder}/`)
+  await send(context, `/tn/wide/${OTHER_HASH}.avif`)
+  await send(context, `/api/gallery/${SECRET_GALLERY}`, 'GET', new Error(`failed at /api/gallery/${placeholder}`))
+  await context.listeners.response(fakeResponse(`/api/artists/${placeholder}`))
+  await context.listeners.response(fakeResponse(`/api/artists/${placeholder}`, 'GET', { serverAddr: null }))
+  assert.deepEqual(summarize(aborted), [
+    { method: 'GET', reason: 'content: /api/cards', count: 2 },
+    { method: 'GET', reason: 'unclassified path', count: 1 },
+    { method: 'GET', reason: 'content: /tn/wide/{file}', count: 1 },
+    { method: 'GET', reason: 'detail fetch failed', count: 1 },
+  ])
+  assert.deepEqual(summarize(leaked), [
+    { method: 'GET', reason: 'content: /api/artists/{name}', mocked: false, count: 1 },
+    { method: 'GET', reason: 'content: /api/artists/{name}', mocked: true, count: 1 },
+  ])
+  const quoted = JSON.stringify([summarize(aborted), summarize(leaked)])
+  assert.doesNotMatch(quoted, new RegExp(`${placeholder}|${OTHER_HASH}|${SECRET_GALLERY}|${CHECK_GALLERY_MARK}`))
+  assert.deepEqual(summarize([]), [])
+})
+
+test('expectedAborts names expected aborts by route, never by id', () => {
+  const near = expectedAborts(['GET /api/keywords/{id}/near'])
+  assert.deepEqual(near, [{ method: 'GET', reason: 'content: /api/keywords/{id}/near' }])
+  assert.ok(Object.isFrozen(near) && Object.isFrozen(near[0]))
+  assert.deepEqual(expectedAborts(['GET /api/search', 'POST /api/update/check']), [
+    { method: 'GET', reason: 'search: /api/search' },
+    { method: 'POST', reason: 'action update.check: /api/update/check' },
+  ])
+  assert.deepEqual(expectedAborts(['GET /api/dialogue/status']), EXPECTED_SETTINGS_ABORTS)
+  for (const name of [
+    'GET /api/keywords/12/near',
+    'POST /api/keywords/{id}/near',
+    'GET /api/history',
+    '/api/keywords/{id}/near',
+    'get /api/keywords/{id}/near',
+  ]) {
+    assert.throws(() => expectedAborts([name]), /expected abort/, name)
+  }
+  assert.throws(() => expectedAborts('GET /api/search'), /array/)
+})
+
+test('a gallery check declares the near-works abort by name', async () => {
+  const context = fakeContext()
+  const { aborted } = await guardContext(context, { serverUrl: SERVER, allow: ['content'], galleryId: GALLERY })
+  await send(context, `/api/keywords/${GALLERY}/near`)
+  await send(context, '/api/dialogue/status')
+  await send(context, '/api/keywords/1/near')
+  await send(context, '/api/cards?ids=1')
+  const expected = [...EXPECTED_SETTINGS_ABORTS, ...expectedAborts(['GET /api/keywords/{id}/near'])]
+  assert.deepEqual(
+    unexpectedAborts(aborted, expected).map((entry) => entry.reason),
+    ['content: /api/cards'],
+  )
 })
 
 test('newGuardedContext forces service workers off and guards the context', async () => {
@@ -672,14 +842,15 @@ test('openChecked closes the page and masks the id when navigation fails', async
   const context = fakeContext()
   await guardContext(context, { serverUrl: SERVER, allow: ['content'], galleryId: SECRET_GALLERY })
   let closed = false
-  context.newPage = async () => ({
-    goto: async (url) => {
-      throw new Error(`net::ERR_ABORTED at ${url}`)
-    },
-    close: async () => {
-      closed = true
-    },
-  })
+  context.newPage = async () =>
+    fakeRoutes({
+      goto: async (url) => {
+        throw new Error(`net::ERR_ABORTED at ${url}`)
+      },
+      close: async () => {
+        closed = true
+      },
+    })
   await assert.rejects(openChecked(context, `${SERVER}#/g/${SECRET_GALLERY}`), (error) => {
     assert.doesNotMatch(error.message, /4242/)
     assert.match(error.message, /could not open/)

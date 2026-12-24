@@ -19,7 +19,7 @@ dir, and read its address from the "tsuburu is running at" line.
 ```js
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
-import { newGuardedContext, openChecked, unexpectedAborts } from './guard.mjs'
+import { newGuardedContext, openChecked, summarize, unexpectedAborts } from './guard.mjs'
 
 const browser = await chromium.launch() // headless
 const { context, aborted, leaked } = await newGuardedContext(browser, { serverUrl })
@@ -28,7 +28,8 @@ const page = await openChecked(context, `${serverUrl}#/settings`)
 // ... drive the screen, read UI text ...
 await page.close()
 
-console.log(JSON.stringify({ aborted, leaked }))
+// Counts by method and reason; the lists themselves hold URLs.
+console.log(JSON.stringify({ aborted: summarize(aborted), leaked: summarize(leaked) }))
 // No response reached the server for a blocked route, and no abort is unexpected.
 assert.deepEqual(leaked.filter((entry) => !entry.mocked), [])
 assert.deepEqual(unexpectedAborts(aborted), [])
@@ -60,12 +61,23 @@ await browser.close()
   with stored entries asks for their covers. `EXPECTED_SETTINGS_ABORTS` names
   the background requests the app makes on its own, and
   `unexpectedAborts(aborted)` returns every other entry; use it instead of a
-  hand-written filter, which can hide a fixture's cover request.
+  hand-written filter, which can hide a fixture's cover request. A check that
+  expects more names them by method and route pattern with `expectedAborts`,
+  for example a gallery check under `allow: ['content']`, whose screen always
+  asks for other works near this one:
+  `unexpectedAborts(aborted, [...EXPECTED_SETTINGS_ABORTS, ...expectedAborts(['GET /api/keywords/{id}/near'])])`.
+  A name that is not a blocked method and pattern of `SERVER_ROUTES` throws.
+  A pattern covers that route for every work, so name only what the screen
+  asks on its own.
 - `leaked` lists every response that arrived although the guard would block
   its request, as `{ url, method, status, reason, mocked }`. `mocked: true`
-  means no server answered it (a route fulfilled it, so nothing left the
-  browser); answering a blocked route with a `page.route` fixture is allowed
-  and lands here as mocked. Entries with `mocked: false` must be none. It catches
+  means a route handler answered it from a fixture: the response has no
+  server address, and the handler neither fetched it nor fulfilled it with a
+  real `response`. Answering a blocked route with a `page.route` fixture is
+  allowed and lands here as mocked; a handler the check adds cannot
+  `route.fetch()` or `route.continue()` a blocked request (the guard aborts it
+  and records it in `aborted`, and `fetch` throws). Entries with
+  `mocked: false` must be none. It catches
   a later route handler or service worker traffic that got past the guard
   (not `data:` and `blob:` loads, which are not network requests). A request
   that reached the server but never got a response is not seen.
@@ -74,6 +86,12 @@ await browser.close()
   `galleryId` check never repeat an id they were given. Evidence in reports
   (`aborted`, `leaked`, logs, error text) must not contain the id; keep it out
   of anything the check prints by other means.
+- Only that one id is masked. A recorded URL can carry any other work's id (a
+  fixture's placeholder entry asks `/api/cards?ids=<id>`) or a cover hash, and
+  so can a reason that quotes an unknown path or an error. Reports quote
+  `summarize(aborted)` and `summarize(leaked)`, which count entries by method
+  and reason (and `mocked`) and cut those reasons to their first words, never
+  the lists or their URLs.
 - The guard throws when Playwright has no `context.routeWebSocket`, since
   `context.route` does not see WebSockets.
 
@@ -157,9 +175,13 @@ re-classify the route.
   `page.request`) never pass through `context.route` or the tripwire. Do not
   use them to call any route that is not `local`.
 - A `page.route` handler runs before every context handler, and a
-  `context.route` handler added after the guard runs before it. Either one
-  that fulfills or continues a request bypasses the guard; `leaked` shows
-  both, and marks the fulfilled ones `mocked: true`.
+  `context.route` handler added after the guard runs before it. The guard
+  wraps `route` on the context and on every page, so such a handler cannot
+  `fetch` or `continue` a blocked request, and one that fulfills with a real
+  `response` shows in `leaked` as `mocked: false`. A handler that fulfills a
+  blocked request with a body it got elsewhere (for example from the API
+  client above) is counted as mocked, and `routeWebSocket` handlers the check
+  adds are not wrapped.
 - Fetches the server starts on its own: the update check at start, the warm
   levels (hence `--warm-levels 0`) and an indexing sweep left on in the data
   dir (hence an empty temporary data dir).
@@ -172,5 +194,6 @@ node --test tools/ui-check/*.test.mjs
 
 The test mocks the context and needs no browser. It also reads
 `crates/tsuburu-server/src/lib.rs` and fails when a route is not classified.
-It is not part of the four verification commands in `CLAUDE.md`; run it as a
-quick check whenever this folder or the router changes.
+CI runs it on every push. It is not part of the four verification commands in
+`CLAUDE.md`; run it as a quick check whenever this folder or the router
+changes.

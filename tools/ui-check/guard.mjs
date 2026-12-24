@@ -417,9 +417,7 @@ export const OPENABLE_HASH_ROUTES = Object.freeze(['/settings', '/favorites', '/
  * status (it asks hitomi where text recognition exists); the search screen and
  * the reader hint ask it too.
  */
-export const EXPECTED_SETTINGS_ABORTS = Object.freeze([
-  Object.freeze({ method: 'GET', reason: 'content: /api/dialogue/status' }),
-])
+export const EXPECTED_SETTINGS_ABORTS = expectedAborts(['GET /api/dialogue/status'])
 
 /** Stands in for the check gallery id in everything the guard records or throws. */
 export const CHECK_GALLERY_MARK = '<check-gallery>'
@@ -501,6 +499,13 @@ function opensCheckGallery(target, found, policy) {
   }
 }
 
+/** The reason recorded for a blocked route of this kind; route patterns only, so it carries no id. */
+function ruleReason(kind, path) {
+  if (kind === CONTENT) return `content: ${path}`
+  if (kind === SEARCH) return `search: ${path}`
+  return `action ${kind}: ${path}`
+}
+
 /**
  * Why a request must not go out, or `null` when it may.
  *
@@ -525,11 +530,8 @@ export function blockReason(url, method, server, policy = emptyPolicy()) {
   if (!found) return `unclassified path ${target.pathname}`
   if (kind === null) return `unclassified method ${verb} on ${found.route.path}`
   if (kind === LOCAL) return null
-  if (kind === SEARCH) return policy.grants.has(SEARCH) ? null : `search: ${found.route.path}`
-  if (kind === CONTENT) {
-    return opensCheckGallery(target, found, policy) ? null : `content: ${found.route.path}`
-  }
-  return policy.grants.has(kind) ? null : `action ${kind}: ${found.route.path}`
+  if (kind === CONTENT) return opensCheckGallery(target, found, policy) ? null : ruleReason(kind, found.route.path)
+  return policy.grants.has(kind) ? null : ruleReason(kind, found.route.path)
 }
 
 /**
@@ -547,10 +549,66 @@ export function maskGalleryId(text, galleryId) {
 }
 
 /**
+ * Expected aborts named by route, for {@link unexpectedAborts}: each name is
+ * a method and a route pattern from {@link SERVER_ROUTES}, for example
+ * `'GET /api/keywords/{id}/near'`. A pattern names the route for every work,
+ * so a name never carries an id.
+ *
+ * @param {string[]} names
+ * @returns {readonly { method: string, reason: string }[]}
+ * @throws {Error} for a name that is not a method and route pattern of the
+ *   table, or names a `local` route, which the guard never aborts
+ */
+export function expectedAborts(names) {
+  if (!Array.isArray(names)) throw new Error('expectedAborts takes an array of names')
+  return Object.freeze(
+    names.map((name) => {
+      const [method, path, ...rest] = String(name).split(' ')
+      const route = rest.length === 0 ? SERVER_ROUTES.find((entry) => entry.path === path) : undefined
+      const kind = route?.methods[method]
+      if (kind === undefined || kind === LOCAL) {
+        throw new Error(`not an expected abort: ${JSON.stringify(name)}; name a blocked method and route pattern`)
+      }
+      return Object.freeze({ method, reason: ruleReason(kind, path) })
+    }),
+  )
+}
+
+/** Reasons that quote the request itself, cut to the part that does not. */
+const QUOTING_REASONS = ['unclassified path', 'detail fetch failed']
+
+function quotableReason(reason) {
+  return QUOTING_REASONS.find((prefix) => reason.startsWith(prefix)) ?? reason
+}
+
+/**
+ * Counts `aborted` or `leaked` entries by method and reason (and `mocked`,
+ * for `leaked`), in the order they first appear. A URL can carry another
+ * work's id or a cover hash, and so can the reasons that quote a path or an
+ * error, so the summary keeps neither: quote it in reports, not the lists.
+ *
+ * @param {{ method: string, reason: string, mocked?: boolean }[]} entries
+ * @returns {{ method: string, reason: string, mocked?: boolean, count: number }[]}
+ */
+export function summarize(entries) {
+  const groups = new Map()
+  for (const entry of entries) {
+    const line = { method: entry.method, reason: quotableReason(entry.reason) }
+    if (entry.mocked !== undefined) line.mocked = entry.mocked
+    const key = JSON.stringify(line)
+    const group = groups.get(key) ?? { ...line, count: 0 }
+    group.count += 1
+    groups.set(key, group)
+  }
+  return [...groups.values()]
+}
+
+/**
  * The entries of `aborted` that are not expected background requests.
  *
  * @param {{ method: string, reason: string }[]} aborted the list the guard returned
- * @param {readonly { method: string, reason: string }[]} [expected]
+ * @param {readonly { method: string, reason: string }[]} [expected] the
+ *   default, or for example `[...EXPECTED_SETTINGS_ABORTS, ...expectedAborts(names)]`
  * @returns {object[]}
  */
 export function unexpectedAborts(aborted, expected = EXPECTED_SETTINGS_ABORTS) {
@@ -602,6 +660,71 @@ function errorText(error) {
 }
 
 /**
+ * A route for a handler the check added, whose `fetch` and `continue` obey
+ * the guard. Both send the request on without passing the guard's own
+ * handler, so without this a check's handler could reach any route.
+ * `fulfill` with a `response` marks the request as answered by a server.
+ */
+function checkedRoute(route, rules) {
+  const request = route.request()
+  const refuse = async (options) => {
+    const url = options?.url ?? request.url()
+    const method = options?.method ?? request.method()
+    const reason = blockReason(url, method, rules.server, rules.policy)
+    if (reason === null) return null
+    rules.recordAbort(url, method, reason)
+    await route.abort('blockedbyclient')
+    return reason
+  }
+  const overrides = {
+    fetch: async (options) => {
+      const reason = await refuse(options)
+      if (reason !== null) throw new Error(`the guard refused route.fetch: ${rules.mask(reason)}`)
+      rules.answeredByServer.add(request)
+      return route.fetch(options)
+    },
+    continue: async (options) => {
+      if ((await refuse(options)) === null) await route.continue(options)
+    },
+    fulfill: async (options) => {
+      if (options?.response !== undefined) rules.answeredByServer.add(request)
+      await route.fulfill(options)
+    },
+  }
+  return new Proxy(route, {
+    get(target, name) {
+      if (Object.hasOwn(overrides, name)) return overrides[name]
+      const value = Reflect.get(target, name)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
+/**
+ * Makes every handler later added with `target.route` (a context or a page)
+ * get a {@link checkedRoute}. Playwright runs the newest handler first, so a
+ * check's handler always runs before the guard's.
+ */
+function guardLaterRoutes(target, rules) {
+  if (rules.targets.has(target)) return
+  rules.targets.add(target)
+  const route = target.route.bind(target)
+  const unroute = target.unroute.bind(target)
+  const wrappers = new WeakMap()
+  const wrap = (handler) => {
+    if (!wrappers.has(handler)) {
+      wrappers.set(handler, (routed, request) => handler(checkedRoute(routed, rules), request))
+    }
+    return wrappers.get(handler)
+  }
+  target.route = (url, handler, options) => route(url, wrap(handler), options)
+  target.unroute = (url, handler) => {
+    if (handler === undefined) return unroute(url)
+    return unroute(url, wrappers.get(handler) ?? handler)
+  }
+}
+
+/**
  * Installs the guard on a Playwright `BrowserContext` before any page opens.
  * Prefer {@link newGuardedContext}, which also blocks service workers.
  *
@@ -613,8 +736,10 @@ function errorText(error) {
  *   names from {@link ACTIONS}.
  * @returns {Promise<{ aborted: object[], leaked: object[] }>} live lists of
  *   blocked requests and of responses that arrived although the guard would
- *   block them (`mocked: true` when no server answered them); a check asserts
- *   both. The check gallery id is masked in both.
+ *   block them (`mocked: true` when a route handler answered from a fixture,
+ *   without a real response); a check asserts both. The check gallery id is
+ *   masked in both. Handlers the check adds later with `route` on the context
+ *   or a page cannot `fetch` or `continue` a blocked request.
  * @throws {Error} if the context already has a page or was guarded before,
  *   Playwright has no `routeWebSocket`, `serverUrl` is not an http(s) URL, or
  *   `allow` names something unknown
@@ -633,6 +758,7 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId }
   const aborted = []
   const leaked = []
   const recordAbort = (url, method, reason) => aborted.push({ url: mask(url), method, reason: mask(reason) })
+  const rules = { server, policy, mask, recordAbort, answeredByServer: new WeakSet(), targets: new WeakSet() }
 
   await context.route('**/*', async (route) => {
     const request = route.request()
@@ -679,15 +805,19 @@ export async function guardContext(context, { serverUrl, allow = [], galleryId }
     if (reason === null) return
     const entry = { url: mask(url), method: request.method(), status: response.status(), reason: mask(reason) }
     try {
-      // A response a route fulfilled has no server address: nothing left the browser.
-      entry.mocked = (await response.serverAddr()) === null
+      // A response a route fulfilled has no server address. That proves only
+      // that a handler answered, so a handler that took a real response
+      // (checkedRoute marks those) does not count.
+      entry.mocked = !rules.answeredByServer.has(request) && (await response.serverAddr()) === null
     } catch (error) {
       entry.mocked = false
       entry.note = mask(`server address unreadable: ${errorText(error)}`)
     }
     leaked.push(entry)
   })
-  guarded.set(context, { server, policy })
+  guardLaterRoutes(context, rules)
+  context.on('page', (page) => guardLaterRoutes(page, rules))
+  guarded.set(context, { server, policy, rules })
   return { aborted, leaked }
 }
 
@@ -777,6 +907,7 @@ export async function openChecked(context, url) {
     throw new Error(`openChecked refuses this screen: only ${screens} may be opened`)
   }
   const page = await context.newPage()
+  guardLaterRoutes(page, record.rules)
   try {
     await page.goto(url)
   } catch (error) {
