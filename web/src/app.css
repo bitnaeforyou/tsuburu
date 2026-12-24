@@ -203,18 +203,20 @@ body {
   word-break: keep-all;
 }
 
-/* A work's title and lines carry the work's own `lang`, and break the way
-   that language is written whatever the interface is in: Korean at spaces,
-   the rest by their own rules. Japanese and Chinese have no spaces, so
+/* Work content (titles, recognised lines, keywords) carries the `lang` of
+   the script it is written in, or else of the work, and breaks the way that
+   language is written whatever the interface is in: Korean at spaces, the
+   rest by their own rules. Japanese and Chinese have no spaces, so
    `keep-all` would make a whole title one word. Latin breaks at spaces
-   either way. */
-:where([lang]:lang(ko)) {
+   either way. Scoped to `.content-lang` so other `lang` marks (the root, the
+   English failure detail in Settings) keep what they inherit. */
+:where(.content-lang[lang]:lang(ko)) {
   word-break: keep-all;
 }
-:where([lang]:not(:lang(ko))) {
+:where(.content-lang[lang]:not(:lang(ko))) {
   word-break: normal;
 }
-:where([lang]:lang(ja)) {
+:where(.content-lang[lang]:lang(ja)) {
   line-break: strict;
 }
 

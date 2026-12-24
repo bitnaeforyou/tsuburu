@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from '../lib/api'
-  import { number, t } from '../lib/i18n.svelte'
+  import { contentTag, number, t } from '../lib/i18n.svelte'
   import AppHeader from '../lib/AppHeader.svelte'
   import Card from '../lib/Card.svelte'
   import Grid from '../lib/Grid.svelte'
@@ -41,7 +41,7 @@
 <AppHeader active="search" />
 
 <main>
-  <h1>{word}</h1>
+  <h1 class="content-lang" lang={contentTag(word)}>{word}</h1>
   <p class="muted">{t('keyword.about')}</p>
 
   {#if error}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as api from '../lib/api'
-  import { MESSAGES, kindName, t, type Key, number } from '../lib/i18n.svelte'
+  import { MESSAGES, contentTag, kindName, t, type Key, number } from '../lib/i18n.svelte'
   import AppHeader from '../lib/AppHeader.svelte'
   import LocalePicker from '../lib/LocalePicker.svelte'
   import CorpusOffer from '../lib/CorpusOffer.svelte'
@@ -726,9 +726,9 @@
       {#if running}
         <p class="muted small">
           {#if running.running && running.current}
-            {t('dialogue.indexingNow', { id: running.current })}{running.current_title
-              ? ` — ${running.current_title}`
-              : ''}
+            {t('dialogue.indexingNow', { id: running.current })}{#if running.current_title}
+              — <span class="content-lang" lang={contentTag(running.current_title)}>{running.current_title}</span>
+            {/if}
             · {t('dialogue.rate', { rate: running.pages_per_second.toFixed(1) })}
             · {t('dialogue.thisSession', { n: running.galleries_this_session })}
           {:else if settings?.enabled}

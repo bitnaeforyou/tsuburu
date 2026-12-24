@@ -173,7 +173,7 @@ function innermostRules(css: string) {
 // Korean, may have it there.
 const KEEP_ALL_IN_JAPANESE = [
   ':where(:root:lang(ja)) :where(button, .whole-words)',
-  ':where([lang]:lang(ko))',
+  ':where(.content-lang[lang]:lang(ko))',
 ]
 
 describe('the stylesheet', () => {
@@ -206,10 +206,11 @@ describe('line breaking, as computed', () => {
       <span class="confirm whole-words">確認の文</span>
       <button>ボタンの名前</button>
       <label class="check"><input type="checkbox" />長い説明の文</label>
-      <h2 class="content" lang="ko">친구에게 고백하는 이야기</h2>
-      <h2 class="content" lang="ja">友達に告白する話</h2>
-      <h2 class="content" lang="en">A placeholder title</h2>
-      <button><span class="content" lang="ja">ボタンの中の題</span></button>`
+      <h2 class="content-lang" lang="ko">친구에게 고백하는 이야기</h2>
+      <h2 class="content-lang" lang="ja">友達に告白する話</h2>
+      <h2 class="content-lang" lang="en">A placeholder title</h2>
+      <button><span class="content-lang" lang="ja">ボタンの中の題</span></button>
+      <p class="detail" lang="en">실패한 폴더 이름</p>`
   })
 
   afterEach(() => {
@@ -242,7 +243,7 @@ describe('line breaking, as computed', () => {
   })
 
   const content = (lang: string | null) =>
-    [...document.querySelectorAll('h2.content')].find((element) => element.getAttribute('lang') === lang) ??
+    [...document.querySelectorAll('h2.content-lang')].find((element) => element.getAttribute('lang') === lang) ??
     null
 
   // Content says its own language, so it breaks the same under every
@@ -258,9 +259,17 @@ describe('line breaking, as computed', () => {
       const japanese = content('ja')
       expect(wordBreak(japanese)).toBe('normal')
       expect(japanese && getComputedStyle(japanese).lineBreak).toBe('strict')
-      const inButton = document.querySelector('button .content')
+      const inButton = document.querySelector('button .content-lang')
       expect(wordBreak(inButton)).toBe('normal')
       expect(inButton && getComputedStyle(inButton).lineBreak).toBe('strict')
+    })
+
+    // Only work content is broken by its own language; any other `lang`
+    // mark, such as the English failure detail in Settings, inherits.
+    test(`leaves a lang mark that is not content to the interface under the ${locale} interface`, () => {
+      i18n.set(locale)
+      expect(wordBreak(document.querySelector('p.detail'))).toBe(wordBreak(document.body))
+      expect(getComputedStyle(document.documentElement).wordBreak).toBe('normal')
     })
 
     test(`leaves English content to break at spaces under the ${locale} interface`, () => {

@@ -161,6 +161,13 @@ const LANGUAGE_TAGS: Record<string, string> = {
   vietnamese: 'vi',
 }
 
+/// Whether a table has this key itself, so a name such as `constructor`
+/// cannot reach the prototype and come back as a function. Not
+/// `Object.hasOwn`: the iOS shell still supports iOS 14, whose WebKit lacks it.
+function hasOwnKey(table: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(table, key)
+}
+
 const languageNames = perLocale(
   (locale) => new Intl.DisplayNames([locale], { type: 'language', fallback: 'none' }),
 )
@@ -182,9 +189,9 @@ function platformLanguageName(tag: string): string | undefined {
 /// English: the catalogue says the filter languages, the platform the rest,
 /// and one neither knows is shown as hitomi writes it.
 export function languageName(language: string): string {
-  const key = `lang.${language}` as Key
-  if (key in MESSAGES) return t(key)
-  const tag = LANGUAGE_TAGS[language]
+  const key = `lang.${language.toLowerCase()}` as Key
+  if (hasOwnKey(MESSAGES, key)) return t(key)
+  const tag = languageTag(language)
   return (tag && platformLanguageName(tag)) || language
 }
 
@@ -193,7 +200,28 @@ export function languageName(language: string): string {
 /// interface's. Nothing for a language hitomi did not name or this table
 /// does not know: the text then inherits the interface language, as before.
 export function languageTag(language: string | null | undefined): string | undefined {
-  return language ? LANGUAGE_TAGS[language] : undefined
+  if (!language) return undefined
+  const key = language.toLowerCase()
+  return hasOwnKey(LANGUAGE_TAGS, key) ? LANGUAGE_TAGS[key] : undefined
+}
+
+const HANGUL = /\p{Script=Hangul}/u
+const KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u
+
+/// The tag a piece of work content is marked with: the script it is written
+/// in first, the work's language second. A work's language says what it was
+/// translated into, not what each string holds; a Korean work can carry a
+/// Japanese title and a second title in Hangul. Hangul and kana each belong
+/// to one language, so they decide; Han and Latin say nothing on their own,
+/// so the work's language does. Nothing when neither says, and the text then
+/// inherits the interface language.
+export function contentTag(
+  text: string | null | undefined,
+  language?: string | null,
+): string | undefined {
+  if (text && HANGUL.test(text)) return 'ko'
+  if (text && KANA.test(text)) return 'ja'
+  return languageTag(language)
 }
 
 /// A word as `female:glasses` or `artist:someone`, with the namespace said

@@ -44,6 +44,8 @@ const modelSwitch = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise((
 const packSave = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
 const handingOver = vi.hoisted(() => vi.fn((_names: string[]): Promise<unknown> => new Promise(() => {})))
 const shardFiles = vi.hoisted(() => ({ names: [] as string[] }))
+/// Stands in for `GET /api/dialogue/status`; `null` leaves it unanswered.
+const indexing = vi.hoisted(() => ({ status: null as Record<string, unknown> | null }))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
@@ -96,6 +98,7 @@ vi.mock('../lib/api', async (original) => {
           })
         : new Promise(() => {}),
     handOverShards: (names: string[]) => handingOver(names),
+    dialogueStatus: () => (indexing.status ? Promise.resolve(indexing.status) : new Promise(() => {})),
   }
 })
 
@@ -542,5 +545,37 @@ describe('the other Settings controls say why they failed', () => {
     expect(alert.textContent).toBe(t('error.storage'))
     expect(toggle.getAttribute('aria-describedby')).toBe(alert.id)
     updating.state = null
+  })
+})
+
+// The title is a work's own text inside an interface sentence, so it says
+// its script: a Korean title under the Japanese interface breaks at spaces.
+describe('the work being indexed', () => {
+  test.each([
+    { title: '친구에게 고백하는 이야기', tag: 'ko' },
+    { title: 'プレースホルダーの題', tag: 'ja' },
+    { title: 'A placeholder title', tag: null },
+  ])('marks a title in $tag', async ({ title, tag }) => {
+    indexing.status = {
+      supported: true,
+      recognition: true,
+      status: {
+        running: true,
+        current: 1,
+        current_title: title,
+        pages_per_second: 1,
+        last_error: null,
+        galleries_this_session: 0,
+      },
+    }
+    try {
+      const screen = render(Settings)
+      await settle()
+      const said = screen.getByText(title)
+      expect(said.classList.contains('content-lang')).toBe(true)
+      expect(said.getAttribute('lang')).toBe(tag)
+    } finally {
+      indexing.status = null
+    }
   })
 })
