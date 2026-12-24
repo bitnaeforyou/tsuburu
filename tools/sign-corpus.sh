@@ -322,12 +322,14 @@ in_git_checkout() {
 
 # Stops if there is no anchor while the git history of this checkout holds
 # one: a checkout cut before the anchor was committed would otherwise look
-# like a corpus that was never signed.
+# like a corpus that was never signed. --full-history, because a path-limited
+# walk otherwise follows only one parent of a merge, and so never reaches the
+# side parent where `git stash -u` keeps untracked files.
 check_anchor_history() {
   local found
   [ "$has_anchor" -eq 0 ] || return 0
   in_git_checkout || return 0
-  found="$(git -C "$root" rev-list -n 1 --all -- "tools/corpus/$SUMS")" \
+  found="$(git -C "$root" rev-list --full-history -n 1 --all -- "tools/corpus/$SUMS")" \
     || die "could not read the git history of $root."
   [ -z "$found" ] \
     || die "the git history of $root records a signed list in tools/corpus (commit ${found:0:12}), but its working tree has none; run this from a checkout that carries tools/corpus, such as an up-to-date main."

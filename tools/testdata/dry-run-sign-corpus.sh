@@ -913,6 +913,23 @@ case_run "anchor restored from git: check-anchor passes" 0 \
   'no_gh_calls && grep -q "records a signed list of 3 shards" "$root/out"' checkout_sign_corpus check-anchor
 rm -rf "$checkout"
 
+# An anchor that was never committed, only put aside with `git stash -u`: the
+# stash keeps untracked files in a side parent, which the history check must
+# walk too.
+stashed="$root/stashed"
+copy_checkout "$stashed"
+git -C "$stashed" -c init.defaultBranch=main init -q
+git -C "$stashed" add -A
+git -C "$stashed" commit -q -m "chore: the checkout"
+put_signed_anchor "$(expected_list "$A" "$B")
+" "$stashed"
+git -C "$stashed" stash push -q -u -m dry-run
+: > "$STUB/calls.log"
+case_run "anchor only in a git stash, none in the working tree: check-anchor stops" 1 \
+  '[ ! -e "$stashed/tools/corpus/SHA256SUMS" ] && no_gh_calls && grep -q "git history of $stashed records a signed list in tools/corpus" "$root/out"' \
+  "$stashed/tools/sign-corpus.sh" check-anchor
+rm -rf "$stashed"
+
 real_corpus_after="$(real_corpus_state)"
 echo
 if [ "$real_corpus_after" = "$real_corpus_before" ]; then
