@@ -1225,9 +1225,12 @@ pub async fn forget_read(
         // written leaves everything in place.
         exported::withdraw_all(&held, &store)?;
         let removed = store.forget_read()?;
-        let removal = dir.map(|dir| exported::remove_all(&held, &store, &dir));
-        exported::forget_set_aside(&held, &store)?;
-        removal.transpose().map_err(|err| files_left(&err))?;
+        let removal = dir.map(|dir| exported::remove_all(&held, &store, &dir)).transpose();
+        let set_aside = exported::forget_set_aside(&held, &store);
+        // Files left are named before a failed settings write: the answer
+        // that they are still there also says the lines are deleted.
+        removal.map_err(|err| files_left(&err))?;
+        set_aside?;
         Ok(removed)
     })
     .await
