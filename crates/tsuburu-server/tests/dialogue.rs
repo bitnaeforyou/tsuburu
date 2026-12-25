@@ -2825,15 +2825,15 @@ async fn listing(app: &axum::Router) -> (Vec<String>, u64, u64) {
     (names.collect(), listed["removed"].as_u64().unwrap(), listed["withdrawn"].as_u64().unwrap())
 }
 
-/// Asserts that `names` are gone from the folder and that no route hands
-/// them out: not the list, not a download, not a hand-over (refused before
-/// the platform is asked).
+/// Asserts that no route hands `names` out (not the list, not a download,
+/// not a hand-over, refused before the platform is asked) and that they are
+/// gone from the folder once the list has been drawn.
 async fn handed_out_by_no_route(app: &axum::Router, shards: &std::path::Path, names: &[String]) {
-    let there = names_in(shards);
-    assert!(names.iter().all(|name| !there.contains(name)), "still in the folder: {there:?}");
     let (offered, _, stuck) = listing(app).await;
     assert!(offered.is_empty(), "still offered: {offered:?}");
     assert_eq!(stuck, 0);
+    let there = names_in(shards);
+    assert!(names.iter().all(|name| !there.contains(name)), "still in the folder: {there:?}");
     for name in names {
         let (status, _) =
             call(app.clone(), "GET", &format!("/api/dialogue/shards/{name}"), None).await;
