@@ -43,9 +43,9 @@ $ xcrun simctl launch booted la.tsuburu.tsuburu
 `npx tauri ios dev` does the same thing with a live reload attached.
 
 There is no recognition on iOS today, as on Android: `platform_ocr` uses
-Vision only on macOS, and the iPhone falls through to the tesseract backend,
-which finds no `tesseract` to run. Searching the published dialogue corpus
-still works.
+Vision only on macOS, and a phone build has no tesseract backend at all,
+because that backend works by starting programs and a phone build starts
+none. Searching the published dialogue corpus still works.
 
 A build for a device rather than a simulator needs a signing identity, which
 is an Apple developer account and not something this repository carries.
