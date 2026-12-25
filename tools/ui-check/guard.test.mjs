@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -38,11 +48,20 @@ const OTHER_HASH = 'c'.repeat(64)
 /**
  * A copy of guard.mjs beside a temporary `.agent-data/check-gallery.txt` that
  * holds `id`, so the content pass can be tested without the real check file.
- * The copy's writability probe is a stub that answers `writable`, so the
- * refusal does not depend on the uid (root can write a mode-444 file). Contexts
- * must be guarded and opened with the same copy.
+ * With `writable`, the real probe sits beside the copy: the freshly written
+ * check file is writable for its owner and for root, so the refusal runs the
+ * real probe on the path the guard passes, whatever the uid. Otherwise a stub
+ * answers read-only (root can write a mode-444 file), and throws for any other
+ * path, so a guard that probes the wrong file fails here. Contexts must be
+ * guarded and opened with the same copy.
  */
 const temporaryCheckouts = []
+const READ_ONLY_PROBE = `export function canWrite(file) {
+  const path = typeof file === 'string' ? file : file.pathname
+  if (!path.endsWith('/.agent-data/check-gallery.txt')) throw new Error('probed ' + path)
+  return false
+}
+`
 async function guardWithCheckFile(id = GALLERY, { writable = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tsuburu-guard-'))
   temporaryCheckouts.push(root)
@@ -50,7 +69,11 @@ async function guardWithCheckFile(id = GALLERY, { writable = false } = {}) {
   mkdirSync(tools, { recursive: true })
   mkdirSync(join(root, '.agent-data'))
   copyFileSync(new URL('./guard.mjs', import.meta.url), join(tools, 'guard.mjs'))
-  writeFileSync(join(tools, 'check-file-access.mjs'), `export function canWrite() { return ${writable} }\n`)
+  if (writable) {
+    copyFileSync(new URL('./check-file-access.mjs', import.meta.url), join(tools, 'check-file-access.mjs'))
+  } else {
+    writeFileSync(join(tools, 'check-file-access.mjs'), READ_ONLY_PROBE)
+  }
   if (id !== null) writeFileSync(join(root, '.agent-data', 'check-gallery.txt'), `${id}\n`)
   return import(pathToFileURL(join(tools, 'guard.mjs')).href)
 }
@@ -711,9 +734,18 @@ test('the real writability probe answers what this process can do', () => {
   const file = join(root, 'check-gallery.txt')
   writeFileSync(file, `${GALLERY}\n`)
   assert.equal(canWrite(file), true)
+  assert.equal(canWrite(pathToFileURL(file)), true)
   chmodSync(file, 0o444)
-  // Root can still rewrite a file without write bits; only a read-only mount stops it.
-  assert.equal(canWrite(file), process.getuid?.() === 0)
+  // Root with its default capabilities can still rewrite a file without write
+  // bits, and root without them cannot, so the answer is compared with the act.
+  let opened = true
+  try {
+    closeSync(openSync(file, 'r+'))
+  } catch {
+    opened = false
+  }
+  assert.equal(canWrite(file), opened)
+  assert.equal(canWrite(pathToFileURL(file)), opened)
   assert.throws(() => canWrite(join(root, 'missing.txt')), (error) => {
     assert.match(error.message, /cannot tell whether .* is read-only \(ENOENT\)/)
     assert.ok(!error.message.includes(root))
