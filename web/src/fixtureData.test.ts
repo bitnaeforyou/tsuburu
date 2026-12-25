@@ -11,8 +11,12 @@ import { expect, test } from 'vitest'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SCANNED_TREES = ['crates', join('mobile', 'src-tauri', 'src'), join('web', 'src')]
-/// The old plans and specs quote test code, and the mirror publishes them.
+/// The old plans and specs quote test code. The mirror drops them now, but a
+/// private checkout still has them and older mirror tags still carry them.
 const SCANNED_DOCS = join('docs', 'superpowers')
+/// What the Mirror workflow leaves out of the public tree, where CI also runs
+/// this file.
+const MIRROR_HIDDEN_LIST = join(ROOT, '.github', 'mirror-hidden-paths')
 const SKIPPED_DIRS = new Set(['target', 'node_modules', 'dist', 'gen'])
 
 /// `#[cfg(test)]` or `#[cfg(all(test, …))]`, and the attributes and
@@ -47,6 +51,35 @@ function capturedLookingHashes(text: string): string[] {
   return [...text.matchAll(SHA256_HEX)]
     .map((found) => found[0])
     .filter((hash) => !isMadeUp(hash) && !PUBLIC_VECTORS.has(hash))
+}
+
+/// The paths `.github/mirror-hidden-paths` names, read the way the Mirror
+/// workflow reads it: one literal path per line, blank lines and lines
+/// starting with `#` skipped.
+function mirrorHiddenPaths(list: string): string[] {
+  return list.split('\n').filter((line) => line !== '' && !line.startsWith('#'))
+}
+
+/// Whether the mirror drops `path` (relative to the root, `/`-separated): a
+/// listed path matches itself and everything under it, with or without its
+/// trailing slash, as `git filter-repo --paths-from-file` matches it.
+function isMirrorHidden(path: string, hidden: string[]): boolean {
+  return hidden.some((line) => {
+    const listed = line.replace(/\/$/, '')
+    return path === listed || path.startsWith(`${listed}/`)
+  })
+}
+
+/// The scan roots to walk. A root missing from this tree is passed over only
+/// when the mirror drops it, which is what a mirror checkout looks like;
+/// any other missing root is a scan that silently shrank, so it fails.
+function rootsToScan(roots: string[], hidden: string[], exists: (root: string) => boolean): string[] {
+  return roots.filter((root) => {
+    if (exists(root)) return true
+    const path = root.split(sep).join('/')
+    if (isMirrorHidden(path, hidden)) return false
+    throw new Error(`${path} is missing and .github/mirror-hidden-paths does not list it`)
+  })
 }
 
 function filesUnder(dir: string): string[] {
@@ -91,7 +124,12 @@ function outOfLineTestModules(path: string, source: string): string[] {
     .filter((candidate): candidate is string => candidate !== undefined)
 }
 
-const scannedPaths = [...SCANNED_TREES, SCANNED_DOCS].flatMap((tree) => filesUnder(join(ROOT, tree)))
+const scannedRoots = rootsToScan(
+  [...SCANNED_TREES, SCANNED_DOCS],
+  mirrorHiddenPaths(readFileSync(MIRROR_HIDDEN_LIST, 'utf8')),
+  (root) => existsSync(join(ROOT, root)),
+)
+const scannedPaths = scannedRoots.flatMap((tree) => filesUnder(join(ROOT, tree)))
 const rustSources = scannedPaths
   .filter((path) => path.endsWith('.rs'))
   .map((path) => ({ path, source: readFileSync(path, 'utf8') }))
@@ -104,7 +142,37 @@ test('the scan reaches the captured-format fixture and the Rust test modules', (
   const files = scanned.map((entry) => entry.file.split(sep).join('/'))
   expect(files).toContain('crates/tsuburu-hitomi/tests/fixtures/gallery.js')
   expect(files).toContain('crates/tsuburu/src/main.rs')
+})
+
+test.skipIf(!scannedRoots.includes(SCANNED_DOCS))('the scan reaches the old plans and specs where they exist', () => {
+  const files = scanned.map((entry) => entry.file.split(sep).join('/'))
   expect(files).toContain('docs/superpowers/plans/2026-09-05-search-core-and-viewer.md')
+})
+
+test('the hidden-path list is read like the Mirror workflow reads it', () => {
+  const list = ['# a comment', '', 'CLAUDE.md', '.claude/', '#docs/plans/', 'docs/superpowers/'].join('\n')
+  expect(mirrorHiddenPaths(`${list}\n`)).toEqual(['CLAUDE.md', '.claude/', 'docs/superpowers/'])
+  expect(mirrorHiddenPaths(list)).toEqual(['CLAUDE.md', '.claude/', 'docs/superpowers/'])
+  expect(mirrorHiddenPaths(readFileSync(MIRROR_HIDDEN_LIST, 'utf8'))).toContain('docs/superpowers/')
+})
+
+test('a missing scan root is passed over only when the mirror drops it', () => {
+  const hidden = ['docs/superpowers/', 'paseo.json']
+  const docs = join('docs', 'superpowers')
+  const present = new Set(['crates', join('docs', 'plans')])
+  const exists = (root: string) => present.has(root)
+  expect(rootsToScan(['crates', docs], hidden, exists)).toEqual(['crates'])
+  expect(rootsToScan([join(docs, 'plans')], hidden, exists)).toEqual([])
+  expect(() => rootsToScan([join('docs', 'gone')], hidden, exists)).toThrow(
+    'docs/gone is missing and .github/mirror-hidden-paths does not list it',
+  )
+  expect(() => rootsToScan(['docs'], hidden, exists)).toThrow('docs is missing')
+  expect(() => rootsToScan([join('docs', 'superpowers-old')], hidden, exists)).toThrow('is missing')
+})
+
+test('a present scan root is scanned, listed or not', () => {
+  const docs = join('docs', 'superpowers')
+  expect(rootsToScan(['crates', docs], ['docs/superpowers/'], () => true)).toEqual(['crates', docs])
 })
 
 test('the Rust test region starts at the test module, not at an earlier test-only item', () => {
