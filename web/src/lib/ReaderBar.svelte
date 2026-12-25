@@ -263,10 +263,6 @@
     border-start-end-radius: var(--radius);
     border-end-end-radius: var(--radius);
   }
-  /* Pressed, not merely blue: colour on its own is the one cue somebody who
-     does not separate these hues has nothing of. The rest of the project's
-     toggles swap a symbol or a label; this one has neither to swap, so the
-     surface says it instead. */
   /* Set by `keepMarking` once the choices go to a second row (Japanese at
      180-200% text zoom on a phone), where joined edges and end corners
      would no longer line up: each choice stands on its own instead. */
@@ -277,6 +273,10 @@
     margin-inline-start: 0;
     border-radius: var(--radius);
   }
+  /* Pressed, not merely blue: colour on its own is the one cue somebody who
+     does not separate these hues has nothing of. The rest of the project's
+     toggles swap a symbol or a label; this one has neither to swap, so the
+     surface says it instead. */
   .group button.on {
     color: var(--accent);
     border-color: var(--accent);

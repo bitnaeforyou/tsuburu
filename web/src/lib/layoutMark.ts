@@ -26,9 +26,20 @@ export function mark(target: HTMLElement, className: string, needs: () => boolea
 }
 
 /**
- * Runs `mark` now and whenever one of `watched` changes size: a new width, a
- * longer text or a larger text size. Returns the function that stops
- * watching. Without `ResizeObserver` it does nothing.
+ * Runs `mark` on the observer's first delivery (the next frame, before paint,
+ * and only for an element that is drawn) and whenever one of `watched`
+ * changes size: a new width, a longer text or a larger text size. Returns the
+ * function that stops watching. Without `ResizeObserver` it does nothing.
+ *
+ * `target` needs a static `class` attribute: a dynamic `class={…}` on it would
+ * rewrite `className` and drop the mark until the next resize.
+ *
+ * The mark can resize a box that is watched (the counter it tightens, or the
+ * row it gives a gap), so some browsers fire a window `error` event reading
+ * "ResizeObserver loop completed with undelivered notifications". It is
+ * benign: the mark lands before paint and the next delivery agrees with it.
+ * A global error reporter should drop that message. Deferring the mark to the
+ * next frame would avoid the event but paint one wrong frame.
  */
 export function keepMarking(
   watched: HTMLElement[],
