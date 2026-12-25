@@ -9,8 +9,8 @@
 #   tools/mirror-tree.sh <out-dir>
 #
 # <out-dir> must be absent or empty. The list is read from HEAD, the way the
-# Mirror workflow reads it from its checkout: one literal path per line, blank
-# lines and lines starting with '#' skipped.
+# Mirror workflow reads it from its checkout: a regular file, one literal path
+# per line, blank lines and lines starting with '#' skipped.
 set -euo pipefail
 
 usage() {
@@ -25,7 +25,13 @@ list=.github/mirror-hidden-paths
 
 # The list is checked before anything is written, so a refused, missing or
 # empty list leaves <out-dir> as it was and no unfiltered tree behind.
-[ "$(git -C "$root" cat-file -t "HEAD:$list" 2> /dev/null)" = blob ] || { echo "HEAD has no $list" >&2; exit 1; }
+# A link is refused: `git show` would print its target text as the list, while
+# the Mirror workflow reads the file the link points to.
+case "$(git -C "$root" ls-tree HEAD -- "$list")" in
+  '') echo "HEAD has no $list" >&2; exit 1 ;;
+  '100644 blob '*) ;;
+  *) echo "HEAD has no $list as a regular file" >&2; exit 1 ;;
+esac
 list_text="$(git -C "$root" show "HEAD:$list")"
 hidden=()
 while IFS= read -r line || [ -n "$line" ]; do
