@@ -2,7 +2,8 @@
 # Tests tools/mirror-tree.sh: on a scratch repository that holds every kind of
 # hidden path, and on this checkout's HEAD, the listed paths and the folders
 # they leave empty are gone and every other tracked file is there; a target
-# that is not empty and a line the Mirror workflow refuses are refused.
+# that is not an empty folder is refused, and a line the Mirror workflow
+# refuses, or a missing or empty list, is refused before the target is written.
 #
 #   tools/testdata/test-mirror-tree.sh
 #
@@ -113,26 +114,53 @@ else
 fi
 
 echo file > "$root/a-file"
-if "$scratch/tools/mirror-tree.sh" "$root/a-file" 2> /dev/null; then
+if "$scratch/tools/mirror-tree.sh" "$root/a-file" 2> "$root/err"; then
   fail "a file as target is refused"
-else
+elif grep -q "is not a directory" "$root/err"; then
   pass "a file as target is refused"
+else
+  fail "a file as target is refused"
 fi
+
+ln -s "$root/empty-link-target" "$root/a-link"
+mkdir "$root/empty-link-target"
+if "$scratch/tools/mirror-tree.sh" "$root/a-link" 2> "$root/err"; then
+  fail "a symbolic link as target is refused"
+elif grep -q "is not a directory" "$root/err" && [ -z "$(ls -A "$root/empty-link-target")" ]; then
+  pass "a symbolic link as target is refused"
+else
+  fail "a symbolic link as target is refused"
+fi
+
+# A refused, missing or empty list stops the script before it writes the
+# target, so no unfiltered tree is left behind.
+refused_and_nothing_written() {
+  local name="$1" message="$2"
+  if "$scratch/tools/mirror-tree.sh" "$root/refused" 2> "$root/err"; then
+    fail "$name"
+  elif grep -q "$message" "$root/err" && [ ! -e "$root/refused" ]; then
+    pass "$name"
+  else
+    fail "$name"
+  fi
+  rm -rf "$root/refused"
+}
 
 # A line that could climb out of the target, and the patterns and renames the
 # Mirror workflow refuses, stop the script.
 for bad in 'docs/../tools/' 'glob:docs/*' 'regex:^docs/' 'literal:docs/plans' 'docs/plans/==>notes/'; do
   printf '%s\n%s\n' "$base_list" "$bad" > "$scratch/.github/mirror-hidden-paths"
   scratch_git commit -q -am "chore: a refused line"
-  if "$scratch/tools/mirror-tree.sh" "$root/refused" 2> "$root/err"; then
-    fail "the line $bad is refused"
-  elif grep -q "refused line" "$root/err"; then
-    pass "the line $bad is refused"
-  else
-    fail "the line $bad is refused"
-  fi
-  rm -rf "$root/refused"
+  refused_and_nothing_written "the line $bad is refused" "refused line"
 done
+
+printf '# only comments\n\n' > "$scratch/.github/mirror-hidden-paths"
+scratch_git commit -q -am "chore: an empty list"
+refused_and_nothing_written "an empty list is refused" "lists nothing"
+
+scratch_git rm -q .github/mirror-hidden-paths
+scratch_git commit -q -m "chore: no list"
+refused_and_nothing_written "a missing list is refused" "has no"
 
 "$checkout/tools/mirror-tree.sh" "$root/checkout-out" > /dev/null
 check_tree "$checkout" "$root/checkout-out" "this checkout: hidden paths gone, the rest there"

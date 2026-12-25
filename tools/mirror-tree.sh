@@ -23,17 +23,10 @@ out="$1"
 root="$(cd "$(dirname "$0")/.." && git rev-parse --show-toplevel)"
 list=.github/mirror-hidden-paths
 
-if [ -e "$out" ] || [ -L "$out" ]; then
-  [ -d "$out" ] && [ ! -L "$out" ] || { echo "$out exists and is not a directory" >&2; exit 1; }
-  [ -z "$(ls -A -- "$out")" ] || { echo "$out is not empty" >&2; exit 1; }
-else
-  mkdir -p -- "$out"
-fi
-out="$(CDPATH= cd -- "$out" && pwd)"
-
-git -C "$root" archive --format=tar HEAD | tar -x -f - -C "$out"
-
-[ -f "$out/$list" ] || { echo "HEAD has no $list" >&2; exit 1; }
+# The list is checked before anything is written, so a refused, missing or
+# empty list leaves <out-dir> as it was and no unfiltered tree behind.
+[ "$(git -C "$root" cat-file -t "HEAD:$list" 2> /dev/null)" = blob ] || { echo "HEAD has no $list" >&2; exit 1; }
+list_text="$(git -C "$root" show "HEAD:$list")"
 hidden=()
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
@@ -47,8 +40,18 @@ while IFS= read -r line || [ -n "$line" ]; do
       ;;
   esac
   hidden+=("${line%/}")
-done < "$out/$list"
+done <<< "$list_text"
 [ "${#hidden[@]}" -gt 0 ] || { echo "$list lists nothing" >&2; exit 1; }
+
+if [ -e "$out" ] || [ -L "$out" ]; then
+  [ -d "$out" ] && [ ! -L "$out" ] || { echo "$out exists and is not a directory" >&2; exit 1; }
+  [ -z "$(ls -A -- "$out")" ] || { echo "$out is not empty" >&2; exit 1; }
+else
+  mkdir -p -- "$out"
+fi
+out="$(CDPATH= cd -- "$out" && pwd)"
+
+git -C "$root" archive --format=tar HEAD | tar -x -f - -C "$out"
 
 for path in "${hidden[@]}"; do
   rm -rf -- "${out:?}/$path"
