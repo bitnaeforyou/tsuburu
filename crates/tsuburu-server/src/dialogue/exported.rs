@@ -142,10 +142,13 @@ impl Written {
         self.galleries.as_ref().is_none_or(|ids| ids.binary_search(&id).is_ok())
     }
 
-    /// Never offered again, and no longer names what it holds.
-    fn withdraw(&mut self) {
+    /// Never offered again, and no longer names what it holds. Returns
+    /// whether that changed the entry.
+    fn withdraw(&mut self) -> bool {
+        let changed = !self.withdrawn || self.galleries.is_some();
         self.withdrawn = true;
         self.galleries = None;
+        changed
     }
 }
 
@@ -266,10 +269,20 @@ fn replace_with(
     let removal = remove(dir, stale);
     record(store, &[current, removal.kept].concat())?;
     set_pending(store, still_there(dir, &left_pending).chain(stuck))?;
-    match cut_short.or(removal.failure) {
-        Some(err) => Err(err),
-        // The files Settings said were removed are replaced now.
-        None => Ok(store.set_setting(REMOVED_KEY, "0")?),
+    if cut_short.is_none() {
+        // The files Settings said were removed are replaced now, also when an
+        // earlier one could not be removed: that one has a line of its own.
+        reset_removed_count(store);
+    }
+    cut_short.or(removal.failure).map_or(Ok(()), Err)
+}
+
+/// Forgets how many withdrawn files were removed, once nothing is left for
+/// Settings to say "export again" about. Only logged when it fails: the
+/// count is a hint, and the files are in place either way.
+fn reset_removed_count(store: &DialogueStore) {
+    if let Err(err) = store.set_setting(REMOVED_KEY, "0") {
+        tracing::warn!(%err, "could not reset the count of removed shard files");
     }
 }
 
@@ -298,6 +311,41 @@ pub fn remove_all(
     let removal = remove(dir, earlier);
     record(store, &removal.kept)?;
     removal.failure.map_or(Ok(()), Err)
+}
+
+/// Withdraws every recorded file in one write, before "Delete all of it"
+/// forgets what was read: a delete that then fails part way leaves no entry
+/// offered, and none naming the works it deleted.
+///
+/// # Errors
+///
+/// [`DialogueError`] when the record could not be read or kept; then the
+/// caller must not delete anything.
+pub fn withdraw_all(_held: &Exclusive, store: &DialogueStore) -> Result<(), DialogueError> {
+    // One that will not parse names nothing; [`remove_all`] sets it aside and
+    // [`forget_set_aside`] then lets it go.
+    let Some(Ok(mut recorded)) = parsed_record(store)? else { return Ok(()) };
+    let mut changed = false;
+    for written in &mut recorded {
+        changed |= written.withdraw();
+    }
+    if changed {
+        record(store, &recorded)?;
+    }
+    Ok(())
+}
+
+/// After "Delete all of it": drops the unreadable records set aside, which
+/// may name works just deleted, and the count of removed files, since
+/// nothing is left to export again about.
+///
+/// # Errors
+///
+/// [`DialogueError`] when the set-aside records could not be cleared.
+pub fn forget_set_aside(_held: &Exclusive, store: &DialogueStore) -> Result<(), DialogueError> {
+    store.set_setting(UNREADABLE_RECORD_KEY, "")?;
+    reset_removed_count(store);
+    Ok(())
 }
 
 /// What [`offered`] finds among the recorded files.
@@ -389,19 +437,23 @@ fn sweep(store: &DialogueStore, dir: &Path) -> Result<Swept, DialogueError> {
     let Some(Ok(recorded)) = parsed_record(store)? else { return Ok(Swept::default()) };
     let mut current = Vec::new();
     let mut withdrawn = Vec::new();
+    let mut moved_away = false;
     for written in recorded {
-        if is_current(store, &written)? {
-            current.push(written);
-        } else {
+        if !is_current(store, &written)? {
             withdrawn.push(written);
+        } else if is_gone(dir, &written) {
+            // Removed or replaced by the reader: no longer this program's
+            // file, so its entry, and the works it names, go.
+            moved_away = true;
+        } else {
+            current.push(written);
         }
     }
-    if withdrawn.is_empty() {
+    if withdrawn.is_empty() && !moved_away {
         return Ok(Swept { current, stuck: 0 });
     }
-    let before = withdrawn.clone();
     let removal = remove(dir, withdrawn);
-    if removal.kept != before {
+    if removal.changed || moved_away {
         // The files are removed either way, and an entry whose file is gone
         // is dropped by the next sweep; one that could not be removed is not
         // current, so it stays unoffered even if this write is lost.
@@ -417,6 +469,19 @@ fn sweep(store: &DialogueStore, dir: &Path) -> Result<Swept, DialogueError> {
     }
     let stuck = removal.kept.iter().filter(|written| in_place(dir, written)).count();
     Ok(Swept { current, stuck })
+}
+
+/// Whether nothing under `written`'s name in `dir` can be the file an
+/// export wrote: it is missing, not a plain file, or of another length.
+/// Read without the file's bytes; a folder that cannot be read says nothing.
+fn is_gone(dir: &Path, written: &Written) -> bool {
+    if !is_shard_name(&written.name) {
+        return true;
+    }
+    match std::fs::symlink_metadata(dir.join(&written.name)) {
+        Ok(meta) => !meta.file_type().is_file() || meta.len() != written.bytes,
+        Err(err) => err.kind() == ErrorKind::NotFound,
+    }
 }
 
 /// Whether `written` is still in `dir` as a plain file of its recorded
@@ -467,8 +532,7 @@ pub fn withdraw_holding(
     let mut changed = false;
     for written in recorded.iter_mut().filter(|written| !written.withdrawn && written.may_hold(id))
     {
-        written.withdraw();
-        changed = true;
+        changed |= written.withdraw();
     }
     if changed {
         record(store, &recorded)?;
@@ -660,6 +724,9 @@ struct Removal {
     kept: Vec<Written>,
     /// How many it removed.
     removed: usize,
+    /// Whether any entry was dropped or newly withdrawn, so the record must
+    /// be written again.
+    changed: bool,
     failure: Option<ExportedError>,
 }
 
@@ -671,28 +738,36 @@ struct Removal {
 fn remove(dir: &Path, records: Vec<Written>) -> Removal {
     let mut kept = Vec::new();
     let mut removed = 0;
+    let mut changed = false;
     let mut first = None;
     for mut written in records {
         let path = dir.join(&written.name);
         let failed = match check(&path, &written) {
-            Check::Gone | Check::Changed => continue,
+            Check::Gone | Check::Changed => {
+                changed = true;
+                continue;
+            }
             Check::Unreadable(err) => err,
             Check::AsWritten(_) => match std::fs::remove_file(&path) {
                 Ok(()) => {
                     removed += 1;
+                    changed = true;
                     continue;
                 }
-                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    changed = true;
+                    continue;
+                }
                 Err(err) => err,
             },
         };
         tracing::warn!(name = %written.name, err = %failed, "could not remove an exported shard");
         first.get_or_insert(failed);
-        written.withdraw();
+        changed |= written.withdraw();
         kept.push(written);
     }
     let failure = first.map(|first| ExportedError::Remove { count: kept.len(), first });
-    Removal { kept, removed, failure }
+    Removal { kept, removed, changed, failure }
 }
 
 /// What became of a recorded file.
@@ -753,8 +828,13 @@ fn record_for_writing(store: &DialogueStore) -> Result<Vec<Written>, DialogueErr
         None => Ok(Vec::new()),
         Some(Err(raw)) => {
             let kept = match store.setting(UNREADABLE_RECORD_KEY)? {
-                Some(earlier) => format!("{earlier}\n{raw}"),
-                None => raw,
+                // A write of the new record that failed leaves the same one
+                // to be set aside again; once is enough.
+                Some(earlier) if format!("\n{earlier}\n").contains(&format!("\n{raw}\n")) => {
+                    earlier
+                }
+                Some(earlier) if !earlier.is_empty() => format!("{earlier}\n{raw}"),
+                _ => raw,
             };
             store.set_setting(UNREADABLE_RECORD_KEY, &kept)?;
             tracing::error!(
@@ -1670,6 +1750,98 @@ mod tests {
         replace(&exclusive(), &store, &shards, Share::BackgroundOnly, &later).unwrap();
 
         assert_eq!(listed(&store, &shards), (vec![later[0].name.clone()], 0, 0));
+    }
+
+    /// An export that made its new files says nothing more about removed
+    /// ones, also when an earlier file could not be removed: that one has a
+    /// line of its own.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_that_made_new_files_clears_the_count_even_when_an_old_one_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, files) = exported(dir.path(), &[SWEPT]);
+        let shards = folder(dir.path());
+        replace(&exclusive(), &store, &shards, Share::Full, &files).unwrap();
+        let earlier = shards.join(&files[0].name);
+        std::fs::set_permissions(&earlier, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&earlier).is_ok() {
+            // Running as root, which reads anything: nothing to test here.
+            return;
+        }
+        store.set_setting(REMOVED_KEY, "2").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let (_, later) = exported(elsewhere.path(), &[SWEPT, READ]);
+        assert_ne!(later[0].name, files[0].name);
+
+        let failed = replace(&exclusive(), &store, &shards, Share::Full, &later);
+
+        std::fs::set_permissions(&earlier, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(failed, Err(ExportedError::Remove { count: 1, .. })), "{failed:?}");
+        assert_eq!(removed_count(&store).unwrap(), 0);
+    }
+
+    /// "Delete all of it" withdraws every entry before anything is deleted,
+    /// and afterwards keeps neither a set-aside record nor a count.
+    #[test]
+    fn delete_all_withdraws_every_entry_first_and_then_forgets_what_was_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, files) = exported(dir.path(), &[READ, SWEPT]);
+        let shards = folder(dir.path());
+        replace(&exclusive(), &store, &shards, Share::Full, &files).unwrap();
+        store.set_setting(UNREADABLE_RECORD_KEY, "[{\"name\":\"old\"}]").unwrap();
+        store.set_setting(REMOVED_KEY, "2").unwrap();
+
+        withdraw_all(&exclusive(), &store).unwrap();
+
+        let entries = recorded(&store);
+        assert!(!entries.is_empty());
+        assert!(entries.iter().all(|e| e.withdrawn && e.galleries.is_none()), "{entries:?}");
+        assert_eq!(listed(&store, &shards).0, Vec::<String>::new());
+        forget_set_aside(&exclusive(), &store).unwrap();
+        assert_eq!(store.setting(UNREADABLE_RECORD_KEY).unwrap().as_deref(), Some(""));
+        assert_eq!(removed_count(&store).unwrap(), 0);
+    }
+
+    /// The same unreadable record is set aside once, however often the
+    /// write that should replace it fails.
+    #[test]
+    fn the_same_unreadable_record_is_set_aside_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = exported(dir.path(), &[SWEPT]);
+        store.set_setting(RECORD_KEY, "{ not json").unwrap();
+
+        for _ in 0..3 {
+            assert!(record_for_writing(&store).unwrap().is_empty());
+        }
+        store.set_setting(RECORD_KEY, "{ other").unwrap();
+        record_for_writing(&store).unwrap();
+
+        let kept = store.setting(UNREADABLE_RECORD_KEY).unwrap();
+        assert_eq!(kept.as_deref(), Some("{ not json\n{ other"));
+    }
+
+    /// A file the reader removed or replaced by hand is no longer this
+    /// program's: its entry, and the works it names, go at the next sweep.
+    #[test]
+    fn an_entry_whose_file_was_removed_by_hand_is_dropped_with_its_works() {
+        for replaced in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, files) = exported(dir.path(), &[READ, SWEPT]);
+            let shards = folder(dir.path());
+            replace(&exclusive(), &store, &shards, Share::Full, &files).unwrap();
+            let path = shards.join(&files[0].name);
+            std::fs::remove_file(&path).unwrap();
+            if replaced {
+                std::fs::write(&path, b"the reader's own").unwrap();
+            }
+
+            remove_withdrawn(&exclusive(), &store, &shards).unwrap();
+
+            assert!(recorded(&store).is_empty(), "replaced={replaced}: {:?}", recorded(&store));
+            assert_eq!(listed(&store, &shards), (Vec::new(), 0, 0), "replaced={replaced}");
+            assert_eq!(names_in(&shards).len(), usize::from(replaced), "the reader's file went");
+        }
     }
 
     #[test]

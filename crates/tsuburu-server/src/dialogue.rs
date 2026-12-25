@@ -1193,13 +1193,16 @@ pub async fn forget_read(
     let store = Arc::clone(dialogue(&state)?);
     let dir = state.shards_dir.clone();
     let removed = tokio::task::spawn_blocking(move || -> Result<usize, ApiError> {
-        // Held across both, so an export cannot take its snapshot before the
+        // Held throughout, so an export cannot take its snapshot before the
         // works are forgotten and write its files after they are removed.
         let held = exported::exclusive();
+        // Before the delete, as for a single work: a record that cannot be
+        // written leaves everything in place.
+        exported::withdraw_all(&held, &store)?;
         let removed = store.forget_read()?;
-        if let Some(dir) = dir {
-            exported::remove_all(&held, &store, &dir).map_err(|err| files_left(&err))?;
-        }
+        let removal = dir.map(|dir| exported::remove_all(&held, &store, &dir));
+        exported::forget_set_aside(&held, &store)?;
+        removal.transpose().map_err(|err| files_left(&err))?;
         Ok(removed)
     })
     .await
