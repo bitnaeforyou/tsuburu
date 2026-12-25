@@ -157,11 +157,15 @@ pub async fn record_progress(
     // restored history. Either way the work was read, so it leaves every
     // background-only share here whether or not the history can be kept.
     let kept_out = keep_out_of_share(&state, id).await;
-    if !matches!(kept_out, Ok(false)) {
-        crate::dialogue::remove_withdrawn_exports(&state).await;
-    }
+    // Kept before the removal starts, which may wait for an export to end:
+    // a later page's request must not be written over by this one.
     let page = body.page;
-    let entry = store(&state)?.record_progress(body.summary.into_summary(id)?, page)?;
+    let entry = store(&state)
+        .and_then(|library| Ok(library.record_progress(body.summary.into_summary(id)?, page)?));
+    if !matches!(kept_out, Ok(false)) {
+        drop(crate::dialogue::remove_withdrawn_exports(&state));
+    }
+    let entry = entry?;
     kept_out?;
     Ok(Json(entry))
 }

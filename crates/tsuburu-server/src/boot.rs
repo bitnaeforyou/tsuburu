@@ -124,7 +124,11 @@ pub async fn assemble(cfg: Config) -> Result<Arc<AppState>, BootError> {
     }
     // Opening the index may have marked works read before this start, which
     // withdraws the earlier export files holding them.
-    crate::dialogue::remove_withdrawn_exports(&state).await;
+    // Awaited: nothing has asked for the folder yet, and a computer's
+    // hand-over opens it as it is.
+    if let Err(err) = crate::dialogue::remove_withdrawn_exports(&state).await {
+        tracing::warn!(%err, "the removal of withdrawn export files stopped");
+    }
     Ok(state)
 }
 
@@ -404,6 +408,39 @@ mod tests {
 
         let dialogue = open_dialogue_at(&path, Some(&library), true).unwrap();
         assert_eq!(published_background_only(&dialogue), [777_000_014]);
+    }
+
+    /// The start reopens the index with the library, which marks the works
+    /// read before it; the removal the start awaits then takes the earlier
+    /// export holding one out of the folder before anything asks for it.
+    #[tokio::test]
+    async fn the_start_removes_an_earlier_export_holding_a_work_it_marked() {
+        let data = tempfile::tempdir().unwrap();
+        let (library, path) = upgraded_from_0_6_22(data.path(), Some(true));
+        let shards = data.path().join("shards");
+        let state_over = |dialogue: DialogueStore| {
+            let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+            Arc::new(
+                AppState::new(fetcher, Config::default())
+                    .with_dialogue(Arc::new(dialogue))
+                    .with_shards_dir(shards.clone()),
+            )
+        };
+        let before = state_over(DialogueStore::open(&path).unwrap());
+        let body = axum::Json(crate::dialogue::ExportBody { background_only: true });
+        let axum::Json(written) =
+            crate::dialogue::export(axum::extract::State(Arc::clone(&before)), body).await.unwrap();
+        assert!(!written.files.is_empty());
+        drop(before);
+
+        let state = state_over(open_dialogue_at(&path, Some(&library), true).unwrap());
+        assert_eq!(std::fs::read_dir(&shards).unwrap().count(), written.files.len());
+        crate::dialogue::remove_withdrawn_exports(&state).await.unwrap();
+
+        assert_eq!(std::fs::read_dir(&shards).unwrap().count(), 0, "left in the folder");
+        let dialogue = state.dialogue.as_ref().unwrap();
+        let removed = dialogue.setting("exported_shards_removed").unwrap();
+        assert_eq!(removed, Some(written.files.len().to_string()));
     }
 
     #[test]

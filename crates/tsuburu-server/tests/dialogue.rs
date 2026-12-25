@@ -2845,6 +2845,21 @@ async fn handed_out_by_no_route(app: &axum::Router, shards: &std::path::Path, na
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
 }
 
+/// Waits for the removal a mark starts without waiting on it to take
+/// `names` out of the folder, without drawing the list, which would remove
+/// them as well. Fails after a while.
+async fn removed_in_the_background(shards: &std::path::Path, names: &[String]) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let there = names_in(shards);
+        if names.iter().all(|name| !there.contains(name)) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "still in the folder: {there:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// As [`handed_out_by_no_route`], and Settings says that many were removed.
 async fn removed_and_counted(app: &axum::Router, shards: &std::path::Path, names: &[String]) {
     handed_out_by_no_route(app, shards, names).await;
@@ -2875,7 +2890,7 @@ async fn an_earlier_export_holding_a_work_read_since_is_removed() {
             let case = format!("read_indexing={read_indexing} background_only={background_only}");
             // A withheld work leaves the full share too; a read one stays in it.
             if background_only || !read_indexing {
-                assert!(names_in(&shards).is_empty(), "{case}: not removed by the mark");
+                removed_in_the_background(&shards, &names).await;
                 removed_and_counted(&app, &shards, &names).await;
                 let again = export_through(&app, background_only).await;
                 assert_eq!(listing(&app).await, (again, 0, 0), "{case}");
@@ -2924,7 +2939,7 @@ async fn an_earlier_background_only_export_holding_a_work_chosen_since_is_remove
         assert_eq!(status, StatusCode::OK, "{queued}");
 
         if background_only {
-            assert!(names_in(&shards).is_empty(), "not removed by the choice");
+            removed_in_the_background(&shards, &names).await;
             removed_and_counted(&app, &shards, &names).await;
         } else {
             assert_eq!(listing(&app).await, (names, 0, 0));
@@ -2973,7 +2988,7 @@ async fn an_earlier_background_only_export_holding_a_work_hunted_since_is_remove
     let (status, body) = call(app.clone(), "POST", "/api/dialogue/hunt", Some(hunt)).await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(names_in(&shards).is_empty(), "not removed by the hunt");
+    removed_in_the_background(&shards, &names).await;
     removed_and_counted(&app, &shards, &names).await;
 }
 
@@ -3187,7 +3202,7 @@ async fn a_mark_that_failed_to_write_removes_every_earlier_export_and_refuses_ne
 
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         full.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(names_in(&shards).is_empty(), "{background_only}: not removed by the mark");
+        removed_in_the_background(&shards, &names).await;
         // The store refuses writes after the failed one until it is opened
         // again, so the count of removed files is not kept here.
         handed_out_by_no_route(&app, &shards, &names).await;
