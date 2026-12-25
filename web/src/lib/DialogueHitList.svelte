@@ -176,7 +176,7 @@
     text-underline-offset: 0.2em;
   }
   .row:hover {
-    background: color-mix(in srgb, var(--accent) 7%, transparent);
+    background: rgb(var(--accent-rgb) / 7%);
   }
 
   .thumb {
@@ -281,7 +281,7 @@
   }
   .badge.fuzzy {
     color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    border-color: rgb(var(--accent-rgb) / 40%);
   }
 
 

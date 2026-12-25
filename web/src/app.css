@@ -66,6 +66,19 @@
      where an indicator needs 3, and 700 carries 5.27 and 4.73. The dark
      scheme keeps 400, which measures 7.21 on the same surfaces. */
   --focus: var(--azure-700);
+  /* The roles above as bare channels, for a role at an alpha:
+     `rgb(var(--accent-rgb) / 35%)` is the colour `color-mix()` gives with
+     transparent, and WebKit before iOS 16.2 has no `color-mix()`. A
+     `color-mix()` that reads a custom property cannot fall back to an
+     earlier declaration there: it fails only once the value is computed,
+     after the cascade has dropped the fallback. Kept equal to their roles
+     by `cssFallbacks.test.ts`. */
+  --bg-rgb: 255 255 255;
+  --surface-rgb: 245 246 248;
+  --text-rgb: 49 51 56;
+  --muted-rgb: 98 101 107;
+  --edge-rgb: 125 128 134;
+  --accent-rgb: 16 105 178;
   /* The hairline around a cover: plain black at a tenth, so it reads as the
      image's own edge rather than as a border the interface put there. */
   --image-edge: #0000001a;
@@ -105,6 +118,12 @@
     --accent-on: #ffffff;
     --danger: var(--red-400);
     --focus: var(--azure-400);
+    --bg-rgb: 15 17 19;
+    --surface-rgb: 29 31 34;
+    --text-rgb: 245 246 248;
+    --muted-rgb: 160 163 168;
+    --edge-rgb: 125 128 134;
+    --accent-rgb: 109 176 244;
     --image-edge: #ffffff1a;
     --tag-female: var(--rose-400);
     --tag-female-quiet: var(--rose-950);

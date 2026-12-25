@@ -718,7 +718,7 @@
     pointer-events: none;
   }
   button.where {
-    background: color-mix(in srgb, var(--bg) 70%, transparent);
+    background: rgb(var(--bg-rgb) / 70%);
     border-color: transparent;
   }
   .full {

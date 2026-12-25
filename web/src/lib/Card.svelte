@@ -261,7 +261,7 @@
   .progress {
     position: absolute;
     inset: auto 0 0 0;
-    background: color-mix(in srgb, var(--bg) 80%, transparent);
+    background: rgb(var(--bg-rgb) / 80%);
     font-size: var(--text-xs);
     font-variant-numeric: tabular-nums;
     padding: 0.15rem 0.35rem;
@@ -271,7 +271,7 @@
     position: absolute;
     inset: 0 auto 0 0;
     width: var(--read);
-    background: color-mix(in srgb, var(--accent) 35%, transparent);
+    background: rgb(var(--accent-rgb) / 35%);
   }
   .progress span { position: relative; }
 
@@ -288,7 +288,7 @@
     block-size: 2rem;
     padding: 0;
     line-height: 1;
-    background: color-mix(in srgb, var(--bg) 70%, transparent);
+    background: rgb(var(--bg-rgb) / 70%);
     border: 1px solid transparent;
     color: var(--muted);
   }
@@ -298,7 +298,7 @@
      over the picture. The ground goes more solid instead. */
   .star:hover:not(:disabled) {
     color: var(--text);
-    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    background: rgb(var(--bg-rgb) / 88%);
     border-color: transparent;
   }
 

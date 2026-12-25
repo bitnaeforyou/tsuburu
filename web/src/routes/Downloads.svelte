@@ -575,7 +575,7 @@
     position: absolute;
     inset: 0 auto 0 0;
     width: var(--done);
-    background: color-mix(in srgb, var(--accent) 35%, transparent);
+    background: rgb(var(--accent-rgb) / 35%);
   }
   .bar span {
     position: relative;

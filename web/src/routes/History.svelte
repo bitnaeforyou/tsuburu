@@ -177,9 +177,12 @@
      press look, from a pointer or from Space held down; the keyboard path is
      stopped in `clear()` and `cancel()`. */
   .choices [aria-disabled='true'] {
+    /* The muted role at half, for WebKit before iOS 16.2, which drops the
+       mix below; both answers take `.confirm`'s muted colour. */
+    color: rgb(var(--muted-rgb) / 50%);
     color: color-mix(in srgb, currentColor 50%, transparent);
-    border-color: color-mix(in srgb, var(--edge) 50%, transparent);
-    background-color: color-mix(in srgb, var(--surface) 50%, transparent);
+    border-color: rgb(var(--edge-rgb) / 50%);
+    background-color: rgb(var(--surface-rgb) / 50%);
     pointer-events: none;
     scale: none;
   }

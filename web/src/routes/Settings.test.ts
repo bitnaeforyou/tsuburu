@@ -1445,9 +1445,9 @@ describe('deleting what reading kept', () => {
   // present spelling; a rewrite of the rule that keeps its effect may need it
   // updated. History's confirm holds focus while busy the same way.
   test.each([
-    ['Settings.svelte', /\.export\[aria-disabled='true'\]\s*\{([^}]*)\}/],
-    ['History.svelte', /\.choices \[aria-disabled='true'\]\s*\{([^}]*)\}/],
-  ])('a busy button in %s is dimmed without opacity and takes no hover or press', (file, selector) => {
+    ['Settings.svelte', /\.export\[aria-disabled='true'\]\s*\{([^}]*)\}/, 'text'],
+    ['History.svelte', /\.choices \[aria-disabled='true'\]\s*\{([^}]*)\}/, 'muted'],
+  ])('a busy button in %s is dimmed without opacity and takes no hover or press', (file, selector, role) => {
     const app = readFileSync(join(HERE, '..', 'app.css'), 'utf8')
     const disabled = app.match(/^button:disabled\s*\{[^}]*opacity:\s*([\d.]+)/m)
     expect(disabled, "the app's disabled look has an opacity").not.toBeNull()
@@ -1457,13 +1457,12 @@ describe('deleting what reading kept', () => {
     const rule = busy![1]
     // `opacity` would dim the focus ring the busy button holds as well.
     expect(rule).not.toMatch(/opacity/)
-    for (const [property, colour] of [
-      ['color', 'currentColor'],
-      ['border-color', 'var(--edge)'],
-      ['background-color', 'var(--surface)'],
-    ]) {
-      expect(rule, property).toContain(`${property}: color-mix(in srgb, ${colour} ${strength}, transparent)`)
-    }
+    // The label follows its own colour where `color-mix()` exists, and
+    // takes the role it has today below iOS 16.2.
+    expect(rule).toContain(`color: rgb(var(--${role}-rgb) / ${strength});`)
+    expect(rule).toContain(`color: color-mix(in srgb, currentColor ${strength}, transparent)`)
+    expect(rule).toContain(`border-color: rgb(var(--edge-rgb) / ${strength})`)
+    expect(rule).toContain(`background-color: rgb(var(--surface-rgb) / ${strength})`)
     expect(rule).toMatch(/pointer-events:\s*none/)
     // The app's press scale matches `:active` from a held Space too.
     expect(rule).toMatch(/scale:\s*none/)

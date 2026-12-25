@@ -41,7 +41,7 @@
     font-variant-numeric: tabular-nums;
     line-height: 1;
     color: var(--text);
-    background: color-mix(in srgb, var(--bg) 80%, transparent);
+    background: rgb(var(--bg-rgb) / 80%);
     pointer-events: none;
   }
 

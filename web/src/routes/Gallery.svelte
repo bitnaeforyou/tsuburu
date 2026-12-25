@@ -697,7 +697,7 @@
     display: grid;
     place-items: center;
     padding: calc(1rem + var(--safe-top)) 1rem 1rem;
-    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    background: rgb(var(--bg-rgb) / 92%);
     cursor: zoom-out;
     overscroll-behavior: contain;
   }
