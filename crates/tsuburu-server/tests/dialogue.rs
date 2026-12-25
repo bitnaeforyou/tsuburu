@@ -2120,3 +2120,154 @@ async fn reading_a_page_the_sweep_already_stored_makes_the_work_the_reader_s() {
     let text = store.text(43).unwrap().unwrap();
     assert_eq!(text.len(), 1, "a page already stored was stored again");
 }
+
+/// Two works the sweep finished, every page stored, and a grinder over them
+/// with read indexing as given. Nothing is registered for recognition, so
+/// recognition cannot be what marks either.
+async fn two_swept_works(
+    dir: &tempfile::TempDir,
+    ids: [i32; 2],
+    read_indexing: bool,
+) -> (Arc<Grinder>, Arc<DialogueStore>) {
+    let (grinder, store) = reading_grinder(dir);
+    let settings = grinder.settings().await;
+    grinder
+        .update_settings(tsuburu_server::grinder::GrinderSettings { read_indexing, ..settings })
+        .await
+        .unwrap();
+    for id in ids {
+        store.enqueue(&[id], Priority::Background).unwrap();
+        assert_eq!(
+            store
+                .complete(
+                    id,
+                    &[tsuburu_dialogue::PageText { page: 0, lines: vec!["쓸어 둔 줄".into()] }]
+                )
+                .unwrap(),
+            tsuburu_dialogue::Recorded::Stored
+        );
+    }
+    (grinder, store)
+}
+
+/// The reader's page with a library to keep history in and the dialogue
+/// index behind `grinder`, as a desktop runs it.
+fn reading_app(dir: &tempfile::TempDir, grinder: Arc<Grinder>) -> axum::Router {
+    let library = tsuburu_store::Store::open(dir.path().join("library.redb")).unwrap();
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let state = AppState::full(fetcher, Config::default(), Some(library), Some(grinder));
+    router(Arc::new(state), Reach::ThisMachine)
+}
+
+/// What the reader's page sends once a page has been on screen for a moment.
+fn reader_progress(page: u32) -> serde_json::Value {
+    serde_json::json!({
+        "page": page,
+        "title": "Test Gallery",
+        "language": "korean",
+        "kind": "doujinshi",
+        "pages": 1,
+        "thumbnail_hash": "a".repeat(64),
+    })
+}
+
+async fn kept_from_reading(app: axum::Router) -> Vec<i64> {
+    let (status, listed) = call(app, "GET", "/api/dialogue/stored", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    listed["items"].as_array().unwrap().iter().map(|item| item["id"].as_i64().unwrap()).collect()
+}
+
+/// The reader resting on a page saves its progress: the one request made
+/// only while a page is being read, not for the cover, a search result or a
+/// page decoded ahead. With read indexing on, that makes a fully swept work
+/// the reader's, as reading it page by page would have.
+#[tokio::test]
+async fn a_page_read_with_read_indexing_on_makes_a_fully_swept_work_the_reader_s() {
+    const READ: i32 = 777_000_201;
+    const SWEPT: i32 = 777_000_202;
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store) = two_swept_works(&dir, [READ, SWEPT], true).await;
+    let app = reading_app(&dir, grinder);
+
+    let (status, saved) =
+        call(app.clone(), "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0))).await;
+
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let job = store.job(READ).unwrap().unwrap();
+    assert!(job.from_reading, "{job:?}");
+    assert_eq!(job.source, None, "{job:?}");
+    assert_eq!(kept_from_reading(app).await, [i64::from(READ)]);
+    assert_eq!(background_only_share(&store), [SWEPT]);
+    assert_eq!(store.text(READ).unwrap().unwrap().len(), 1, "the text is left as it was");
+}
+
+/// With read indexing off the reader asked for no trace of reading, so the
+/// work is not marked read. Its source becomes unknown instead: it leaves
+/// the background-only share, is not listed as kept from reading, and stays
+/// when everything reading kept is deleted.
+#[tokio::test]
+async fn a_page_read_with_read_indexing_off_takes_a_swept_work_out_of_the_share_unmarked() {
+    const READ: i32 = 777_000_203;
+    const SWEPT: i32 = 777_000_204;
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store) = two_swept_works(&dir, [READ, SWEPT], false).await;
+    let app = reading_app(&dir, grinder);
+
+    let (status, saved) =
+        call(app.clone(), "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0))).await;
+
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let job = store.job(READ).unwrap().unwrap();
+    assert!(!job.from_reading, "{job:?}");
+    assert_eq!(job.source.as_deref(), Some("unknown"), "{job:?}");
+    assert!(kept_from_reading(app.clone()).await.is_empty());
+    assert_eq!(background_only_share(&store), [SWEPT]);
+
+    let (status, _) = call(app, "DELETE", "/api/dialogue/stored", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(store.text(READ).unwrap().unwrap().len(), 1, "deleting what was read kept it");
+}
+
+/// Without the library the progress is not kept, but the work still leaves
+/// the share: what is shared must not hang on whether history was saved.
+#[tokio::test]
+async fn a_page_read_takes_the_work_out_of_the_share_even_without_the_library() {
+    const READ: i32 = 777_000_205;
+    const SWEPT: i32 = 777_000_206;
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store) = two_swept_works(&dir, [READ, SWEPT], true).await;
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let state = AppState::full(fetcher, Config::default(), None, Some(grinder));
+    let app = router(Arc::new(state), Reach::ThisMachine);
+
+    let (status, _) =
+        call(app, "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0))).await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "no library, no history");
+    assert!(store.job(READ).unwrap().unwrap().from_reading);
+    assert_eq!(background_only_share(&store), [SWEPT]);
+}
+
+/// A phone has no recognition, so nothing it shows can be read indexing:
+/// the work leaves the share as it does with read indexing off.
+#[tokio::test]
+async fn a_page_read_where_there_is_no_recognition_leaves_no_read_mark() {
+    const READ: i32 = 777_000_207;
+    const SWEPT: i32 = 777_000_208;
+    let dir = tempfile::tempdir().unwrap();
+    let (_grinder, store) = two_swept_works(&dir, [READ, SWEPT], true).await;
+    let library = tsuburu_store::Store::open(dir.path().join("library.redb")).unwrap();
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let state = AppState::with_store(fetcher, Config::default(), Some(library))
+        .with_dialogue(Arc::clone(&store));
+    let app = router(Arc::new(state), Reach::ThisMachine);
+
+    let (status, _) =
+        call(app, "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0))).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let job = store.job(READ).unwrap().unwrap();
+    assert!(!job.from_reading, "{job:?}");
+    assert_eq!(job.source.as_deref(), Some("unknown"), "{job:?}");
+    assert_eq!(background_only_share(&store), [SWEPT]);
+}

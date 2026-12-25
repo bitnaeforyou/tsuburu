@@ -151,8 +151,39 @@ pub async fn record_progress(
     Path(id): Path<i32>,
     Json(body): Json<ProgressBody>,
 ) -> Result<Json<HistoryEntry>, ApiError> {
+    // The reader saves progress only while a page of the work is on screen,
+    // never for its cover, a search result or a page decoded ahead. That
+    // makes this the one request that says the work was read, so it leaves
+    // the share here whether or not the history can be kept.
+    let kept_out = keep_out_of_share(&state, id).await;
     let page = body.page;
-    Ok(Json(store(&state)?.record_progress(body.summary.into_summary(id)?, page)?))
+    let entry = store(&state)?.record_progress(body.summary.into_summary(id)?, page)?;
+    kept_out?;
+    Ok(Json(entry))
+}
+
+/// Keeps the work the reader is reading out of what the reader shares.
+///
+/// With read indexing on it is marked read, as recognising its pages would
+/// have marked it. With read indexing off, or with no recognition at all,
+/// the reader asked for no trace of reading, so only its source is set to
+/// unknown. Nothing to do where there is no dialogue index.
+async fn keep_out_of_share(state: &AppState, id: i32) -> Result<(), ApiError> {
+    let Some(dialogue) = state.dialogue.as_ref().map(Arc::clone) else { return Ok(()) };
+    let read_indexing = match state.grinder.as_ref() {
+        Some(grinder) => grinder.settings().await.read_indexing,
+        None => false,
+    };
+    tokio::task::spawn_blocking(move || {
+        if read_indexing { dialogue.mark_read(id) } else { dialogue.mark_source_unknown(id) }
+    })
+    .await
+    .map_err(|err| ApiError {
+        error: ErrorKind::Storage,
+        message: format!("could not keep the work out of the share ({err})"),
+        code: Some("index_storage"),
+    })??;
+    Ok(())
 }
 
 pub async fn clear_history(State(state): State<Arc<AppState>>) -> Result<Json<Removed>, ApiError> {

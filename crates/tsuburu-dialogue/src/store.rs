@@ -999,6 +999,88 @@ impl DialogueStore {
         }
     }
 
+    /// Marks the work the reader has a page of open as theirs, and says
+    /// whether that changed anything.
+    ///
+    /// Whatever its status or whoever queued it, so a work the sweep already
+    /// finished leaves the background-only share once it is read, also when
+    /// every page is stored and nothing is left to recognise. A work with no
+    /// record has nothing that could be shared, and none is made for it.
+    pub fn mark_read(&self, id: i32) -> Result<bool, DialogueError> {
+        self.amend_record(id, |job| {
+            if job.from_reading {
+                return false;
+            }
+            job.from_reading = true;
+            true
+        })
+    }
+
+    /// Takes a work the sweep finished out of every share without marking it
+    /// read, and says whether that changed anything.
+    ///
+    /// For a reader who turned read indexing off and so asked for no trace of
+    /// what they read: a read mark would list the work as kept from reading.
+    /// Its source becomes [`UNKNOWN_SOURCE`], which no share passes on as
+    /// this machine's and "Delete all of it" leaves alone. Only a record the
+    /// sweep finished changes: one the reader chose, read, or that came from
+    /// an import is already out of the background-only share, and the sweep
+    /// finishing a queued one would write its own source over this.
+    pub fn mark_source_unknown(&self, id: i32) -> Result<bool, DialogueError> {
+        self.amend_record(id, |job| {
+            let swept = job.status == Status::Done && job.priority == Priority::Background;
+            if job.from_reading || job.source.is_some() || !swept {
+                return false;
+            }
+            job.source = Some(UNKNOWN_SOURCE.to_string());
+            true
+        })
+    }
+
+    /// Applies `change` to the parsed record of `id` and keeps it when
+    /// `change` says it changed something. Read first and written only then,
+    /// since the reader's page asks each time it rests on a page.
+    fn amend_record(
+        &self,
+        id: i32,
+        change: impl Fn(&mut JobRecord) -> bool,
+    ) -> Result<bool, DialogueError> {
+        let would_change = {
+            let tx = self.db.begin_read().map_err(db_err)?;
+            let jobs = tx.open_table(JOBS).map_err(db_err)?;
+            jobs.get(id)
+                .map_err(db_err)?
+                .and_then(|raw| parsed_job(raw.value()))
+                .is_some_and(|mut job| change(&mut job))
+        };
+        if !would_change {
+            return Ok(false);
+        }
+        let tx = begin_write(&self.db)?;
+        let changed = {
+            let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
+            let changed_job = jobs
+                .get(id)
+                .map_err(db_err)?
+                .and_then(|raw| parsed_job(raw.value()))
+                .and_then(|mut job| change(&mut job).then_some(job));
+            match changed_job {
+                Some(job) => {
+                    jobs.insert(id, serde_json::to_string(&job)?.as_str()).map_err(db_err)?;
+                    true
+                }
+                None => false,
+            }
+        };
+        if !changed {
+            drop(tx);
+            return Ok(false);
+        }
+        tx.commit().map_err(db_err)?;
+        self.changed();
+        Ok(true)
+    }
+
     /// Stores the recognised text and marks the job done in one commit.
     ///
     /// A result for a job that is no longer recorded is dropped: the work was
@@ -2110,6 +2192,51 @@ mod tests {
         assert_eq!(store.text(7).unwrap().unwrap(), [page(0, "배경 색인")]);
         assert_eq!(store.merge_pages(1, &[page(0, "다시 색인")], false).unwrap(), 0);
         assert!(!store.job(1).unwrap().unwrap().from_reading, "only reading marks a work");
+    }
+
+    #[test]
+    fn marking_a_work_read_takes_it_out_of_the_background_only_share() {
+        let (store, _dir) = store();
+        sweep(&store, 1, &[page(0, "배경 색인")]).unwrap();
+        sweep(&store, 7, &[page(0, "배경 색인")]).unwrap();
+
+        assert!(store.mark_read(7).unwrap());
+
+        assert!(store.job(7).unwrap().unwrap().from_reading);
+        assert_eq!(shared_ids(&store), [1]);
+        assert_eq!(store.text(7).unwrap().unwrap(), [page(0, "배경 색인")]);
+        assert!(!store.mark_read(7).unwrap(), "already the reader's");
+        assert!(!store.mark_read(9).unwrap(), "no record, nothing to mark");
+        assert!(store.job(9).unwrap().is_none(), "no record is made for it");
+    }
+
+    #[test]
+    fn a_work_taken_out_unmarked_is_in_no_share_and_not_kept_from_reading() {
+        let (store, _dir) = store();
+        sweep(&store, 1, &[page(0, "배경 색인")]).unwrap();
+        sweep(&store, 7, &[page(0, "배경 색인")]).unwrap();
+
+        assert!(store.mark_source_unknown(7).unwrap());
+
+        let job = store.job(7).unwrap().unwrap();
+        assert!(!job.from_reading, "{job:?}");
+        assert_eq!(job.source.as_deref(), Some(UNKNOWN_SOURCE));
+        assert_eq!(shared_ids(&store), [1]);
+        let full = store.export_shards(1000, false).unwrap();
+        let full: Vec<i32> =
+            full.iter().flat_map(|s| s.entries.iter().map(|e| e.gallery_id)).collect();
+        assert_eq!(full, [1], "nor in the full share");
+        assert!(store.stored(true, usize::MAX).unwrap().is_empty());
+        assert_eq!(store.forget_read().unwrap(), 0);
+        assert!(store.text(7).unwrap().is_some(), "deleting what was read kept it");
+        assert!(!store.mark_source_unknown(7).unwrap(), "already out");
+        assert!(!store.mark_source_unknown(9).unwrap(), "no record, nothing to change");
+        store.enqueue(&[5], Priority::Hunt).unwrap();
+        assert!(!store.mark_source_unknown(5).unwrap(), "the reader's choice stays theirs");
+        store.enqueue(&[6], Priority::Background).unwrap();
+        assert!(!store.mark_source_unknown(6).unwrap(), "only what the sweep finished");
+        assert!(store.mark_read(1).unwrap());
+        assert!(!store.mark_source_unknown(1).unwrap(), "a read work stays read");
     }
 
     #[test]
