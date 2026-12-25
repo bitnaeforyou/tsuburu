@@ -180,8 +180,8 @@ body {
   overflow-wrap: break-word;
 }
 
-/* Korean wraps between any two syllables by default, so `친구에게` comes
-   back as `친` and `구에게` on the next line. `keep-all` breaks Korean at
+/* Korean wraps between any two syllables by default, so `자리표시` comes
+   back as `자` and `리표시` on the next line. `keep-all` breaks Korean at
    spaces, the way it is written. Not under the Japanese interface: Japanese
    has no spaces, so there a whole sentence became one unbreakable word that
    set the width of its row and pushed the page sideways on a phone. */
