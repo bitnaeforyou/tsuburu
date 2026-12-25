@@ -24,6 +24,8 @@
   import { forget as forgetCards } from '../lib/cards.svelte'
   import { keepThisVisit } from '../lib/kept'
   import { keepScroll } from '../lib/keepScroll.svelte'
+  import { heldCount, noteCount, placeHeld } from '../lib/place'
+  import { MOST_PER_REQUEST } from '../lib/listings'
   import ErrorNote from '../lib/ErrorNote.svelte'
   import Card from '../lib/Card.svelte'
   import Grid from '../lib/Grid.svelte'
@@ -243,7 +245,8 @@
       offset = before.offset
       reachable = before.reachable
       narrowed = before.narrowed
-      stopRestore = restoreScroll(before)
+      // Back along history, the entry puts the opened card back itself.
+      if (!placeHeld()) stopRestore = restoreScroll(before)
       return
     }
     // What was written down carries the ids but not the passages a dialogue
@@ -251,6 +254,13 @@
     // own cache.
     if (before && params.scope === 'dialogue' && before.offset > 0) {
       void reload(before.offset, before)
+      return
+    }
+    // Reloaded once the kept results had gone: as many as the history entry
+    // says were loaded, so the opened card is there to go back to.
+    const count = heldCount()
+    if (count > PAGE && !meaningSearch) {
+      void refill(count)
       return
     }
 
@@ -344,6 +354,7 @@
     const asked = key
     if (sectioned || (ids.length === 0 && hits.length === 0)) return
     remember(asked, { ids, terms, hits, total, offset, reachable, narrowed, scrollY: 0 })
+    noteCount(params.scope === 'dialogue' ? hits.length : ids.length)
   })
 
   // Where the page is, written down as it moves. Never read on the way out:
@@ -380,8 +391,22 @@
   /// page back where it was. For coming back to a list that was written down
   /// without the passages in it.
   async function reload(upTo: number, place: Place) {
-    await load(0, Math.max(PAGE, upTo))
-    stopRestore = restoreScroll(place)
+    await refill(Math.max(PAGE, upTo))
+    if (!placeHeld()) stopRestore = restoreScroll(place)
+  }
+
+  /// Asks for the first `count` results again, in as few answers as the
+  /// server allows. Stops when the search changes under it.
+  async function refill(count: number) {
+    const asked = key
+    const shown = () => (params.scope === 'dialogue' ? hits.length : ids.length)
+    const end = () => Math.min(count, params.scope === 'dialogue' ? reachable : total)
+    await load(0, Math.min(count, MOST_PER_REQUEST))
+    while (key === asked && !error && shown() < end()) {
+      const before = shown()
+      await load(offset, Math.min(count - before, MOST_PER_REQUEST))
+      if (shown() === before) break
+    }
   }
 
   async function load(from: number, want = PAGE) {
@@ -411,7 +436,7 @@
       if (params.scope === 'local') {
         // The snapshot has no popularity data; results are newest first.
         const page = await api.metaSearch(
-          { q: params.query, offset: from, limit: PAGE, language: params.language, kind: params.kind },
+          { q: params.query, offset: from, limit: want, language: params.language, kind: params.kind },
           controller.signal,
         )
         total = page.total
@@ -424,7 +449,7 @@
         {
           q: params.query,
           offset: from,
-          limit: PAGE,
+          limit: want,
           sort: params.sort,
           language: params.language,
           kind: params.kind,

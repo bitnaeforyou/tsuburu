@@ -12,6 +12,7 @@
   import AgeGate from './lib/AgeGate.svelte'
   import { i18n } from './lib/i18n.svelte'
   import { stopHiddenModel } from './lib/meaning'
+  import { keepPlace } from './lib/place'
 
   let route = $state<Route>(parse(location.hash))
 
@@ -29,6 +30,14 @@
     const onHash = () => (route = parse(location.hash))
     addEventListener('hashchange', onHash)
     return () => removeEventListener('hashchange', onHash)
+  })
+
+  // Every screen but a work is a list of works, or a screen that leads to
+  // one, and each history entry keeps its own place. Read per entry, so it
+  // runs again on every address.
+  $effect(() => {
+    if (!confirmed || route.name === 'gallery') return
+    return keepPlace()
   })
 </script>
 

@@ -700,3 +700,40 @@ describe.each(['en', 'ko', 'ja'] as const)('a query said back under the %s inter
     expect(typedIn(screen.getByRole('status'))?.hasAttribute('lang')).toBe(false)
   })
 })
+
+describe('a search reloaded after its kept results are gone', () => {
+  const page = (params: api.SearchParams) => ({
+    ids: Array.from({ length: params.limit }, (_, at) => 777000001 + params.offset + at),
+    terms: [],
+    total: 500,
+    narrowed: false,
+  })
+
+  afterEach(() => history.replaceState(null, ''))
+
+  test('asks for as many results as its history entry says were loaded', async () => {
+    history.replaceState({ tsuburuPlace: { count: 75, opened: '#/g/777000060', top: 80 } }, '')
+    asked.search.mockImplementation(page)
+    opened({ scope: 'hitomi', query: 'glasses', order: 'default' })
+    await waitFor(() => expect(asked.search).toHaveBeenCalled())
+    expect(asked.search.mock.calls.map(([params]) => [params.offset, params.limit])).toEqual([[0, 75]])
+  })
+
+  test('in answers the server can give, for more than a hundred', async () => {
+    history.replaceState({ tsuburuPlace: { count: 150 } }, '')
+    asked.search.mockImplementation(page)
+    opened({ scope: 'hitomi', query: 'glasses', order: 'default' })
+    await waitFor(() => expect(asked.search).toHaveBeenCalledTimes(2))
+    expect(asked.search.mock.calls.map(([params]) => [params.offset, params.limit])).toEqual([
+      [0, 100],
+      [100, 50],
+    ])
+  })
+
+  test('a new search asks for its first page only', async () => {
+    asked.search.mockImplementation(page)
+    opened({ scope: 'hitomi', query: 'glasses', order: 'default' })
+    await waitFor(() => expect(asked.search).toHaveBeenCalled())
+    expect(asked.search.mock.calls.map(([params]) => [params.offset, params.limit])).toEqual([[0, 25]])
+  })
+})

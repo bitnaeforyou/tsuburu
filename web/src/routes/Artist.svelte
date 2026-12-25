@@ -7,6 +7,9 @@
   import ErrorNote from '../lib/ErrorNote.svelte'
   import { preferred, remember } from '../lib/preferences'
   import { keepScroll } from '../lib/keepScroll.svelte'
+  import { fillTo, keepListing, recallListing } from '../lib/listings'
+  import { heldCount, noteCount } from '../lib/place'
+  import { untrack } from 'svelte'
 
   // A series lists the same way an artist does and comes from the same kind
   // of list; the only thing an artist has that a series does not is somebody
@@ -29,13 +32,62 @@
   // key is the artist, so two of them do not share a position.
   $effect(() => keepScroll(`${namespace}:${artist}`, () => ids.length > 0))
 
+  const key = $derived(`${namespace}:${artist}:${language}`)
+  /// Set while the reader picks another language, which is not the list the
+  /// history entry was left on.
+  let narrowing = false
+
+  // Coming back from a work, the pages loaded before are still in this tab;
+  // after a reload, the history entry says how many there were.
   $effect(() => {
-    const key = `${namespace}:${artist}:${language}`
-    void key
-    ids = []
-    info = null
-    void load(0)
+    const listed = key
+    untrack(() => {
+      const before = recallListing(listed)
+      if (before) {
+        asked++
+        loading = false
+        error = null
+        info = before.info
+        ids = before.ids
+        return
+      }
+      ids = []
+      info = null
+      // Narrowing to another language stays on the same entry, and starts
+      // that list from its first page.
+      const count = narrowing ? 0 : heldCount()
+      narrowing = false
+      void (count > PAGE ? refill(count) : load(0))
+    })
   })
+
+  $effect(() => {
+    const listed = key
+    if (!info || ids.length === 0) return
+    keepListing(listed, { info, ids })
+    noteCount(ids.length)
+  })
+
+  /// Asks again for as many works as were loaded before the reload.
+  async function refill(count: number) {
+    const mine = ++asked
+    loading = true
+    error = null
+    try {
+      const page = (from: number, limit: number) =>
+        namespace === 'series'
+          ? api.series(artist, from, limit, language)
+          : api.artist(artist, from, limit, language)
+      const found = await fillTo(count, page)
+      if (mine !== asked) return
+      info = found.info
+      ids = found.ids
+    } catch (cause) {
+      if (mine === asked) error = cause
+    } finally {
+      if (mine === asked) loading = false
+    }
+  }
 
   /// Which fetch is the current one. This screen is reused from one artist
   /// to the next, so a slow answer for the one you left must not land on the
@@ -64,6 +116,7 @@
   /// Narrowing here says what to read from now on, the way it does on the
   /// search screen - one filter, not one per screen.
   function narrow(chosen: string) {
+    narrowing = chosen !== language
     language = chosen
     remember({ language: chosen })
   }
