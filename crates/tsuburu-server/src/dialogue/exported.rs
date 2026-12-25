@@ -121,6 +121,12 @@ struct Written {
     /// file could not be removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     withdrawn: bool,
+    /// Set on a file an export that made new files, or "Delete all of it",
+    /// could not remove. The count of removed files was cleared then and the
+    /// file has the withdrawn line of its own, so removing it later is not
+    /// counted: Settings must not ask for an export the new files made.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    replaced: bool,
 }
 
 impl Written {
@@ -134,6 +140,7 @@ impl Written {
             share: Some(share),
             galleries: Some(galleries),
             withdrawn: false,
+            replaced: false,
         }
     }
 
@@ -266,7 +273,10 @@ fn replace_with(
     // the half of a background-only one that was written.
     let (stale, current): (Vec<Written>, Vec<Written>) =
         recorded.into_iter().partition(|written| !new_names.contains(written.name.as_str()));
-    let removal = remove(dir, stale);
+    let mut removal = remove(dir, stale);
+    if cut_short.is_none() {
+        removal.mark_replaced();
+    }
     record(store, &[current, removal.kept].concat())?;
     set_pending(store, still_there(dir, &left_pending).chain(stuck))?;
     if cut_short.is_none() {
@@ -308,7 +318,8 @@ pub fn remove_all(
             .chain(left_pending.iter().map(String::as_str)),
     );
     set_pending(store, still_there(dir, &left_pending))?;
-    let removal = remove(dir, earlier);
+    let mut removal = remove(dir, earlier);
+    removal.mark_replaced();
     record(store, &removal.kept)?;
     removal.failure.map_or(Ok(()), Err)
 }
@@ -722,7 +733,8 @@ fn remove_temporaries<'a>(dir: &Path, names: impl IntoIterator<Item = &'a str>) 
 struct Removal {
     /// The records of files that could not be read or removed, withdrawn.
     kept: Vec<Written>,
-    /// How many it removed.
+    /// How many it removed, leaving out those an export or "Delete all of
+    /// it" already replaced.
     removed: usize,
     /// Whether any entry was dropped or newly withdrawn, so the record must
     /// be written again.
@@ -750,7 +762,7 @@ fn remove(dir: &Path, records: Vec<Written>) -> Removal {
             Check::Unreadable(err) => err,
             Check::AsWritten(_) => match std::fs::remove_file(&path) {
                 Ok(()) => {
-                    removed += 1;
+                    removed += usize::from(!written.replaced);
                     changed = true;
                     continue;
                 }
@@ -768,6 +780,16 @@ fn remove(dir: &Path, records: Vec<Written>) -> Removal {
     }
     let failure = first.map(|first| ExportedError::Remove { count: kept.len(), first });
     Removal { kept, removed, changed, failure }
+}
+
+impl Removal {
+    /// The files kept are left over from an export or a delete that clears
+    /// the count of removed files.
+    fn mark_replaced(&mut self) {
+        for written in &mut self.kept {
+            written.replaced = true;
+        }
+    }
 }
 
 /// What became of a recorded file.
@@ -1754,7 +1776,8 @@ mod tests {
 
     /// An export that made its new files says nothing more about removed
     /// ones, also when an earlier file could not be removed: that one has a
-    /// line of its own.
+    /// line of its own, and the sweep that removes it later does not count
+    /// it either.
     #[cfg(unix)]
     #[test]
     fn an_export_that_made_new_files_clears_the_count_even_when_an_old_one_stays() {
@@ -1779,6 +1802,42 @@ mod tests {
         std::fs::set_permissions(&earlier, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(failed, Err(ExportedError::Remove { count: 1, .. })), "{failed:?}");
         assert_eq!(removed_count(&store).unwrap(), 0);
+        // The new files hold READ too, so it is made this machine's here.
+        store.enqueue(&[READ], Priority::Background).unwrap();
+        let page = PageText { page: 0, lines: vec![format!("{READ}")] };
+        assert_eq!(store.complete(READ, &[page]).unwrap(), tsuburu_dialogue::Recorded::Stored);
+
+        let mut new_names: Vec<String> = later.iter().map(|file| file.name.clone()).collect();
+        new_names.sort_unstable();
+        assert_eq!(listed(&store, &shards), (new_names.clone(), 0, 0));
+        assert_eq!(names_in(&shards), new_names, "the earlier file is still there");
+    }
+
+    /// The same for "Delete all of it": the file it could not remove goes at
+    /// a later sweep without counting as one to export again for.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_delete_all_left_is_not_counted_when_a_later_sweep_removes_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, files) = exported(dir.path(), &[SWEPT]);
+        let shards = folder(dir.path());
+        replace(&exclusive(), &store, &shards, Share::Full, &files).unwrap();
+        let earlier = shards.join(&files[0].name);
+        std::fs::set_permissions(&earlier, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&earlier).is_ok() {
+            // Running as root, which reads anything: nothing to test here.
+            return;
+        }
+
+        withdraw_all(&exclusive(), &store).unwrap();
+        let failed = remove_all(&exclusive(), &store, &shards);
+        forget_set_aside(&exclusive(), &store).unwrap();
+
+        std::fs::set_permissions(&earlier, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(failed, Err(ExportedError::Remove { count: 1, .. })), "{failed:?}");
+        assert_eq!(listed(&store, &shards), (Vec::new(), 0, 0));
+        assert!(names_in(&shards).is_empty(), "left: {:?}", names_in(&shards));
     }
 
     /// "Delete all of it" withdraws every entry before anything is deleted,
