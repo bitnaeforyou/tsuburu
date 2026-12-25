@@ -24,7 +24,8 @@ const SKIPPED_DIRS = new Set(['target', 'node_modules', 'dist', 'gen'])
 /// `any(test, feature = "…")` holds test data too), and the attributes and
 /// visibility that may follow it before `mod`. An `any(…)` with a platform or
 /// another condition, such as `any(windows, test)`, is a production module
-/// that tests also build, so it does not count. `test` inside a string or
+/// that tests also build, so it does not count, and each such module must be
+/// listed as one (`PRODUCTION_MODULES_TESTS_BUILD`). `test` inside a string or
 /// directly under `not(…)` does not count either. The rule is not exact: a
 /// deeper negation such as `all(unix, not(any(test)))` would still start a
 /// region, which reads more than it should and so cannot hide a hash.
@@ -37,6 +38,14 @@ const TEST_MODULE_START = new RegExp(TEST_CFG + String.raw`\w+\s*\{`)
 const TEST_ATTRIBUTE = /#\[(?:tokio::)?test\b/
 /// A test module kept in its own file is test code from its first line.
 const OUT_OF_LINE_TEST_MODULE = new RegExp(TEST_CFG + String.raw`(\w+)\s*;`, 'g')
+/// Any module behind `cfg(any(…))`, inline or out of line, with its members.
+const ANY_CFG_MODULE =
+  /#\[cfg\(any\(((?:[^()\]]|\([^()\]]*\))*)\)\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+(\w+)/g
+/// Modules behind `any(test, <not a feature>)` that were looked at and are
+/// production code tests also build, so only their own test modules are
+/// read. A module that holds test data must not be added here; give its data
+/// a `cfg(test)` or `any(test, feature = "…")` of its own instead.
+const PRODUCTION_MODULES_TESTS_BUILD = new Set(['crates/tsuburu-ocr/src/lib.rs: mod windows_languages'])
 
 const SHA256_HEX = /(?<![0-9A-Za-z_])[0-9a-f]{64}(?![0-9A-Za-z_])/g
 /// Digests of public test vectors that tests compare against on purpose.
@@ -117,6 +126,40 @@ function testText(path: string, testModuleFiles: Set<string>): string | null {
 function testRegion(source: string): string | null {
   const starts = [source.search(TEST_MODULE_START), source.search(TEST_ATTRIBUTE)].filter((at) => at >= 0)
   return starts.length === 0 ? null : source.slice(Math.min(...starts))
+}
+
+/// The members of an `any(…)` list, split at its top-level commas.
+function anyMembers(list: string): string[] {
+  const members: string[] = []
+  let depth = 0
+  let current = ''
+  for (const character of list) {
+    if (character === '(') depth += 1
+    if (character === ')') depth -= 1
+    if (character === ',' && depth === 0) {
+      members.push(current.trim())
+      current = ''
+      continue
+    }
+    current += character
+  }
+  if (current.trim()) members.push(current.trim())
+  return members
+}
+
+/// The modules in `source` behind an `any(…)` that names `test` beside
+/// something other than a feature. The region rule does not read them,
+/// because such a module is usually production code that tests also build,
+/// but one that holds test data would then go unread, so each must be a
+/// decision: listed in `PRODUCTION_MODULES_TESTS_BUILD`, or given a cfg the
+/// region reads.
+function mixedTestModules(path: string, source: string): string[] {
+  return [...source.matchAll(ANY_CFG_MODULE)]
+    .filter(([, list]) => {
+      const members = anyMembers(list)
+      return members.includes('test') && members.some((member) => !new RegExp(`^${ANY_TEST_MEMBER}$`).test(member))
+    })
+    .map(([, , name]) => `${relative(ROOT, path).split(sep).join('/')}: mod ${name}`)
 }
 
 /// The files `#[cfg(test)] mod name;` in `path` loads, by Rust's module path
@@ -255,6 +298,39 @@ test('a production module that tests also build is not read as test data', () =>
   )
   expect(files).toContain('crates/tsuburu-ocr/src/windows_languages.rs')
   expect(languages?.text.startsWith('#[cfg(test)]')).toBe(true)
+})
+
+test('every module behind any(test, <not a feature>) has been decided', () => {
+  const undecided = rustSources
+    .flatMap(({ path, source }) => mixedTestModules(path, source))
+    .filter((module) => !PRODUCTION_MODULES_TESTS_BUILD.has(module))
+  expect(undecided).toEqual([])
+  for (const decided of PRODUCTION_MODULES_TESTS_BUILD) {
+    const file = decided.slice(0, decided.indexOf(':'))
+    const source = readFileSync(join(ROOT, ...file.split('/')), 'utf8')
+    expect(mixedTestModules(join(ROOT, ...file.split('/')), source), 'a decided module is still there').toContain(decided)
+  }
+})
+
+test('a data module behind any(test, <not a feature>) is found, a test or feature one is not', () => {
+  const lib = join(ROOT, 'crates', 'example', 'src', 'lib.rs')
+  const source = [
+    '#[cfg(any(test, unix))]',
+    'pub(crate) mod vectors {',
+    '}',
+    '#[cfg(any(all(unix, target_os = "linux"), test))]',
+    'mod linux;',
+    '#[cfg(any(test, feature = "mock"))]',
+    'pub mod mock {',
+    '}',
+    '#[cfg(any(feature = "test", unix))]',
+    'mod real {',
+    '}',
+    '#[cfg(test)]',
+    'mod tests;',
+  ].join('\n')
+  expect(mixedTestModules(lib, source)).toEqual(['crates/example/src/lib.rs: mod vectors', 'crates/example/src/lib.rs: mod linux'])
+  expect(anyMembers('all(unix, target_os = "linux"), test')).toEqual(['all(unix, target_os = "linux")', 'test'])
 })
 
 test('an out-of-line test module whose file is not found is reported, not dropped', () => {
