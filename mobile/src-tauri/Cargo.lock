@@ -4598,7 +4598,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tsuburu-avif"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "avif-parse",
  "rav1d",
@@ -4607,7 +4607,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-dialogue"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "flate2",
  "lz4_flex",
@@ -4624,7 +4624,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-downloads"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "redb",
  "serde",
@@ -4635,7 +4635,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-embed"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "futures-util",
  "getrandom 0.3.4",
@@ -4653,7 +4653,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-fetch"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "futures-util",
  "quick_cache",
@@ -4666,7 +4666,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-hitomi"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "futures-util",
  "serde",
@@ -4677,7 +4677,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-host"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "cc",
  "jni",
@@ -4686,7 +4686,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-keywords"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "lz4_flex",
  "redb",
@@ -4695,14 +4695,14 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-korean"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tsuburu-meta"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "lz4_flex",
  "memchr",
@@ -4716,7 +4716,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-mobile"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "axum",
  "objc2",
@@ -4736,7 +4736,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-net"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "reqwest 0.12.28",
  "url",
@@ -4744,7 +4744,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-ocr"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "objc2",
  "objc2-core-foundation",
@@ -4761,7 +4761,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-server"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -4792,7 +4792,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-store"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "directories",
  "redb",
@@ -4804,11 +4804,11 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-text"
-version = "0.6.21"
+version = "0.6.22"
 
 [[package]]
 name = "tsuburu-update"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "ed25519-dalek",
  "futures-util",
@@ -4826,7 +4826,7 @@ dependencies = [
 
 [[package]]
 name = "tsuburu-vocabulary"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "flate2",
 ]
