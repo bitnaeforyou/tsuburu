@@ -139,7 +139,7 @@ describe('every request that changes something', () => {
     forget: () => api.forget(1),
     forgetRead: () => api.forgetRead(),
     oldShards: () => api.oldShards(),
-    removeOldShards: () => api.removeOldShards(['a']),
+    removeOldShards: () => api.removeOldShards([{ name: 'a', bytes: 1, modified: '1' }]),
   } satisfies Record<Exclude<keyof typeof api, 'ApiError'>, () => unknown>
 
   const SAFELISTED = ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data']

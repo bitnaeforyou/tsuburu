@@ -73,13 +73,17 @@
   // Shard-named files no export recorded, which tsuburu neither offers nor
   // removes unless the reader confirms. `confirmedOld` is the set counted
   // when the question opened, and the only one the answer removes.
-  let oldShards = $state<string[]>([])
+  let oldShards = $state<api.OldShard[]>([])
   let removingOld = $state(false)
-  let confirmedOld = $state<string[]>([])
+  let confirmedOld = $state<api.OldShard[]>([])
   let oldBusy = $state(false)
-  let oldError = $state<unknown>(null)
+  // What failed, and the sentence for it: counting and removing fail apart.
+  let oldError = $state<{ cause: unknown; sentence: Key } | null>(null)
+  // How many the last removal took, spoken once the block it sat in is gone.
+  let oldOutcome = $state('')
   let removeOldButton = $state<HTMLButtonElement | null>(null)
   let removeOldCancelButton = $state<HTMLButtonElement | null>(null)
+  let shareHeading = $state<HTMLElement | null>(null)
   let exchangeResult = $state<string | null>(null)
   let exchanging = $state(false)
   // What this machine can do with an exported file: shown where it is on a
@@ -352,6 +356,9 @@
       // folder has been read again.
       shards = null
     } catch (cause) {
+      // The lines went and some files did not: the sentence counts what the
+      // list still offers, so it is read first.
+      if (filesLeft(cause)) await reloadShards()
       cacheError = cause
     } finally {
       await loadCache()
@@ -360,6 +367,17 @@
       cacheBusy = false
       await settleForgetAll()
     }
+  }
+
+  const filesLeft = (cause: unknown) => cause instanceof api.ApiError && cause.code === 'exports_left'
+
+  // A delete that forgot the lines but left exported files must not say the
+  // lines are still kept.
+  function forgetFailure(cause: unknown): string {
+    if (!filesLeft(cause)) return explainRefusal(cause, 'settings.failed.forget')
+    return shards
+      ? t('settings.failed.forgetExportsLeft', { n: number(shards.files.length) })
+      : t('settings.failed.forgetExportsLeftUncounted')
   }
 
   // The pressed answer was disabled while it ran and the row it sat in may
@@ -373,7 +391,7 @@
 
   async function reloadOldShards() {
     try {
-      oldShards = (await api.oldShards()).names
+      oldShards = (await api.oldShards()).files
     } catch {
       // Nothing is offered for removal that may not be there.
       oldShards = []
@@ -384,14 +402,22 @@
   // exactly what they were told.
   async function askRemoveOld() {
     oldError = null
+    oldOutcome = ''
+    let counted: api.OldShard[]
     try {
-      confirmedOld = (await api.oldShards()).names
+      counted = (await api.oldShards()).files
     } catch (cause) {
-      oldError = cause
+      oldError = { cause, sentence: 'settings.failed.oldExportsRead' }
       return
     }
-    oldShards = confirmedOld
-    if (confirmedOld.length === 0) return
+    oldShards = counted
+    confirmedOld = counted
+    if (counted.length === 0) {
+      // The button that asked is gone with the line it sat beside.
+      await tick()
+      shareHeading?.focus()
+      return
+    }
     removingOld = true
     await tick()
     removeOldCancelButton?.focus()
@@ -414,19 +440,34 @@
   async function removeOld() {
     oldBusy = true
     oldError = null
+    oldOutcome = ''
+    let removed: number | null = null
     try {
-      await api.removeOldShards(confirmedOld)
+      removed = (await api.removeOldShards(confirmedOld)).removed
       removingOld = false
     } catch (cause) {
-      oldError = cause
+      oldError = { cause, sentence: 'settings.failed.removeOldExports' }
     } finally {
       await reloadOldShards()
+      if (removingOld) narrowConfirmedOld()
       oldBusy = false
+      if (removed !== null) oldOutcome = t('dialogue.removedOld', { n: number(removed) })
       await tick()
+      // The pressed answer was disabled while it ran. The question stays
+      // after a failure; after a success the block may be gone altogether,
+      // and the heading above it is what is left.
       if (!document.activeElement || document.activeElement === document.body) {
-        ;(removeOldCancelButton ?? removeOldButton)?.focus()
+        ;(removeOldCancelButton ?? removeOldButton ?? shareHeading)?.focus()
       }
     }
+  }
+
+  // After a removal that took some of the files, the question asks about
+  // those still there and no others.
+  function narrowConfirmedOld() {
+    const listed = new Set(oldShards.map((file) => file.name))
+    confirmedOld = confirmedOld.filter((file) => listed.has(file.name))
+    if (confirmedOld.length === 0) removingOld = false
   }
 
   async function reloadShards() {
@@ -555,11 +596,12 @@
             })
     } catch (cause) {
       exchangeResult = cause instanceof Error ? cause.message : String(cause)
+      // The new files may be written while an earlier one could not be
+      // removed, and the list has to say so. Not after a success: its answer
+      // is the only one that says how many works each file holds.
+      void reloadShards()
     } finally {
       exchanging = false
-      // Also after a failure: the new files may be written while an earlier
-      // one could not be removed, and the list has to say so.
-      void reloadShards()
       void reloadOldShards()
     }
   }
@@ -1176,7 +1218,7 @@
           <p class="muted small" role="status">{t('dialogue.cacheLoading')}</p>
         {/if}
         {#if cacheError}
-          {@render failure('cache-failure', cacheError, explainRefusal(cacheError, 'settings.failed.forget'))}
+          {@render failure('cache-failure', cacheError, forgetFailure(cacheError))}
         {/if}
         {#if cacheListError}
           {@render failure(
@@ -1203,7 +1245,7 @@
 
     <section class="panel">
       <div class="exchange">
-        <h2>{t('dialogue.share')}</h2>
+        <h2 id="share-heading" bind:this={shareHeading} tabindex="-1">{t('dialogue.share')}</h2>
         <p class="muted small">{t('dialogue.shareNote')}</p>
         <div class="row">
           <label class="check">
@@ -1255,10 +1297,12 @@
         {#if oldError}
           {@render failure(
             'remove-old-failure',
-            oldError,
-            explainRefusal(oldError, 'settings.failed.removeOldExports'),
+            oldError.cause,
+            explainRefusal(oldError.cause, oldError.sentence),
           )}
         {/if}
+        <!-- In the page before a removal ends, so its outcome is spoken. -->
+        <p class="sr-only" role="status">{oldOutcome}</p>
         {#if exchangeResult}<p class="muted small">{exchangeResult}</p>{/if}
         {#if shards && shards.files.length}
           {@const names = shards.files.map((f) => f.name)}

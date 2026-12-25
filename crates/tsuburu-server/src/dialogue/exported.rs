@@ -22,6 +22,13 @@ use tsuburu_dialogue::{DialogueError, DialogueStore, Shard};
 /// The store setting that holds the record.
 const RECORD_KEY: &str = "exported_shards";
 
+/// The names an export is about to write, set down before it creates
+/// their temporary files and cleared once it is done. Kept apart from the
+/// record, which names a file only once it is in place, so an export that
+/// fails or is killed never leaves a name recorded for a file it did not
+/// write; this is what proves a temporary file it left behind is its own.
+const PENDING_KEY: &str = "exported_shards_pending";
+
 /// Where an unreadable record is kept. A later one is added on a line of its
 /// own rather than written over an earlier one.
 const UNREADABLE_RECORD_KEY: &str = "exported_shards_unreadable";
@@ -75,7 +82,7 @@ pub enum ExportedError {
     #[error("could not write {name}: {source}")]
     Write { name: String, source: std::io::Error },
     #[error(
-        "{name} is already in the shard folder and was not written by tsuburu, so it was left alone"
+        "{name} is already in the shard folder with other content, so nothing was exported; move it away, or remove it with \"Remove old export files\" if it is listed there"
     )]
     Occupied { name: String },
     #[error("{count} shard files could not be removed and are still there: {first}")]
@@ -86,16 +93,19 @@ pub enum ExportedError {
 /// earlier export wrote that is not among them.
 ///
 /// Each file is written under a temporary name and renamed into place, so a
-/// file under a shard name is either whole or absent. A name already taken
-/// by anything but a plain file holding the same bytes (a link, a folder, a
-/// file of the reader's) stops the export before anything is written.
+/// file under a shard name is either whole or absent, and its name enters
+/// the record only once it is in place. A name already taken by anything
+/// but a plain file holding the same bytes (a link, a folder, a file of the
+/// reader's) stops the export before anything is written. The earlier files
+/// this export replaces are removed even when one of its writes failed.
 ///
 /// # Errors
 ///
 /// [`ExportedError::Occupied`] for a taken name, [`ExportedError::Write`]
-/// when a file could not be written, [`ExportedError::Remove`] when an
-/// earlier file could not be removed (the new files are written by then),
-/// and [`ExportedError::Store`] when the record could not be read or kept.
+/// when a file could not be written (the earlier files are removed by then),
+/// [`ExportedError::Remove`] when an earlier file could not be removed (the
+/// new files are written by then), and [`ExportedError::Store`] when the
+/// record could not be read or kept.
 pub fn replace(
     _held: &Exclusive,
     store: &DialogueStore,
@@ -117,24 +127,41 @@ fn replace_with(
         }
     }
     let earlier = record_for_writing(store)?;
-    let written: Vec<Written> =
-        files.iter().map(|(name, bytes)| Written::of(name, bytes)).collect();
-    let stale: Vec<Written> =
-        earlier.into_iter().filter(|old| !written.iter().any(|new| new.name == old.name)).collect();
-    // Recorded before anything is written, so a temporary file a crash
-    // leaves behind is proven this program's by the record and its name.
-    let pending = [written.as_slice(), stale.as_slice()].concat();
-    record(store, &pending)?;
-    remove_temporaries(dir, &pending);
+    let new_names: HashSet<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    let left_pending = pending(store)?;
+    set_pending(store, files.iter().map(|(name, _)| name.as_str()))?;
+    let earlier_names = earlier.iter().map(|written| written.name.as_str());
+    remove_temporaries(
+        dir,
+        earlier_names
+            .chain(left_pending.iter().map(String::as_str))
+            .chain(new_names.iter().copied()),
+    );
 
+    let mut recorded = earlier;
+    let mut cut_short = None;
     for (name, bytes) in files {
-        write_whole(dir, name, bytes, &write)
-            .map_err(|source| ExportedError::Write { name: name.clone(), source })?;
+        if let Err(source) = write_whole(dir, name, bytes, &write) {
+            cut_short = Some(ExportedError::Write { name: name.clone(), source });
+            break;
+        }
+        // Only now is the file under this name one this program wrote.
+        recorded.retain(|written| written.name != *name);
+        recorded.push(Written::of(name, bytes));
+        record(store, &recorded)?;
     }
 
+    // Also when a write failed: a full export must not stay offered beside
+    // the half of a background-only one that was written.
+    let (stale, current): (Vec<Written>, Vec<Written>) =
+        recorded.into_iter().partition(|written| !new_names.contains(written.name.as_str()));
     let (kept, failure) = remove(dir, stale);
-    record(store, &[written, kept].concat())?;
-    failure.map_or(Ok(()), Err)
+    record(store, &[current, kept].concat())?;
+    set_pending(store, std::iter::empty())?;
+    match cut_short.or(failure) {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// Removes every file an export wrote into `dir`.
@@ -149,7 +176,15 @@ pub fn remove_all(
     dir: &Path,
 ) -> Result<(), ExportedError> {
     let earlier = record_for_writing(store)?;
-    remove_temporaries(dir, &earlier);
+    let left_pending = pending(store)?;
+    remove_temporaries(
+        dir,
+        earlier
+            .iter()
+            .map(|written| written.name.as_str())
+            .chain(left_pending.iter().map(String::as_str)),
+    );
+    set_pending(store, std::iter::empty())?;
     let (kept, failure) = remove(dir, earlier);
     record(store, &kept)?;
     failure.map_or(Ok(()), Err)
@@ -160,7 +195,7 @@ pub fn remove_all(
 pub fn offered(store: &DialogueStore, dir: &Path) -> Result<Vec<(String, u64)>, DialogueError> {
     let mut files: Vec<(String, u64)> = record_for_reading(store)?
         .into_iter()
-        .filter(|written| crate::dialogue::is_shard_name(&written.name))
+        .filter(|written| is_shard_name(&written.name))
         .filter(|written| {
             std::fs::symlink_metadata(dir.join(&written.name))
                 .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == written.bytes)
@@ -187,25 +222,54 @@ pub fn read_offered(
     }
 }
 
+/// A plain file named like a shard that no export recorded, as it was when
+/// it was counted. The reader confirms removing exactly these; a file that
+/// differs in any of the three when the answer comes is left alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OldFile {
+    pub name: String,
+    pub bytes: u64,
+    /// When it was last changed, in nanoseconds since 1970 as a decimal
+    /// string: a number that size does not survive JSON in a browser.
+    pub modified: String,
+}
+
 /// Every plain file in `dir` named like a shard that the record does not
-/// name, by name. Links and folders are left out.
-pub fn unrecorded(store: &DialogueStore, dir: &Path) -> Result<Vec<String>, DialogueError> {
+/// name. Links, folders and whatever is inside a folder are left out.
+pub fn unrecorded(store: &DialogueStore, dir: &Path) -> Result<Vec<OldFile>, DialogueError> {
     let recorded = recorded_names(store)?;
     let Ok(entries) = std::fs::read_dir(dir) else { return Ok(Vec::new()) };
-    let mut names: Vec<String> = entries
+    let mut files: Vec<OldFile> = entries
         .flatten()
-        // `DirEntry::file_type` does not follow a link.
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| crate::dialogue::is_shard_name(name) && !recorded.contains(name))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !is_shard_name(&name) || recorded.contains(&name) {
+                return None;
+            }
+            // Not followed: a link is not a file of this folder's.
+            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+            meta.file_type().is_file().then(|| OldFile {
+                name,
+                bytes: meta.len(),
+                modified: modified_of(&meta),
+            })
+        })
         .collect();
-    names.sort_unstable();
-    Ok(names)
+    files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    Ok(files)
+}
+
+fn modified_of(meta: &std::fs::Metadata) -> String {
+    meta.modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or_else(String::new, |since| since.as_nanos().to_string())
 }
 
 /// Removes those of `confirmed` that are still unrecorded plain files named
-/// like shards, and returns how many it removed. A name that no longer
-/// qualifies, or was never in the folder, is skipped.
+/// like shards, of the same length and last changed at the same moment as
+/// when they were counted, and returns how many it removed. Any other is
+/// skipped.
 ///
 /// # Errors
 ///
@@ -214,18 +278,18 @@ pub fn remove_unrecorded(
     _held: &Exclusive,
     store: &DialogueStore,
     dir: &Path,
-    confirmed: &[String],
+    confirmed: &[OldFile],
 ) -> Result<usize, ExportedError> {
     let still = unrecorded(store, dir)?;
     let mut removed = 0;
     let mut left = 0;
     let mut first = None;
-    for name in confirmed.iter().filter(|name| still.contains(name)) {
-        match std::fs::remove_file(dir.join(name)) {
+    for file in confirmed.iter().filter(|file| still.contains(file)) {
+        match std::fs::remove_file(dir.join(&file.name)) {
             Ok(()) => removed += 1,
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(err) => {
-                tracing::warn!(%name, %err, "could not remove an old shard file");
+                tracing::warn!(name = %file.name, %err, "could not remove an old shard file");
                 left += 1;
                 first.get_or_insert(err);
             }
@@ -235,6 +299,13 @@ pub fn remove_unrecorded(
         Some(first) => Err(ExportedError::Remove { count: left, first }),
         None => Ok(removed),
     }
+}
+
+/// Whether `name` is one an export writes: the shard grammar exactly, so
+/// nothing that could lead out of the folder, and nothing no export would
+/// ever have written.
+pub(crate) fn is_shard_name(name: &str) -> bool {
+    Shard::parse_file_name(name).is_some()
 }
 
 /// Whether `bytes` may be written at `path`: nothing is there, or a plain
@@ -264,30 +335,47 @@ fn write_whole(
     let temporary = dir.join(temporary_name(name));
     // `create_new` refuses anything already there, a link included.
     let mut file = File::options().write(true).create_new(true).open(&temporary)?;
-    let written = write(&mut file, bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::rename(&temporary, dir.join(name)));
-    if written.is_err() {
-        drop(file);
+    let whole = write(&mut file, bytes).and_then(|()| file.sync_all());
+    // Closed before the rename: Windows refuses to rename a file that is
+    // open without delete sharing, and some scanners open it that way.
+    drop(file);
+    let placed = whole.and_then(|()| std::fs::rename(&temporary, dir.join(name)));
+    if placed.is_err() {
         if let Err(err) = std::fs::remove_file(&temporary) {
             tracing::warn!(%name, %err, "could not remove a shard file that was cut short");
         }
+        return placed;
     }
-    written
+    sync_folder(dir);
+    Ok(())
 }
 
-/// Removes the temporary file of every name in `records`: an export that
-/// stopped half way left it, and the record and the exact name prove it is
-/// this program's. Only plain files; anything else stays.
-fn remove_temporaries(dir: &Path, records: &[Written]) {
-    for written in records {
-        let path = dir.join(temporary_name(&written.name));
+/// Makes the rename itself durable where the platform lets a folder be
+/// synced. A failure is only logged: the file is in place either way, and
+/// a rename lost to a power cut leaves the record naming a missing file,
+/// which is treated as gone.
+fn sync_folder(dir: &Path) {
+    #[cfg(unix)]
+    if let Err(err) = File::open(dir).and_then(|folder| folder.sync_all()) {
+        tracing::warn!(dir = %dir.display(), %err, "could not sync the shard folder");
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// Removes the temporary file of every name in `names`. Each is a name the
+/// record holds or one an export set down as about to write before it
+/// created that file, so the exact temporary name under it is this
+/// program's own leftover. Only plain files; anything else stays.
+fn remove_temporaries<'a>(dir: &Path, names: impl IntoIterator<Item = &'a str>) {
+    for name in names {
+        let path = dir.join(temporary_name(name));
         let is_file = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file());
         if !is_file {
             continue;
         }
         if let Err(err) = std::fs::remove_file(&path) {
-            tracing::warn!(name = %written.name, %err, "could not remove a shard file that was cut short");
+            tracing::warn!(%name, %err, "could not remove a shard file that was cut short");
         }
     }
 }
@@ -331,7 +419,7 @@ enum Check {
 }
 
 fn check(path: &Path, written: &Written) -> Check {
-    if !crate::dialogue::is_shard_name(&written.name) {
+    if !is_shard_name(&written.name) {
         return Check::Gone;
     }
     // A link is not followed: what it points at was never written here.
@@ -404,6 +492,24 @@ fn record(store: &DialogueStore, written: &[Written]) -> Result<(), DialogueErro
     store.set_setting(RECORD_KEY, &serde_json::to_string(written)?)
 }
 
+/// The names an export set down as about to write and did not clear: it
+/// failed to finish or was killed. One that does not parse names nothing.
+fn pending(store: &DialogueStore) -> Result<Vec<String>, DialogueError> {
+    let Some(raw) = store.setting(PENDING_KEY)? else { return Ok(Vec::new()) };
+    Ok(serde_json::from_str(&raw).unwrap_or_else(|err| {
+        tracing::warn!(%err, "the names an export was writing do not parse; none is cleaned up");
+        Vec::new()
+    }))
+}
+
+fn set_pending<'a>(
+    store: &DialogueStore,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<(), DialogueError> {
+    let names: Vec<&str> = names.into_iter().collect();
+    store.set_setting(PENDING_KEY, &serde_json::to_string(&names)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,6 +551,15 @@ mod tests {
             .collect();
         names.sort_unstable();
         names
+    }
+
+    fn old_names(store: &DialogueStore, dir: &Path) -> Vec<String> {
+        unrecorded(store, dir).unwrap().into_iter().map(|file| file.name).collect()
+    }
+
+    /// An entry for a name that is not counted, as a page could send it.
+    fn asked_for(name: &str) -> OldFile {
+        OldFile { name: name.to_string(), bytes: 0, modified: String::new() }
     }
 
     fn recorded_names_of(store: &DialogueStore) -> Vec<String> {
@@ -623,7 +738,7 @@ mod tests {
         let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
         assert_eq!(names_in(&shards), names);
         assert_eq!(store.setting(UNREADABLE_RECORD_KEY).unwrap().as_deref(), Some("{ not json"));
-        assert_eq!(unrecorded(&store, &shards).unwrap(), names);
+        assert_eq!(old_names(&store, &shards), names);
     }
 
     #[test]
@@ -655,7 +770,6 @@ mod tests {
         assert_eq!(read_offered(&store, &shards, name).unwrap(), None, "the digest is checked");
     }
 
-    #[cfg(unix)]
     #[test]
     fn only_plain_shard_named_files_with_no_record_are_old_and_only_confirmed_ones_go() {
         let dir = tempfile::tempdir().unwrap();
@@ -669,36 +783,203 @@ mod tests {
         std::fs::write(shards.join("notes.txt"), b"mine").unwrap();
         std::fs::write(shards.join("dialogue-1-2-xyz.tsd"), b"not a shard name").unwrap();
         std::fs::create_dir(shards.join("dialogue-5-6-0123456789abcdef.tsd")).unwrap();
-        std::os::unix::fs::symlink(
-            shards.join("notes.txt"),
-            shards.join("dialogue-7-8-0123456789abcdef.tsd"),
-        )
-        .unwrap();
 
         let confirmed = unrecorded(&store, &shards).unwrap();
-        assert_eq!(confirmed, [old.clone(), also_old.clone()]);
+        assert_eq!(old_names(&store, &shards), [old.clone(), also_old.clone()]);
 
         let later = "dialogue-9-10-0123456789abcdef.tsd";
         std::fs::write(shards.join(later), b"arrived after the question").unwrap();
         let mut asked = confirmed.clone();
         asked.extend(
-            ["notes.txt", "dialogue-1-2-xyz.tsd", "dialogue-5-6-0123456789abcdef.tsd"]
-                .map(String::from),
+            [
+                "notes.txt",
+                "dialogue-1-2-xyz.tsd",
+                "dialogue-5-6-0123456789abcdef.tsd",
+                later,
+                files[0].0.as_str(),
+            ]
+            .map(asked_for),
         );
-        asked.push("dialogue-7-8-0123456789abcdef.tsd".into());
-        asked.push(files[0].0.clone());
         let removed = remove_unrecorded(&exclusive(), &store, &shards, &asked).unwrap();
 
         assert_eq!(removed, 2);
         let mut left = vec![
             "dialogue-1-2-xyz.tsd".to_string(),
             "dialogue-5-6-0123456789abcdef.tsd".into(),
-            "dialogue-7-8-0123456789abcdef.tsd".into(),
             later.into(),
             "notes.txt".into(),
             files[0].0.clone(),
         ];
         left.sort_unstable();
         assert_eq!(names_in(&shards), left);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_like_a_shard_is_neither_old_nor_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = exported(dir.path(), &[777_000_001]);
+        let shards = folder(dir.path());
+        std::fs::write(shards.join("notes.txt"), b"mine").unwrap();
+        let link = "dialogue-7-8-0123456789abcdef.tsd";
+        std::os::unix::fs::symlink(shards.join("notes.txt"), shards.join(link)).unwrap();
+
+        assert!(unrecorded(&store, &shards).unwrap().is_empty());
+        let removed = remove_unrecorded(&exclusive(), &store, &shards, &[asked_for(link)]).unwrap();
+
+        assert_eq!(removed, 0);
+        assert!(std::fs::symlink_metadata(shards.join(link)).unwrap().is_symlink());
+        assert_eq!(std::fs::read(shards.join("notes.txt")).unwrap(), b"mine");
+    }
+
+    /// Only a name the shard grammar accepts is one an export could have
+    /// written, so only such a file is counted or removed.
+    #[test]
+    fn old_files_are_counted_and_removed_by_the_shard_grammar_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = exported(dir.path(), &[777_000_001]);
+        let shards = folder(dir.path());
+        let near_misses = [
+            "dialogue--7-0123456789abcdef.tsd",
+            "dialogue-7--0123456789abcdef.tsd",
+            "dialogue-010-20-0123456789abcdef.tsd",
+            "dialogue-1-2-0123456789ABCDEF.tsd",
+            "dialogue-5-3-0123456789abcdef.tsd",
+        ];
+        for name in near_misses {
+            std::fs::write(shards.join(name), b"not a name an export writes").unwrap();
+        }
+        let real = "dialogue-0-99999-0123456789abcdef.tsd";
+        std::fs::write(shards.join(real), b"an earlier version's").unwrap();
+
+        assert_eq!(old_names(&store, &shards), [real]);
+        let asked: Vec<OldFile> = near_misses.map(asked_for).into();
+        assert_eq!(remove_unrecorded(&exclusive(), &store, &shards, &asked).unwrap(), 0);
+        let confirmed = unrecorded(&store, &shards).unwrap();
+        assert_eq!(remove_unrecorded(&exclusive(), &store, &shards, &confirmed).unwrap(), 1);
+
+        let mut left: Vec<String> = near_misses.map(String::from).into();
+        left.sort_unstable();
+        assert_eq!(names_in(&shards), left);
+    }
+
+    /// The listing is not recursive and no shard name holds a separator, so
+    /// a shard inside a subfolder is neither counted nor removed.
+    #[test]
+    fn a_shard_in_a_subfolder_is_neither_counted_nor_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = exported(dir.path(), &[777_000_001]);
+        let shards = folder(dir.path());
+        std::fs::create_dir(shards.join("kept")).unwrap();
+        let inside = shards.join("kept").join("dialogue-1-2-0123456789abcdef.tsd");
+        std::fs::write(&inside, b"the reader's").unwrap();
+
+        assert!(unrecorded(&store, &shards).unwrap().is_empty());
+        let asked = [asked_for("kept/dialogue-1-2-0123456789abcdef.tsd")];
+        assert_eq!(remove_unrecorded(&exclusive(), &store, &shards, &asked).unwrap(), 0);
+        assert!(inside.exists());
+    }
+
+    /// What the reader confirmed is the file as it was counted: one changed
+    /// in length or in time since the question opened is left alone.
+    #[test]
+    fn a_confirmed_file_that_changed_after_the_question_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = exported(dir.path(), &[777_000_001]);
+        let shards = folder(dir.path());
+        let longer = "dialogue-1-2-0123456789abcdef.tsd";
+        let touched = "dialogue-3-4-0123456789abcdef.tsd";
+        let untouched = "dialogue-5-6-0123456789abcdef.tsd";
+        for name in [longer, touched, untouched] {
+            std::fs::write(shards.join(name), b"an earlier version's").unwrap();
+        }
+        let confirmed = unrecorded(&store, &shards).unwrap();
+
+        std::fs::write(shards.join(longer), b"an earlier version's, and more").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(shards.join(touched))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let removed = remove_unrecorded(&exclusive(), &store, &shards, &confirmed).unwrap();
+
+        assert_eq!(removed, 1);
+        assert_eq!(names_in(&shards), [longer, touched]);
+    }
+
+    /// A file already under a name, holding the same bytes, is not the
+    /// export's until the export's own file is renamed over it. If that write
+    /// fails, the file stays unrecorded, so nothing later removes it.
+    #[test]
+    fn a_failed_write_never_records_a_file_that_was_already_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, files) = exported(dir.path(), &[1, 777_000_001]);
+        assert_eq!(files.len(), 2, "one file per range");
+        let shards = folder(dir.path());
+        let (first, _) = &files[0];
+        let (there, bytes) = &files[1];
+        std::fs::write(shards.join(there), bytes).unwrap();
+
+        let failed = replace_with(&store, &shards, &files, |file, contents| {
+            if contents == bytes.as_slice() {
+                return Err(std::io::Error::other("the disk is full"));
+            }
+            file.write_all(contents)
+        });
+
+        assert!(matches!(failed, Err(ExportedError::Write { .. })), "{failed:?}");
+        assert_eq!(recorded_names_of(&store), std::slice::from_ref(first), "only what was written");
+        remove_all(&exclusive(), &store, &shards).unwrap();
+        assert_eq!(names_in(&shards), std::slice::from_ref(there));
+        assert_eq!(std::fs::read(shards.join(there)).unwrap(), *bytes);
+    }
+
+    /// A failed export still removes what earlier exports wrote and this one
+    /// replaces, so a full export never stays offered beside a part of a
+    /// background-only one.
+    #[test]
+    fn a_failed_export_still_removes_the_earlier_files_it_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, earlier) = exported(dir.path(), &[777_000_001]);
+        let shards = folder(dir.path());
+        replace(&exclusive(), &store, &shards, &earlier).unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let (_, later) = exported(elsewhere.path(), &[777_000_002]);
+
+        let failed = replace_with(&store, &shards, &later, |_, _| {
+            Err(std::io::Error::other("the disk is full"))
+        });
+
+        assert!(matches!(failed, Err(ExportedError::Write { .. })), "{failed:?}");
+        assert!(names_in(&shards).is_empty(), "left: {:?}", names_in(&shards));
+        assert!(recorded_names_of(&store).is_empty());
+    }
+
+    /// An export killed after it set down what it was about to write left a
+    /// temporary file whose name never reached the record; the next export
+    /// removes it.
+    #[test]
+    fn a_temporary_file_an_export_killed_part_way_left_is_removed_by_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, files) = exported(dir.path(), &[777_000_001]);
+        let shards = folder(dir.path());
+        let gone = "dialogue-1-2-0123456789abcdef.tsd";
+        set_pending(&store, [gone, files[0].0.as_str()]).unwrap();
+        std::fs::write(shards.join(temporary_name(gone)), b"half").unwrap();
+        std::fs::write(shards.join(temporary_name(&files[0].0)), b"half").unwrap();
+
+        replace(&exclusive(), &store, &shards, &files).unwrap();
+
+        assert_eq!(names_in(&shards), [files[0].0.clone()]);
+        assert!(pending(&store).unwrap().is_empty(), "cleared once done");
+    }
+
+    #[test]
+    fn a_taken_name_is_explained_without_saying_who_wrote_it() {
+        let message = ExportedError::Occupied { name: "x.tsd".into() }.to_string();
+        assert!(!message.contains("not written by tsuburu"), "{message}");
+        assert!(message.contains("Remove old export files"), "{message}");
     }
 }

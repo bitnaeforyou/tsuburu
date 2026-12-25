@@ -327,17 +327,6 @@ fn shards_dir(state: &AppState) -> Result<&PathBuf, ApiError> {
         .ok_or_else(|| storage_error(&"no directory is configured for dialogue shards"))
 }
 
-fn is_shard_name(name: &str) -> bool {
-    // dialogue-<first>-<last>-<16 hex>.tsd ; nothing that could walk the filesystem.
-    let Some(stem) = name.strip_suffix(".tsd") else { return false };
-    let mut parts = stem.split('-');
-    parts.next() == Some("dialogue")
-        && parts.next().is_some_and(|p| p.chars().all(|c| c.is_ascii_digit()))
-        && parts.next().is_some_and(|p| p.chars().all(|c| c.is_ascii_digit()))
-        && parts.next().is_some_and(|p| p.len() == 16 && p.chars().all(|c| c.is_ascii_hexdigit()))
-        && parts.next().is_none()
-}
-
 #[derive(Debug, Deserialize)]
 pub struct ExportBody {
     /// Leave out galleries indexed on request (history, hunts): they say
@@ -422,25 +411,26 @@ pub async fn stored_shards(
 #[derive(Debug, Serialize)]
 pub struct OldShards {
     /// Plain files named like shards that no export of this program
-    /// recorded: written by an earlier version, or put there by someone.
-    pub names: Vec<String>,
+    /// recorded, as they were when counted.
+    pub files: Vec<exported::OldFile>,
 }
 
 /// The shard-named files in the folder that tsuburu did not record writing.
 pub async fn old_shards(State(state): State<Arc<AppState>>) -> Result<Json<OldShards>, ApiError> {
     let dir = shards_dir(&state)?.clone();
     let store = Arc::clone(dialogue(&state)?);
-    let names = tokio::task::spawn_blocking(move || exported::unrecorded(&store, &dir))
+    let files = tokio::task::spawn_blocking(move || exported::unrecorded(&store, &dir))
         .await
         .map_err(|e| storage_error(&e))??;
-    Ok(Json(OldShards { names }))
+    Ok(Json(OldShards { files }))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct RemoveOldShardsBody {
-    /// The files the reader was shown when they confirmed; nothing else is
-    /// removed, a file that turned up since included.
-    pub names: Vec<String>,
+    /// The files the reader was shown when they confirmed, as they were
+    /// then; nothing else is removed, a file that turned up or changed since
+    /// included.
+    pub files: Vec<exported::OldFile>,
 }
 
 /// Removes the old shard files the reader confirmed, of those that still
@@ -453,7 +443,7 @@ pub async fn remove_old_shards(
     let store = Arc::clone(dialogue(&state)?);
     let removed = tokio::task::spawn_blocking(move || {
         let held = exported::exclusive();
-        exported::remove_unrecorded(&held, &store, &dir, &body.names)
+        exported::remove_unrecorded(&held, &store, &dir, &body.files)
     })
     .await
     .map_err(|e| storage_error(&e))?
@@ -484,14 +474,17 @@ pub async fn hand_over_shards(
         return Err(ApiError::bad_request("no shard was named"));
     }
     for name in &body.names {
-        if !is_shard_name(name) {
+        if !exported::is_shard_name(name) {
             return Err(ApiError::bad_request("not a shard file name"));
         }
     }
     let dir = shards_dir(&state)?.clone();
     let store = Arc::clone(dialogue(&state)?);
     let names = body.names;
-    let paths = tokio::task::spawn_blocking(move || -> Result<Vec<PathBuf>, ApiError> {
+    tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+        // Held until the platform has been asked, so no export or delete
+        // replaces or removes a file between its check and the hand-over.
+        let _held = exported::exclusive();
         let mut paths = Vec::with_capacity(names.len());
         for name in &names {
             if exported::read_offered(&store, &dir, name)?.is_none() {
@@ -499,11 +492,10 @@ pub async fn hand_over_shards(
             }
             paths.push(dir.join(name));
         }
-        Ok(paths)
+        crate::handoff::hand_over(&paths)
     })
     .await
     .map_err(|e| storage_error(&e))??;
-    crate::handoff::hand_over(&paths)?;
     Ok(Json(crate::handoff::HandoffState { handoff: tsuburu_host::handoff() }))
 }
 
@@ -511,7 +503,7 @@ pub async fn download_shard(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> Result<Response, ApiError> {
-    if !is_shard_name(&name) {
+    if !exported::is_shard_name(&name) {
         return Err(ApiError::bad_request("not a shard file name"));
     }
     let dir = shards_dir(&state)?.clone();
@@ -555,7 +547,7 @@ pub async fn import(
         return Err(ApiError::bad_request("a shard is application/octet-stream"));
     }
     let store = Arc::clone(dialogue(&state)?);
-    if !is_shard_name(&params.name) {
+    if !exported::is_shard_name(&params.name) {
         return Err(ApiError::bad_request("not a shard file name"));
     }
     let shard = Shard::decode_named(&params.name, &body)
@@ -569,6 +561,21 @@ pub async fn import(
 /// A failure of the dialogue index or what it keeps beside it (shards,
 /// vectors, its saved settings). Named apart from the main store, whose
 /// sentence says favorites, history and downloads are off.
+/// What "Delete all of it" answers when the lines are gone but exported
+/// files could not be removed, so the reader is not told the lines are kept.
+fn files_left(err: &exported::ExportedError) -> ApiError {
+    match err {
+        exported::ExportedError::Remove { count, first } => ApiError {
+            error: ErrorKind::Storage,
+            message: format!(
+                "what was read is deleted, but {count} exported shard files could not be removed and are still there: {first}"
+            ),
+            code: Some("exports_left"),
+        },
+        other => storage_error(other),
+    }
+}
+
 fn storage_error(err: &dyn std::fmt::Display) -> ApiError {
     ApiError { error: ErrorKind::Storage, message: err.to_string(), code: Some("index_storage") }
 }
@@ -1076,7 +1083,7 @@ pub async fn forget_read(
         let held = exported::exclusive();
         let removed = store.forget_read()?;
         if let Some(dir) = dir {
-            exported::remove_all(&held, &store, &dir).map_err(|e| storage_error(&e))?;
+            exported::remove_all(&held, &store, &dir).map_err(|err| files_left(&err))?;
         }
         Ok(removed)
     })
@@ -1173,8 +1180,8 @@ pub async fn check_pack(State(state): State<Arc<AppState>>) -> Result<Json<PackC
 #[cfg(test)]
 mod tests {
     use super::{
-        DialogueStore, EmbedderSettings, ExportBody, embed, embedder_settings, export, exported,
-        forget_read,
+        DialogueStore, EmbedderSettings, ExportBody, HandOverBody, embed, embedder_settings,
+        export, exported, forget_read, hand_over_shards,
     };
     use crate::state::AppState;
     use axum::Json;
@@ -1226,6 +1233,58 @@ mod tests {
         let Json(answer) = deleting.await.unwrap().unwrap();
         assert_eq!(answer["removed"], 1);
         assert!(store.text(777_000_201).unwrap().is_none());
+    }
+
+    /// The hand-over checks a file under the export lock, so no export or
+    /// delete replaces it between the check and the platform being asked.
+    /// A name no export recorded is refused, which keeps the platform out
+    /// of the test, but only once the lock is free.
+    #[tokio::test]
+    async fn a_hand_over_checks_its_files_only_once_it_holds_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _store) = exchanging(&dir);
+        let held = exported::exclusive();
+
+        let handing = tokio::spawn(hand_over_shards(
+            State(Arc::clone(&state)),
+            Json(HandOverBody { names: vec!["dialogue-1-2-0123456789abcdef.tsd".into()] }),
+        ));
+        tokio::time::sleep(UNLOCKED_REQUEST).await;
+
+        assert!(!handing.is_finished(), "checked while an export held the lock");
+        drop(held);
+        let refused = handing.await.unwrap().unwrap_err();
+        assert_eq!(refused.message, "not a shard tsuburu exported");
+    }
+
+    /// Deleting everything forgets the lines first, so a file that then
+    /// cannot be removed must not be reported as the lines being kept.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_delete_that_leaves_exported_files_says_so_and_not_that_the_lines_are_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = exchanging(&dir);
+        let Json(written) =
+            export(State(Arc::clone(&state)), Json(ExportBody { background_only: false }))
+                .await
+                .unwrap();
+        assert_eq!(written.files.len(), 1);
+        let shards = dir.path().join("shards");
+        std::fs::set_permissions(&shards, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::File::create(shards.join("probe")).is_ok() {
+            // Running as root, which writes anywhere: nothing to test here.
+            std::fs::set_permissions(&shards, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        let failed = forget_read(State(Arc::clone(&state))).await;
+
+        std::fs::set_permissions(&shards, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = failed.unwrap_err();
+        assert_eq!(err.code, Some("exports_left"), "{}", err.message);
+        assert!(err.message.contains("1 exported shard files"), "{}", err.message);
+        assert!(store.text(777_000_201).unwrap().is_none(), "the lines are gone");
     }
 
     /// The export reads the store only once it holds the lock, so it writes

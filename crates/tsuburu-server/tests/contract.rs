@@ -370,7 +370,11 @@ async fn the_shard_directory_lists_and_serves_only_what_an_export_wrote() {
     .await;
     let reply = send(&app, Method::GET, &format!("/api/dialogue/shards/{SHARD}")).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_get(&app, "/api/dialogue/old-shards", StatusCode::OK, json!({ "names": [SHARD] })).await;
+    let (status, old) = get(&app, "/api/dialogue/old-shards").await;
+    assert_eq!(status, StatusCode::OK);
+    let counted = without(old["files"][0].clone(), "modified", Value::is_string);
+    assert_eq!(counted, json!({ "name": SHARD, "bytes": 3 }));
+    assert_eq!(old["files"].as_array().map(Vec::len), Some(1), "{old}");
 
     let request = axum::http::Request::builder()
         .method(Method::POST)

@@ -55,8 +55,11 @@ const modelSwitch = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise((
 const packSave = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
 const handingOver = vi.hoisted(() => vi.fn((_names: string[]): Promise<unknown> => new Promise(() => {})))
 const shardFiles = vi.hoisted(() => ({ names: [] as string[] }))
-/// Stands in for `GET /api/dialogue/old-shards`.
-const oldFiles = vi.hoisted(() => ({ names: [] as string[] }))
+/// Stands in for `GET /api/dialogue/old-shards`; `refusal`, when set, is
+/// what the next count is refused with.
+const oldFiles = vi.hoisted(() => ({ names: [] as string[], refusal: null as unknown }))
+/// Stands in for `GET /api/handoff`.
+const handoffMode = vi.hoisted(() => ({ mode: 'reveal' as 'reveal' | 'share' }))
 /// Stand in for `POST /api/dialogue/old-shards/remove` and `POST /api/dialogue/export`.
 const removingOld = vi.hoisted(() => vi.fn((_names: string[]): Promise<unknown> => new Promise(() => {})))
 const exporting = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
@@ -116,17 +119,23 @@ vi.mock('../lib/api', async (original) => {
     disableModel: () => modelSwitch(),
     getPack: async () => ({ url: '', model: '' }),
     setPack: () => packSave(),
-    handoffState: async () => ({ handoff: 'reveal' }),
-    storedShards: () =>
-      shardFiles.names.length
-        ? Promise.resolve({
-            directory: 'shards',
-            files: shardFiles.names.map((name) => ({ name, bytes: 1024, galleries: 1 })),
-          })
-        : new Promise(() => {}),
+    handoffState: async () => ({ handoff: handoffMode.mode }),
+    // As the server answers it: the list says nothing of how many works a
+    // file holds, only the export's own answer does.
+    storedShards: async () => ({
+      directory: 'shards',
+      files: shardFiles.names.map((name) => ({ name, bytes: 1024, galleries: 0 })),
+    }),
     handOverShards: (names: string[]) => handingOver(names),
-    oldShards: async () => ({ names: [...oldFiles.names] }),
-    removeOldShards: (names: string[]) => removingOld(names),
+    oldShards: async () => {
+      if (oldFiles.refusal) {
+        const refusal = oldFiles.refusal
+        oldFiles.refusal = null
+        throw refusal
+      }
+      return { files: oldFiles.names.map((name) => ({ name, bytes: 20, modified: '1' })) }
+    },
+    removeOldShards: (files: { name: string }[]) => removingOld(files.map((file) => file.name)),
     exportShards: () => exporting(),
     dialogueStatus: () => (indexing.status ? Promise.resolve(indexing.status) : new Promise(() => {})),
     updateGrinder: (settings: unknown) => grinding(settings),
@@ -1443,6 +1452,8 @@ describe('shard files tsuburu did not export', () => {
 
   afterEach(() => {
     oldFiles.names = []
+    oldFiles.refusal = null
+    handoffMode.mode = 'reveal'
     shardFiles.names = []
     kept.works = null
     removingOld.mockReset()
@@ -1483,6 +1494,9 @@ describe('shard files tsuburu did not export', () => {
 
     expect(removingOld).toHaveBeenCalledWith(OLD)
     expect(screen.queryByRole('group', question(2))).toBeNull()
+    expect(document.activeElement, 'the button is still there for what is left').toBe(
+      screen.getByRole('button', removeButton(1)),
+    )
     expect(screen.getByRole('button', removeButton(1))).toBeInTheDocument()
   })
 
@@ -1522,6 +1536,132 @@ describe('shard files tsuburu did not export', () => {
     await fireEvent.click(screen.getByRole('button', { name: t('dialogue.export') }))
     await settle()
     expect(screen.getByRole('link', { name: 'b.tsd' })).toBeInTheDocument()
+  })
+
+  const shareHeading = () => document.querySelector('h2#share-heading') as HTMLElement
+
+  test('removing every old file takes focus to the heading and says how many went', async () => {
+    oldFiles.names = [...OLD]
+    removingOld.mockImplementationOnce(async (names: string[]) => {
+      oldFiles.names = oldFiles.names.filter((name) => !names.includes(name))
+      return { removed: names.length }
+    })
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', removeButton(2)))
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.removeOldYes') }))
+    await settle()
+
+    expect(screen.queryByRole('button', removeButton(2))).toBeNull()
+    expect(shareHeading().getAttribute('tabindex')).toBe('-1')
+    expect(document.activeElement).toBe(shareHeading())
+    const said = screen.getAllByRole('status').map((region) => region.textContent)
+    expect(said).toContain(t('dialogue.removedOld', { n: number(2) }))
+  })
+
+  test('a failed removal keeps focus in the question, says so, and counts only what is left', async () => {
+    oldFiles.names = [...OLD]
+    removingOld.mockImplementationOnce(async () => {
+      oldFiles.names = [OLD[1]]
+      throw new ApiError('storage', '1 shard files could not be removed', 'index_storage')
+    })
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', removeButton(2)))
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.removeOldYes') }))
+    await settle()
+
+    expect(screen.getByRole('alert').textContent).toContain(t('settings.failed.removeOldExports'))
+    expect(screen.getByRole('group', question(1))).toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: t('common.cancel') }))
+
+    removingOld.mockImplementationOnce(async () => ({ removed: 1 }))
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.removeOldYes') }))
+    expect(removingOld).toHaveBeenLastCalledWith([OLD[1]])
+  })
+
+  test('a count that cannot be read says so, not that a removal failed', async () => {
+    oldFiles.names = [...OLD]
+    const screen = render(Settings)
+    await settle()
+    oldFiles.refusal = new ApiError('storage', 'the folder could not be read')
+    await fireEvent.click(screen.getByRole('button', removeButton(2)))
+    await settle()
+
+    const alert = screen.getByRole('alert').textContent ?? ''
+    expect(alert).toContain(t('settings.failed.oldExportsRead'))
+    expect(alert).not.toContain(t('settings.failed.removeOldExports'))
+    expect(screen.queryByRole('group', question(2))).toBeNull()
+    expect(removingOld).not.toHaveBeenCalled()
+  })
+
+  test('a count that finds none by the time it is asked takes focus to the heading', async () => {
+    oldFiles.names = [...OLD]
+    const screen = render(Settings)
+    await settle()
+    oldFiles.names = []
+    await fireEvent.click(screen.getByRole('button', removeButton(2)))
+    await settle()
+
+    expect(screen.queryByRole('button', removeButton(2))).toBeNull()
+    expect(document.activeElement).toBe(shareHeading())
+  })
+
+  test('on a phone the lines about exported and old files name no folder', async () => {
+    handoffMode.mode = 'share'
+    oldFiles.names = [...OLD]
+    kept.works = { items: [], total: 0, bytes: 0, vectors: 0 }
+    shardFiles.names = ['a.tsd']
+    const screen = render(Settings)
+    await settle()
+
+    expect(screen.getByText(t('dialogue.oldExportsHere', { n: number(2) }))).toBeInTheDocument()
+    expect(screen.getByText(t('dialogue.exportReplacesHere'))).toBeInTheDocument()
+    expect(screen.getByText(t('dialogue.forgetTakesExportsHere'))).toBeInTheDocument()
+    expect(screen.queryByText(t('dialogue.oldExports', { n: number(2) }))).toBeNull()
+    expect(screen.queryByText(t('dialogue.exportReplaces'))).toBeNull()
+  })
+
+  // The export's answer is the only one that says how many works a file
+  // holds; reading the list again would wipe that out.
+  test('the number of works in each exported file stays once the export settles', async () => {
+    exporting.mockImplementationOnce(async () => ({
+      directory: 'shards',
+      files: [{ name: 'c.tsd', bytes: 1024, galleries: 3 }],
+    }))
+    const screen = render(Settings)
+    await settle()
+    shardFiles.names = ['c.tsd']
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.export') }))
+    await settle()
+    expect(screen.getByRole('link', { name: 'c.tsd' }).parentElement?.textContent).toContain(
+      t('common.galleries', { n: 3 }),
+    )
+  })
+
+  test('a delete that leaves exported files says the lines are gone and how many files are left', async () => {
+    kept.works = {
+      items: [{ id: 1, pages: 2, lines: 4, bytes: 2048, finished_at: 1, from_reading: true, imported: false }],
+      total: 1,
+      bytes: 2048,
+      vectors: 0,
+    } as never
+    shardFiles.names = ['a.tsd']
+    forgettingRead.mockClear()
+    forgettingRead.mockRejectedValueOnce(
+      new ApiError('storage', 'what was read is deleted, but 1 exported shard files', 'exports_left'),
+    )
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
+    await settle()
+
+    const alert = screen.getByRole('alert').textContent ?? ''
+    expect(alert).toContain(t('settings.failed.forgetExportsLeft', { n: number(1) }))
+    expect(alert).not.toContain(t('settings.failed.forget'))
   })
 
   test('the delete is still offered while exported files remain and nothing read is kept', async () => {

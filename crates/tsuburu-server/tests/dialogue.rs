@@ -602,16 +602,22 @@ async fn old_shard_files_are_listed_and_only_the_confirmed_ones_removed() {
 
     let (status, body) = call(app(), "GET", "/api/dialogue/old-shards", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["names"], serde_json::json!([old]));
+    let counted = body["files"].as_array().unwrap().clone();
+    let counted_names: Vec<&str> = counted.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(counted_names, [old.as_str()]);
+    assert_eq!(counted[0]["bytes"], std::fs::metadata(shards.join(&old)).unwrap().len());
+    assert!(counted[0]["modified"].as_str().is_some_and(|at| !at.is_empty()), "{body}");
 
     std::fs::write(shards.join(later), b"arrived after the question").unwrap();
-    let mut asked = vec![old.clone(), "notes.txt".to_string()];
-    asked.extend(written.iter().cloned());
+    let mut asked = counted.clone();
+    for name in std::iter::once("notes.txt".to_string()).chain(written.iter().cloned()) {
+        asked.push(serde_json::json!({ "name": name, "bytes": 0, "modified": "" }));
+    }
     let (status, body) = call(
         app(),
         "POST",
         "/api/dialogue/old-shards/remove",
-        Some(serde_json::json!({ "names": asked })),
+        Some(serde_json::json!({ "files": asked })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
