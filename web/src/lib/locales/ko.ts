@@ -92,7 +92,7 @@ export const ko: Messages = {
     '저장한 임베딩 서버가 응답하지 않습니다. 서버가 켜져 있는지 살펴보거나 설정에서 다른 서버를 저장하세요.',
   'error.code.saved_embedder_refused': '저장한 임베딩 서버가 응답했지만 쓸 수 있는 벡터를 주지 않았습니다. 설정에서 서버 주소와 모델 이름을 살펴보세요.',
   'error.code.no_embedder_url': '저장하기 전에 임베딩 서버 주소를 넣으세요.',
-  'error.code.bad_embedder_url': '임베딩 서버 주소는 http:// 또는 https://로 시작해야 합니다(예: http://127.0.0.1:11434/v1/embeddings). 설정에서 고치세요.',
+  'error.code.bad_embedder_url': '임베딩 서버 주소는 http:// 또는 https://로 시작해야 합니다(예: http://127.0.0.1:8080/v1/embeddings). 설정에서 고치세요.',
   'error.code.no_embeddings':
     '팩을 확인하는 데 쓸 색인을 아직 가져오지 않았습니다. 먼저 ‘코퍼스 가져오기’에서 llm-search-index 디렉터리를 가져오세요.',
   'error.code.no_embedder':

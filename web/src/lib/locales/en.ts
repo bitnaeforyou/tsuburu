@@ -93,7 +93,7 @@ export const en = {
     'The embedding server you saved is not answering. Check that it is running, or save another one in Settings.',
   'error.code.saved_embedder_refused': 'The embedding server you saved answered but gave no usable vector. Check its URL and model name in Settings.',
   'error.code.no_embedder_url': 'Enter the embedding server URL before saving.',
-  'error.code.bad_embedder_url': 'In Settings, enter an embedding server URL that starts with http:// or https://, for example http://127.0.0.1:11434/v1/embeddings.',
+  'error.code.bad_embedder_url': 'In Settings, enter an embedding server URL that starts with http:// or https://, for example http://127.0.0.1:8080/v1/embeddings.',
   'error.code.no_embeddings':
     'There is no imported index to check the pack against. Import an llm-search-index directory under ‘Import a corpus’ first.',
   'error.code.no_embedder':
