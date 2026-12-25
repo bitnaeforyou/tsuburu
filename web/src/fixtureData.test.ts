@@ -46,7 +46,10 @@ const CFG_TO_MODULE = /^\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^()]*\))?\s+)?mod\s+
 /// production code tests also build, so only their own test modules are
 /// read. A module that holds test data must not be added here; give its data
 /// a `cfg(test)` or `any(test, feature = "…")` of its own instead.
-const PRODUCTION_MODULES_TESTS_BUILD = new Set(['crates/tsuburu-ocr/src/lib.rs: mod windows_languages'])
+const PRODUCTION_MODULES_TESTS_BUILD = new Set([
+  'crates/tsuburu-ocr/src/lib.rs: mod windows_languages',
+  'mobile/src-tauri/src/lib.rs: mod back_swipe',
+])
 
 const SHA256_HEX = /(?<![0-9A-Za-z_])[0-9a-f]{64}(?![0-9A-Za-z_])/g
 /// Digests of public test vectors that tests compare against on purpose.

@@ -1,6 +1,8 @@
 /// A number is an address, not a search term. These say which is which.
 
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, test } from 'vitest'
 import { remember } from './preferences'
 import {
@@ -182,7 +184,7 @@ describe('a page in a gallery address', () => {
 describe('the addresses the iOS shell takes for the reader', () => {
   // The shell turns the back swipe off on these by reading the address
   // itself (`mobile/src-tauri/src/back_swipe.rs`), against the same list.
-  const listed = readFileSync(new URL('./readerAddresses.txt', import.meta.url), 'utf8')
+  const listed = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'readerAddresses.txt'), 'utf8')
     .split('\n')
     .filter((line) => line.trim() !== '')
     .map((line) => {
