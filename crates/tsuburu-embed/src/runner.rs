@@ -12,14 +12,16 @@
 //! stops the server; the files stay, so switching it on again is immediate.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod launch;
 
 /// The llama.cpp build to run. Pinned: a release that is known to work is
 /// worth more here than the newest one, and it is what the download resumes
@@ -49,9 +51,6 @@ const MODEL_SHA256: &str = "2b0cf8f17b4c723c27303015383c27ec4bf2d8314bb677d05e92
 /// checked once.
 const VERIFIED: &str = "verified";
 
-/// How long to wait for the server to load the weights and answer.
-const READY_TRIES: usize = 600;
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum Progress {
@@ -70,17 +69,6 @@ pub enum Progress {
         error: String,
     },
 }
-
-/// Where the system's own `tar` is.
-///
-/// Named in full rather than looked up: on Windows the search for a bare
-/// command includes the directory the program is in, so an install directory
-/// somebody else can write to is a way to be handed a different `tar` - and
-/// this one is run on bytes that have just been downloaded.
-fn system_tar() -> &'static str {
-    if cfg!(windows) { r"C:\Windows\System32\tar.exe" } else { "/usr/bin/tar" }
-}
-
 impl Progress {
     pub fn is_busy(&self) -> bool {
         matches!(self, Progress::Fetching { .. } | Progress::Starting)
@@ -351,52 +339,6 @@ impl Runner {
         Ok(same)
     }
 
-    /// The llama.cpp build for this computer, unpacked beside the weights.
-    async fn fetch_server(
-        self: &Arc<Self>,
-        dir: &Path,
-        pinned: &Pinned,
-    ) -> Result<PathBuf, RunError> {
-        let asset = pinned.name.clone();
-        let archive = dir.join(&asset);
-        self.fetch("server", pinned, &archive).await?;
-
-        // Both tarballs and zips: every platform tsuburu runs on has a tar
-        // that reads either, which is a great deal less than a decompressor
-        // of our own for each.
-        //
-        // Into a directory of our own, because the archives do not agree on
-        // whether they have one: the tarballs hold a llama-<tag>/ folder and
-        // the Windows zip is flat, so unpacking where it stands would spray
-        // thirty DLLs beside the weights.
-        let into = dir.join(format!("llama-{LLAMA}"));
-        // Whatever an earlier, unchecked unpack left is not mixed with this.
-        let _ = std::fs::remove_dir_all(&into);
-        std::fs::create_dir_all(&into)
-            .map_err(|e| RunError::Unpack(asset.clone(), e.to_string()))?;
-        let status = Command::new(system_tar())
-            .arg("-xf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(&into)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map_err(|e| RunError::Unpack(asset.clone(), e.to_string()))?;
-        if !status.success() {
-            return Err(RunError::Unpack(asset, format!("tar exited {status}")));
-        }
-        let _ = std::fs::remove_file(&archive);
-
-        // Found rather than guessed at, for the same reason.
-        let server = find_server(&into)
-            .ok_or_else(|| RunError::Unpack(asset, "no llama-server inside".into()))?;
-        make_runnable(&server);
-        let _ = std::fs::write(into.join(VERIFIED), pinned.sha256);
-        Ok(server)
-    }
-
     /// Streams a file to disk, resuming whatever a previous attempt left, and
     /// puts it at `to` only if the whole of it hashes to the pinned digest.
     ///
@@ -517,66 +459,22 @@ impl Runner {
         std::fs::rename(part, to).map_err(|e| RunError::Fetch(what.into(), e.to_string()))?;
         Ok(true)
     }
+}
 
-    async fn start(self: &Arc<Self>, server: &Path, model: &Path) -> Result<(), RunError> {
-        // Asked before the model server is started, so it is never left
-        // running with no way to see that it answers.
-        let client = self
-            .client
-            .as_ref()
-            .map_err(|e| RunError::Start(format!("no connection: {e}")))?
-            .clone();
-        let port = free_port().ok_or_else(|| RunError::Start("no free port".into()))?;
-        let key = fresh_key().map_err(|e| RunError::Start(e.to_string()))?;
-        let mut command = Command::new(server);
-        alone(&mut command);
-        let child = command
-            // In the environment rather than on the command line, where every
-            // account on the machine can read it in the process list.
-            .env(API_KEY_VARIABLE, &key)
-            .arg("-m")
-            .arg(model)
-            .args(["--host", "127.0.0.1"])
-            .args(["--port", &port.to_string()])
-            // Embeddings only, and Qwen3 pools the last token rather than the
-            // mean; the wrong pooling gives numbers that look fine and are not.
-            .arg("--embeddings")
-            .args(["--pooling", "last"])
-            .args(["-c", "2048"])
-            .args(["-ub", "2048"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| RunError::Start(e.to_string()))?;
+/// A phone has no model server: none is published for one (`server_asset`
+/// gives `None`), and nothing that starts a program is compiled for it.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl Runner {
+    async fn fetch_server(
+        self: &Arc<Self>,
+        _dir: &Path,
+        _pinned: &Pinned,
+    ) -> Result<PathBuf, RunError> {
+        Err(RunError::Unsupported)
+    }
 
-        if let Ok(mut held) = self.child.lock()
-            && let Some(mut old) = held.replace(child)
-        {
-            let _ = old.start_kill();
-        }
-        if let Ok(mut held) = self.serving.lock() {
-            *held = Some(Serving { port, key });
-        }
-
-        // Reading four billion parameters off a disk takes a while, and how
-        // long depends on the disk.
-        let health = format!("http://127.0.0.1:{port}/health");
-        for _ in 0..READY_TRIES {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            if let Ok(mut held) = self.child.lock()
-                && let Some(child) = held.as_mut()
-                && matches!(child.try_wait(), Ok(Some(_)))
-            {
-                return Err(RunError::Start("the model server stopped".into()));
-            }
-            if client.get(&health).send().await.is_ok_and(|r| r.status().is_success()) {
-                self.set(Progress::Ready);
-                return Ok(());
-            }
-        }
-        self.disable();
-        Err(RunError::Silent)
+    async fn start(self: &Arc<Self>, _server: &Path, _model: &Path) -> Result<(), RunError> {
+        Err(RunError::Unsupported)
     }
 }
 
@@ -747,71 +645,18 @@ fn supported() -> bool {
 /// known only to this program, so being on loopback is not what keeps it
 /// to this program. `/health` stays open, which is what the start-up wait
 /// polls.
+#[cfg_attr(
+    any(target_os = "android", target_os = "ios"),
+    allow(dead_code, reason = "only a computer starts a model server to serve from")
+)]
 struct Serving {
     port: u16,
     key: String,
 }
 
-/// llama.cpp's server reads `--api-key` from this variable as well.
-const API_KEY_VARIABLE: &str = "LLAMA_API_KEY";
-
-fn fresh_key() -> Result<String, getrandom::Error> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn free_port() -> Option<u16> {
-    std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok().map(|a| a.port())
-}
-
-#[cfg(unix)]
-fn make_runnable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
-}
-
-#[cfg(not(unix))]
-fn make_runnable(_path: &Path) {}
-
-/// Hands the model server nothing of this program's but the model.
-///
-/// A child keeps every descriptor open at the moment it is started, and the
-/// one that matters here is the port tsuburu answers on: switch the model on
-/// from the settings screen and the server is already listening, so the
-/// model server inherits that socket and holds it open. Kill tsuburu without
-/// giving it time to tidy up - which is what a crash, or a `kill -9`, or a
-/// phone reclaiming memory does - and the port stays taken by a process that
-/// never wanted it, and the next start cannot bind.
-///
-/// Measured: with tsuburu on 8450 at descriptor 14, the model server came up
-/// holding 8450 at descriptor 14 as well, and went on listening after
-/// tsuburu was gone.
-#[cfg(unix)]
-fn alone(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-
-    // Runs in the child between fork and exec, so it may only call what is
-    // safe there; `close` is.
-    unsafe {
-        command.as_std_mut().pre_exec(|| {
-            let most = libc::sysconf(libc::_SC_OPEN_MAX);
-            let most = if most > 0 { (most as i64).min(4096) as i32 } else { 1024 };
-            // From the first one that is ours rather than the three every
-            // program is given.
-            for fd in 3..most {
-                libc::close(fd);
-            }
-            Ok(())
-        });
-    }
-}
-
-#[cfg(not(unix))]
-fn alone(_command: &mut Command) {}
-
 #[cfg(test)]
 mod tests {
+    use super::launch::{API_KEY_VARIABLE, free_port, fresh_key};
     use super::*;
 
     // The mock answers on plain http, so the scheme rule is what refuses
