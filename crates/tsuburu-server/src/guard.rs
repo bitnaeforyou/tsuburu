@@ -119,8 +119,11 @@ fn why_never_matched(entry: &str, name: &str) -> Option<NeverMatched> {
     if entry.starts_with('[') {
         return Some(NeverMatched::NotAName);
     }
-    if entry.ends_with(':') {
-        return Some(NeverMatched::EmptyPort);
+    // The colon is named only when it is the one fault: removing it from
+    // `http://tsuburu.lan:` would still leave an entry that never matches.
+    if let Some(before) = entry.strip_suffix(':') {
+        let name = host_of(before).to_ascii_lowercase();
+        return Some(why_never_matched(before, &name).unwrap_or(NeverMatched::EmptyPort));
     }
     if name.is_empty() || !name.chars().all(is_name_char) {
         return Some(NeverMatched::NotAName);
@@ -295,10 +298,28 @@ fn host_refusal(admission: &Admission, host: &str) -> Option<String> {
         Reach::Network if is_unspecified(host) => Some(open_instead_of_unspecified(host)),
         Reach::Network if is_address_or_localhost(host) => None,
         Reach::Network if admission.allowed_hosts.admits(host) => None,
+        Reach::Network if host.parse::<std::net::Ipv6Addr>().is_ok() => {
+            Some(unbracketed_ipv6_refusal(host))
+        }
         Reach::Network => Some(match shown_name(host) {
             Some(name) => format!("refused the name {name}: {NAME_NOT_ALLOWED}"),
             None => NAME_NOT_ALLOWED.to_string(),
         }),
+    }
+}
+
+/// The refusal for an IPv6 address written without brackets, which is no
+/// address in a `Host` and no name either. `host` parsed as one, so it is
+/// printable and short enough to show whole.
+fn unbracketed_ipv6_refusal(host: &str) -> String {
+    let refusal = format!(
+        "refused {host}: an IPv6 address in a Host is read only in brackets, such as [::1]:8420"
+    );
+    match host.parse::<std::net::Ipv6Addr>() {
+        Ok(ip) if ip.to_canonical().is_unspecified() => {
+            format!("{refusal}; {}", open_instead_of_unspecified(""))
+        }
+        _ => refusal,
     }
 }
 
@@ -312,15 +333,9 @@ const NAME_NOT_ALLOWED: &str = "this server answers to an IP address or localhos
 const SHOWN_NAME_LIMIT: usize = 64;
 
 /// The host of `authority` as it can be shown in a refusal: cut to
-/// [`SHOWN_NAME_LIMIT`], and only if it is printable ASCII. An IPv6 address
-/// without brackets is shown whole, since [`host_of`] would read its last
-/// group as a port.
+/// [`SHOWN_NAME_LIMIT`], and only if it is printable ASCII.
 fn shown_name(authority: &str) -> Option<String> {
-    let host = if authority.parse::<std::net::Ipv6Addr>().is_ok() {
-        authority
-    } else {
-        host_of(authority)
-    };
+    let host = host_of(authority);
     if host.is_empty() || !host.chars().all(|c| c.is_ascii_graphic()) {
         return None;
     }
@@ -532,9 +547,10 @@ fn port_text(authority: &str) -> Option<&str> {
 }
 
 /// Whether two lower-cased authorities name the same host and the same port
-/// as written, a missing port being different from any given one.
+/// as written, a missing port being different from any given one, and an
+/// IPv6 address in brackets being different from one without.
 fn same_host_and_port(one: &str, other: &str) -> bool {
-    host_of(one) == host_of(other) && port_text(one) == port_text(other)
+    one == other
 }
 
 /// The IP address `authority` names. An IPv6 address counts only in
@@ -669,6 +685,8 @@ mod tests {
             ("127.0.0.1:8420", "127.0.0.1:08420"),
             ("tsuburu.lan", "tsuburu.lan:80"),
             ("127.0.0.1:8420", "user@127.0.0.1:8420"),
+            ("[::1]:8420", "::1:8420"),
+            ("[fe80::a]", "fe80::a"),
         ] {
             assert!(!same_host_and_port(one, other), "{one} {other}");
             assert!(!same_host_and_port(other, one), "{other} {one}");
@@ -775,6 +793,25 @@ mod tests {
         }
     }
 
+    /// An entry with a colon and another fault is told about the other one:
+    /// removing the colon alone would still leave an entry that never matches.
+    #[test]
+    fn an_entry_with_a_colon_and_another_fault_is_told_about_the_other() {
+        for (entry, said) in [
+            ("http://tsuburu.lan:", "without a scheme"),
+            ("*.lan:", "without a scheme"),
+            (".tsuburu.lan:", "subdomains are not matched"),
+            ("tsuburu.1:", "ends in a number"),
+            ("fe80::1:", "is an IP address"),
+        ] {
+            let err = AllowedHosts::parse([entry]).unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(entry), "{entry}: {text}");
+            assert!(text.contains(said), "{entry}: {text}");
+            assert!(!text.contains("no port after it"), "{entry}: {text}");
+        }
+    }
+
     /// `.tsuburu.lan` is how other tools say "and its subdomains"; here no
     /// name with an empty label is ever sent, so it would match nothing.
     #[test]
@@ -826,12 +863,26 @@ mod tests {
         assert_eq!(why, NAME_NOT_ALLOWED);
     }
 
+    /// An IPv6 address without brackets is no name, so it is not refused as
+    /// one; it is shown whole, with how to write it.
     #[test]
-    fn a_refused_ipv6_address_without_brackets_is_shown_whole() {
+    fn a_refused_ipv6_address_without_brackets_is_shown_whole_with_the_brackets_hint() {
         for host in ["fe80::1", "fe80::", "fe80::a", "::1", "::", "fe80::1:8420"] {
             let why = host_refusal(&admission(Reach::Network, &[]), host).unwrap();
-            assert_eq!(why, format!("refused the name {host}: {NAME_NOT_ALLOWED}"), "{host}");
+            assert!(why.starts_with(&format!("refused {host}: ")), "{host}: {why}");
+            assert!(why.contains("in brackets, such as [::1]:8420"), "{host}: {why}");
+            assert!(!why.contains("name"), "{host}: {why}");
         }
+    }
+
+    /// `::` is the unspecified address as well, and was told what to open
+    /// instead before brackets were required.
+    #[test]
+    fn an_unspecified_ipv6_address_without_brackets_keeps_the_open_instead_hint() {
+        let why = host_refusal(&admission(Reach::Network, &[]), "::").unwrap();
+        assert!(why.contains("in brackets"), "{why}");
+        assert!(why.contains("not opened at 0.0.0.0 or [::]"), "{why}");
+        assert!(why.contains("http://localhost/"), "{why}");
     }
 
     #[test]
