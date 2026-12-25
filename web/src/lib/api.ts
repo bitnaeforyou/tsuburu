@@ -889,8 +889,9 @@ export type Stored = {
 }
 
 /// A page of what is kept, with the works reading kept out of every share
-/// that the list does not show: `unlisted` hold no text and "Delete all of
-/// it" removes them; `withheld` hold sweep or imported text and stay.
+/// that the list does not show: `unlisted` hold no text (queued or failed
+/// ones included) and "Delete all of it" removes them; `withheld` are
+/// withheld works with sweep or imported text, which stay.
 export type StoredList = {
   items: Stored[]
   total: number

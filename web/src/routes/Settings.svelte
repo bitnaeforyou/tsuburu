@@ -598,7 +598,12 @@
               directory: shards.directory,
             })
     } catch (cause) {
-      exchangeResult = cause instanceof Error ? cause.message : String(cause)
+      exchangeResult =
+        cause instanceof api.ApiError && cause.code === 'history_unread'
+          ? t('error.code.history_unread')
+          : cause instanceof Error
+            ? cause.message
+            : String(cause)
       // The new files may be written while an earlier one could not be
       // removed, and the list has to say so. Not after a success: its answer
       // is the only one that says how many works each file holds.

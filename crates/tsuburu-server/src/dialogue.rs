@@ -1073,11 +1073,10 @@ pub async fn stored(
 ) -> Result<Json<StoredResponse>, ApiError> {
     let store = Arc::clone(dialogue(&state)?);
     let limit = params.limit.clamp(1, 500);
-    let (all, vectors, kept_out) = tokio::task::spawn_blocking(move || {
+    let ((all, kept_out), vectors) = tokio::task::spawn_blocking(move || {
         Ok::<_, tsuburu_dialogue::DialogueError>((
-            store.stored(params.reading_only, usize::MAX)?,
+            store.stored_and_kept_out(params.reading_only, usize::MAX)?,
             store.vector_count()?,
-            store.kept_out()?,
         ))
     })
     .await
@@ -1482,6 +1481,62 @@ mod tests {
         }
         assert_eq!(published[0], [SWEPT[0], SWEPT[1], READ, IMPORT, HUNTED], "export-corpus");
         assert_eq!(published[1], [SWEPT[0], SWEPT[1], IMPORT], "export-corpus --background-only");
+    }
+
+    /// While works read before this version could not be kept out (the
+    /// reading history was unreadable at this start), the Settings
+    /// background-only export is refused with a code the screen explains;
+    /// the full export still runs. The next open with a readable history
+    /// lifts it.
+    #[tokio::test]
+    async fn a_background_only_export_waits_for_a_readable_reading_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dialogue.redb");
+        let history = |works| tsuburu_dialogue::ReadingHistory {
+            works,
+            setting: crate::grinder::SETTINGS_KEY,
+            mark: |_| tsuburu_dialogue::ReadingMark::Read,
+        };
+        let exporting = |store: Arc<DialogueStore>| {
+            let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+            Arc::new(
+                AppState::new(fetcher, Config::default())
+                    .with_dialogue(store)
+                    .with_shards_dir(dir.path().join("shards")),
+            )
+        };
+        let store = Arc::new(
+            DialogueStore::open_with_history(&path, history(Err("history.redb: locked".into())))
+                .unwrap(),
+        );
+        assert_eq!(
+            store.enqueue(&[777_000_211], tsuburu_dialogue::Priority::Background).unwrap(),
+            1
+        );
+        let line = tsuburu_dialogue::PageText { page: 0, lines: vec!["쓸어 둔 줄".into()] };
+        assert_eq!(
+            store.complete(777_000_211, &[line]).unwrap(),
+            tsuburu_dialogue::Recorded::Stored
+        );
+        let state = exporting(Arc::clone(&store));
+
+        let refused = export(State(Arc::clone(&state)), Json(ExportBody { background_only: true }))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, Some("history_unread"), "{}", refused.message);
+        assert!(refused.message.contains("start tsuburu again"), "{}", refused.message);
+        let Json(full) =
+            export(State(state), Json(ExportBody { background_only: false })).await.unwrap();
+        assert_eq!(full.files.len(), 1);
+        drop(store);
+
+        let store =
+            Arc::new(DialogueStore::open_with_history(&path, history(Ok(Vec::new()))).unwrap());
+        let Json(allowed) =
+            export(State(exporting(store)), Json(ExportBody { background_only: true }))
+                .await
+                .unwrap();
+        assert_eq!(allowed.files.len(), 1);
     }
 
     #[test]

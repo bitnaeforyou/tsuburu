@@ -118,6 +118,15 @@ pub enum DialogueError {
     NewerSchema { found: String, expected: String },
     #[error("this dialogue index uses an old layout (schema {found}); delete it and index again")]
     OlderSchema { found: String },
+    /// A background-only export asked for while works read before this
+    /// version could not be kept out of it: the reading history could not be
+    /// read when the store was opened.
+    #[error(
+        "the reading history could not be read, so a background-only export could hold works \
+         you read and is refused; start tsuburu again, or check that the reading history file \
+         can be read"
+    )]
+    HistoryUnread,
 }
 
 impl DialogueError {
@@ -238,7 +247,8 @@ impl JobRecord {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct KeptOut {
     /// Records that hold no text and carry the read mark or the withheld
-    /// source; "Delete all of it" removes them.
+    /// source, queued or failed ones included; "Delete all of it" removes
+    /// them.
     pub unlisted: usize,
     /// Withheld records with text the sweep or an import stored; "Delete all
     /// of it" leaves them, so they stay out.
@@ -662,9 +672,8 @@ struct ReadingTraces {
     /// with text whose record will not parse: nothing says it was not read.
     listed: Vec<(i32, Option<JobRecord>)>,
     /// Not listed, as they hold no text, and deleted with the listed ones: a
-    /// read-marked record with no text yet (a [`Status::Marked`] one, or one
-    /// a later sweep took up and has not recognised), and every withheld
-    /// [`Status::Marked`] record.
+    /// read-marked or withheld record with no text (a [`Status::Marked`]
+    /// one, or one a later sweep took up and has not recognised or failed).
     unlisted: Vec<i32>,
     /// Withheld records with text: neither listed nor deleted, since the
     /// reader asked for no trace of reading and the text is the sweep's or
@@ -690,7 +699,10 @@ fn reading_traces(
                 traces.listed.push((id, Some(job)));
             }
             Some(job) if job.from_reading => traces.unlisted.push(id),
-            Some(job) if job.is_withheld() => traces.withheld += 1,
+            Some(job) if job.is_withheld() && (job.status == Status::Done || has_text()?) => {
+                traces.withheld += 1;
+            }
+            Some(job) if job.is_withheld() => traces.unlisted.push(id),
             Some(_) => {}
             None if has_text()? => traces.listed.push((id, None)),
             None => {}
@@ -802,6 +814,10 @@ pub struct DialogueStore {
     tallied: RwLock<Option<(u64, Counts)>>,
     /// The last few answers, newest first.
     answers: Mutex<Vec<Answer>>,
+    /// Set when this open was given a reading history it could not read and
+    /// the history was never reconciled: works read before this version may
+    /// still pass as background-only, so such an export is refused.
+    history_unread: bool,
 }
 
 /// Opens the database file, creating it readable and writable by its owner
@@ -864,7 +880,8 @@ impl ReadingMark {
 #[derive(Debug)]
 pub struct ReadingHistory {
     /// Every work the history names, or why it could not be read. Then
-    /// nothing is reconciled, and the next open given a history tries again.
+    /// nothing is reconciled, background-only exports are refused, and the
+    /// next open given a history tries again.
     pub works: Result<Vec<i32>, String>,
     /// The setting holding the read-indexing switch.
     pub setting: &'static str,
@@ -882,6 +899,8 @@ impl DialogueStore {
     /// background-only share by [`ReadingHistory::mark`], in the commit of
     /// the read-mark repair and after it. Nothing is queued or recognised for
     /// it. Logged once when it runs, and when the history could not be read.
+    /// Until an open has reconciled, an open given a history it cannot read
+    /// refuses background-only exports (see [`DialogueError::HistoryUnread`]).
     ///
     /// # Errors
     ///
@@ -928,15 +947,16 @@ impl DialogueStore {
             .set_cache_size(CACHE_BYTES)
             .create_with_backend(backend)
             .map_err(|e| DialogueError::Open(e.to_string()))?;
-        let store = Self {
+        let mut store = Self {
             db,
             path,
             generation: AtomicU64::new(0),
             keys: RwLock::new(None),
             tallied: RwLock::new(None),
             answers: Mutex::new(Vec::new()),
+            history_unread: false,
         };
-        store.init_schema(history)?;
+        store.history_unread = store.init_schema(history)?;
         Ok(store)
     }
 
@@ -944,7 +964,9 @@ impl DialogueStore {
         &self.path
     }
 
-    fn init_schema(&self, history: Option<ReadingHistory>) -> Result<(), DialogueError> {
+    /// Returns whether the history given could not be read and is still not
+    /// reconciled.
+    fn init_schema(&self, history: Option<ReadingHistory>) -> Result<bool, DialogueError> {
         let tx = begin_write(&self.db)?;
         let (repaired, reconciled) = {
             let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
@@ -1008,6 +1030,7 @@ impl DialogueStore {
                 "filed text recognised here by an earlier version as the reader's"
             );
         }
+        let history_unread = matches!(reconciled, Some(Err(_)));
         match reconciled {
             Some(Ok((read, kept, mark))) => tracing::info!(
                 read,
@@ -1017,13 +1040,13 @@ impl DialogueStore {
             ),
             Some(Err(why)) => tracing::warn!(
                 %why,
-                "could not read the reading history; works read before this version are kept \
-                 out of the background-only share at the next start"
+                "could not read the reading history; background-only exports are refused until \
+                 a start that can read it keeps works read before this version out"
             ),
             None => {}
         }
         self.changed();
-        Ok(())
+        Ok(history_unread)
     }
 
     /// Says that what is stored has changed.
@@ -1709,18 +1732,31 @@ impl DialogueStore {
     /// opened, which is the part worth offering to delete: the rest is either
     /// an import or a sweep the user asked for. It lists every work holding
     /// text that `forget_read` removes, queued or damaged works included; the
-    /// rest of what reading left is counted by [`Self::kept_out`].
+    /// rest of what reading left is counted by [`Self::stored_and_kept_out`].
     pub fn stored(&self, reading_only: bool, limit: usize) -> Result<Vec<Stored>, DialogueError> {
+        Ok(self.stored_and_kept_out(reading_only, limit)?.0)
+    }
+
+    /// As [`Self::stored`], with the works reading kept out of every share
+    /// that the list does not show, counted in the same read and the same
+    /// walk, so the list and the counts agree.
+    pub fn stored_and_kept_out(
+        &self,
+        reading_only: bool,
+        limit: usize,
+    ) -> Result<(Vec<Stored>, KeptOut), DialogueError> {
         let tx = self.db.begin_read().map_err(db_err)?;
         let jobs = tx.open_table(JOBS).map_err(db_err)?;
         let texts = tx.open_table(TEXT).map_err(db_err)?;
         let codes = tx.open_table(CODES).map_err(db_err)?;
+        let traces = reading_traces(&jobs, &texts)?;
+        let kept_out = KeptOut { unlisted: traces.unlisted.len(), withheld: traces.withheld };
 
         let mut out = Vec::new();
         if reading_only {
             // The same works "delete what I read" takes, so the list, its
             // count and its size show all that the delete would remove.
-            for (id, job) in reading_traces(&jobs, &texts)?.listed {
+            for (id, job) in traces.listed {
                 out.push(match job {
                     Some(job) => Stored::of(id, &job),
                     None => Stored {
@@ -1755,17 +1791,7 @@ impl DialogueStore {
                 + codes.get(row.id).map_err(db_err)?.map(|v| v.value().len()).unwrap_or(0))
                 as u64;
         }
-        Ok(out)
-    }
-
-    /// The works reading kept out of every share that "Kept from reading"
-    /// does not list, as it holds no text of them.
-    pub fn kept_out(&self) -> Result<KeptOut, DialogueError> {
-        let tx = self.db.begin_read().map_err(db_err)?;
-        let jobs = tx.open_table(JOBS).map_err(db_err)?;
-        let texts = tx.open_table(TEXT).map_err(db_err)?;
-        let traces = reading_traces(&jobs, &texts)?;
-        Ok(KeptOut { unlisted: traces.unlisted.len(), withheld: traces.withheld })
+        Ok((out, kept_out))
     }
 
     pub fn text(&self, id: i32) -> Result<Option<Vec<PageText>>, DialogueError> {
@@ -1885,12 +1911,21 @@ impl DialogueStore {
     /// reading. On for building the corpus this project publishes, which is
     /// that same corpus being put somewhere a reader can reach it without
     /// being handed a directory to find.
+    ///
+    /// # Errors
+    ///
+    /// [`DialogueError::HistoryUnread`] for a `background_only` export when
+    /// the store was opened with a reading history it could not read, and
+    /// the database errors of a read.
     pub fn export_shards_with(
         &self,
         range_size: i32,
         background_only: bool,
         include_imported: bool,
     ) -> Result<Vec<Shard>, DialogueError> {
+        if background_only && self.history_unread {
+            return Err(DialogueError::HistoryUnread);
+        }
         let range_size = range_size.max(1);
         let tx = self.db.begin_read().map_err(db_err)?;
         let texts = tx.open_table(TEXT).map_err(db_err)?;
@@ -4222,7 +4257,8 @@ mod tests {
     }
 
     /// A history that could not be read reconciles nothing and leaves the key
-    /// unset, so the next start tries again.
+    /// unset, so the next start tries again; until then a background-only
+    /// export is refused, and a full one still runs.
     #[test]
     fn a_reading_history_that_cannot_be_read_is_reconciled_at_the_next_open() {
         let dir = tempfile::tempdir().unwrap();
@@ -4235,7 +4271,9 @@ mod tests {
 
         let store = DialogueStore::open_with_history(&path, unreadable).unwrap();
         assert!(store.setting(HISTORY_RECONCILED).unwrap().is_none());
-        assert_eq!(shared_ids(&store), [777_000_101, 777_000_104]);
+        let refused = store.export_shards(1000, true).unwrap_err();
+        assert!(matches!(refused, DialogueError::HistoryUnread), "{refused}");
+        assert!(!store.export_shards(1000, false).unwrap().is_empty());
         drop(store);
 
         let store = DialogueStore::open_with_history(
@@ -4290,9 +4328,10 @@ mod tests {
         assert!(store.job(777_000_302).unwrap().is_none());
     }
 
-    /// Times the reconcile over a reading history of 20,000 works, every one
-    /// swept here. Run it in a release build: `cargo test --release -p
-    /// tsuburu-dialogue -- --ignored --nocapture reconciling_a_long_history`.
+    /// Times the reconcile over a reading history of 20,000 works: half held
+    /// as an imported corpus, half with no record, which get a marker each.
+    /// Run it in a release build: `cargo test --release -p tsuburu-dialogue
+    /// -- --ignored --nocapture reconciling_a_long_history`.
     #[test]
     #[ignore = "a timing, not a check; run it in a release build"]
     fn reconciling_a_long_history_is_timed() {
@@ -4314,6 +4353,14 @@ mod tests {
             let started = std::time::Instant::now();
             let store = DialogueStore::open_with_history(&copy, history_of(&works, mark)).unwrap();
             let elapsed = started.elapsed();
+            assert!(store.setting(HISTORY_RECONCILED).unwrap().is_some(), "{mark:?}");
+            let markers = works
+                .iter()
+                .filter(|&&id| {
+                    store.job(id).unwrap().is_some_and(|job| job.status == Status::Marked)
+                })
+                .count();
+            assert_eq!(markers, WORKS as usize / 2, "{mark:?}");
             let plain = std::time::Instant::now();
             drop(store);
             let reopened = DialogueStore::open(&copy).unwrap();

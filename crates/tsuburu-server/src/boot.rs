@@ -357,15 +357,27 @@ mod tests {
         }
     }
 
-    /// No library at this start: nothing is reconciled, and the start that
-    /// has one does it.
+    /// No library at this start: nothing is reconciled, so every
+    /// background-only export is refused with what to do (`export-corpus
+    /// --background-only` goes through `export_published`), while a full
+    /// export still runs. The start that has the library reconciles, and the
+    /// refusal is gone.
     #[test]
-    fn a_start_without_the_library_leaves_the_reconcile_to_the_next() {
+    fn a_start_without_the_library_refuses_background_only_exports_until_the_next() {
         let data = tempfile::tempdir().unwrap();
         let (library, path) = upgraded_from_0_6_22(data.path(), Some(false));
 
         let dialogue = open_dialogue_at(&path, None, true).unwrap();
-        assert!(published_background_only(&dialogue).contains(&777_000_011));
+        let refused = dialogue.export_shards(tsuburu_dialogue::SHARD_RANGE, true).unwrap_err();
+        assert!(matches!(refused, DialogueError::HistoryUnread), "{refused}");
+        assert!(refused.to_string().contains("start tsuburu again"), "{refused}");
+        let out = data.path().join("published");
+        std::fs::create_dir_all(&out).unwrap();
+        let published = crate::corpus::export_published(&dialogue, &out, true).unwrap_err();
+        assert!(published.to_string().contains("start tsuburu again"), "{published}");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "a refused export wrote files");
+        let full = dialogue.export_shards_with(tsuburu_dialogue::SHARD_RANGE, false, true).unwrap();
+        assert!(full.iter().flat_map(|s| &s.entries).any(|e| e.gallery_id == 777_000_011));
         drop(dialogue);
 
         let dialogue = open_dialogue_at(&path, Some(&library), true).unwrap();

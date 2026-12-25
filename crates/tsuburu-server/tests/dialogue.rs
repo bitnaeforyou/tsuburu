@@ -2598,6 +2598,33 @@ async fn the_kept_from_reading_list_counts_the_works_it_does_not_list() {
     assert!(store.job(SWEPT).unwrap().unwrap().is_withheld());
 }
 
+/// With read indexing off, a work opened with no record gets a marker; the
+/// sweep then takes it up and fails it. It still holds no text, so it is
+/// counted with the traces "Delete all of it" removes, and the delete
+/// removes it like the marker it came from.
+#[tokio::test]
+async fn a_withheld_marker_the_sweep_took_up_and_failed_is_still_deleted() {
+    const TAKEN_UP: i32 = 777_000_903;
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store) = grinder_reading_as(&dir, false).await;
+    let app = reading_app(&dir, Arc::clone(&grinder));
+    let (status, saved) =
+        call(app.clone(), "PUT", &format!("/api/history/{TAKEN_UP}"), Some(reader_progress(0)))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    store.enqueue(&[TAKEN_UP], Priority::Background).unwrap();
+    assert_eq!(store.fail(TAKEN_UP, "gone").unwrap(), tsuburu_dialogue::Recorded::Stored);
+    assert!(store.job(TAKEN_UP).unwrap().unwrap().is_withheld());
+
+    let (status, listed) = call(app.clone(), "GET", "/api/dialogue/stored", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!((listed["unlisted"].as_u64(), listed["withheld"].as_u64()), (Some(1), Some(0)));
+
+    let (status, gone) = call(app.clone(), "DELETE", "/api/dialogue/stored", None).await;
+    assert_eq!(status, StatusCode::OK, "{gone}");
+    assert!(store.job(TAKEN_UP).unwrap().is_none(), "the delete left the failed marker");
+}
+
 /// A work queued from history after the sweep finished it is the reader's,
 /// through the route the history import calls.
 #[tokio::test]

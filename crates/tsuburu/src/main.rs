@@ -161,7 +161,7 @@ async fn main() -> Result<()> {
             // With the reading history, so a corpus exported before this
             // version first started still leaves out what was read earlier.
             let library = tsuburu_store::Store::open_default()
-                .map_err(|e| eprintln!("the reading history is unavailable: {e}"))
+                .inspect_err(|e| eprintln!("the reading history is unavailable: {e}"))
                 .ok();
             let recognition =
                 tsuburu_ocr::platform_ocr(tsuburu_ocr::OcrOptions::default()).is_some();

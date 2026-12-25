@@ -127,6 +127,15 @@ impl From<tsuburu_downloads::DownloadError> for ApiError {
 /// and downloads still work, so it is named apart from the main store.
 impl From<tsuburu_dialogue::DialogueError> for ApiError {
     fn from(err: tsuburu_dialogue::DialogueError) -> Self {
+        // Not the library's storage failing: the export is refused, and the
+        // sentence already says what to do.
+        if matches!(err, tsuburu_dialogue::DialogueError::HistoryUnread) {
+            return Self {
+                error: ErrorKind::Storage,
+                message: err.to_string(),
+                code: Some("history_unread"),
+            };
+        }
         Self {
             error: ErrorKind::Storage,
             message: describe(ErrorKind::Storage, &err.to_string()),

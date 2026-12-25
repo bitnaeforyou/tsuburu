@@ -1590,6 +1590,15 @@ describe('shard files tsuburu did not export', () => {
     expect(screen.getByRole('link', { name: 'b.tsd' })).toBeInTheDocument()
   })
 
+  test('a background-only export refused for an unreadable reading history says what to do', async () => {
+    exporting.mockRejectedValueOnce(new ApiError('storage', 'the reading history could not be read', 'history_unread'))
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.export') }))
+    await settle()
+    expect(screen.getByText(t('error.code.history_unread'))).toBeInTheDocument()
+  })
+
   const shareHeading = () =>
     [...document.querySelectorAll('h2')].find((heading) => heading.textContent === t('dialogue.share')) as HTMLElement
 
