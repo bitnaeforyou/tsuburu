@@ -111,6 +111,19 @@ def universal(*slices, bits=32):
     return head + b"\0" * (offset - len(head)) + payload
 
 
+def two_signatures(first, second):
+    """A little-endian 64-bit Mach-O with two LC_CODE_SIGNATURE commands, the
+    first pointing at `first` and the second at `second`."""
+    commands = [(LC_UUID, b"\0" * 8)]
+    offset = 32 + 16 * 3
+    for signature in (first, second):
+        commands.append((LC_CODE_SIGNATURE, struct.pack("<II", offset, len(signature))))
+        offset += len(signature)
+    body = b"".join(struct.pack("<II", command, 16) + payload for command, payload in commands)
+    header = struct.pack("<IiiIIII", THIN_MAGIC[64], 0x0100000C, 0, 2, 3, len(body), 0)
+    return header + b"\0" * 4 + body + first + second
+
+
 ENTITLEMENTS = blob(0xFADE7171, plistlib.dumps({"get-task-allow": True}))
 DER_ENTITLEMENTS = blob(0xFADE7172, b"\x70\x00")
 # What a newer Xcode linker leaves on a device binary built with signing off.
@@ -415,12 +428,48 @@ class BuildSource(unittest.TestCase):
                 + directory
             ),
             "data past the file": pointing_past_the_file(AD_HOC),
+            "directory shorter than its header": signed(
+                code_signature(
+                    {0: struct.pack(">IIII", 0xFADE0C02, 0, 0x20400, CS_ADHOC)}
+                )
+            ),
+            "directory one byte short of its header": signed(
+                code_signature(
+                    {0: struct.pack(">IIII", 0xFADE0C02, 15, 0x20400, CS_ADHOC)}
+                )
+            ),
+            # A reader that takes the last command would see the entitlements.
+            "a second signature that holds entitlements": two_signatures(
+                LINKER_SIGNATURE,
+                code_signature(
+                    {0: code_directory(CS_ADHOC), ENTITLEMENTS_SLOT: ENTITLEMENTS}
+                ),
+            ),
+            "two bare ad-hoc signatures": two_signatures(
+                LINKER_SIGNATURE, LINKER_SIGNATURE
+            ),
         }
         for case, executable in cases.items():
             with self.subTest(case=case):
                 self.assert_refused(
                     executable, "tsuburu has a code signature it cannot read"
                 )
+
+    def test_an_index_longer_than_its_blob_is_refused_before_it_is_read(self):
+        # Filler after the blob reads as index entries of no known slot, so
+        # only the count check stops the walk short of the read error.
+        signature = (
+            struct.pack(">III", 0xFADE0CC0, 36, 0xFFFFFFFF)
+            + struct.pack(">II", 0, 20)
+            + code_directory(CS_ADHOC)
+            + b"\xff" * 64
+        )
+        with self.assertRaises(altstore_source.SourceError) as refused:
+            altstore_source.is_bare_ad_hoc(memoryview(signature), "tsuburu")
+        self.assertEqual(
+            str(refused.exception), "tsuburu has a code signature it cannot read"
+        )
+        self.assertIsNone(refused.exception.__cause__)
 
     def test_refuses_an_extension_executable_with_a_code_signature(self):
         ipa = write_ipa(
@@ -596,6 +645,34 @@ class CommandLine(unittest.TestCase):
                     altstore_source.main(["--check", "--ipa", str(ipa)]), 1
                 )
             self.assertIn("tsuburu carries a code signature", stderr.getvalue())
+
+    def test_check_mode_runs_the_key_and_version_checks(self):
+        def check(info, *extra):
+            with tempfile.TemporaryDirectory() as folder:
+                ipa = write_ipa(folder, info)
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    status = altstore_source.main(["--check", "--ipa", str(ipa), *extra])
+                return status, stderr.getvalue()
+
+        self.assertEqual(check(BASE_INFO), (0, ""))
+        self.assertEqual(check(BASE_INFO, "--tag", TAG), (0, ""))
+        for key in ("CFBundleShortVersionString", "CFBundleVersion", "CFBundleIdentifier"):
+            with self.subTest(key=key):
+                info = {k: v for k, v in BASE_INFO.items() if k != key}
+                status, stderr = check(info)
+                self.assertEqual(status, 1)
+                self.assertIn(f"has no {key}", stderr)
+        nameless = {k: v for k, v in BASE_INFO.items() if k != "CFBundleName"}
+        status, stderr = check(nameless)
+        self.assertEqual(status, 1)
+        self.assertIn("has no CFBundleName", stderr)
+        status, stderr = check(BASE_INFO, "--tag", "v9.9.9")
+        self.assertEqual(status, 1)
+        self.assertIn("the tag v9.9.9 is not the app's version 1.2.3", stderr)
+        status, stderr = check(BASE_INFO, "--tag", "1.2.3")
+        self.assertEqual(status, 1)
+        self.assertIn("tag must be v followed by a version", stderr)
 
     def test_needs_the_release_arguments_outside_check_mode(self):
         with tempfile.TemporaryDirectory() as folder:

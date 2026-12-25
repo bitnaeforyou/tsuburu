@@ -6,8 +6,9 @@
         --output dist/altstore-source.json
     python3 -I -B tools/altstore-source.py --check --ipa dist/tsuburu-X.Y.Z-unsigned.ipa
 
-`--check` runs only the checks on the IPA itself, so the iOS build fails on
-a package this would refuse, not the release job after every other build.
+`--check` runs every check on the IPA itself, and with `--tag` the version
+check too, so the iOS build fails on a package this would refuse, not the
+release job after every other build.
 
 The release workflow runs this on the IPA it is about to publish, so the
 source never drifts from the package: AltStore refuses to install an app
@@ -19,9 +20,10 @@ Only the newest version is listed. AltStore offers the first entry of
 `versions` as the update, and older packages stay on their own releases.
 
 Stops (exit 1) on an IPA it cannot describe truthfully: one whose signature
-could hold entitlements, whose version is not the tag's, or that is not one app. Also stops on a
-date, tag or file name in another shape than the release workflow gives,
-since AltStore drops the whole source when one field does not decode.
+could hold entitlements, whose version is not the tag's, that lacks a key
+the source lists, or that is not one app. Also stops on a date, tag or file
+name in another shape than the release workflow gives, since AltStore drops
+the whole source when one field does not decode.
 """
 import argparse
 import hashlib
@@ -182,6 +184,7 @@ def thin_code_signature(binary, name):
     command_count, commands_size = struct.unpack_from(order + "II", binary, 16)
     end = header_size + commands_size
     offset = header_size
+    signature = None
     for _ in range(command_count):
         if offset + LOAD_COMMAND.size > end:
             raise SourceError(f"{name} has truncated load commands")
@@ -189,6 +192,10 @@ def thin_code_signature(binary, name):
         if command_size < LOAD_COMMAND.size:
             raise SourceError(f"{name} has a malformed load command")
         if command == LC_CODE_SIGNATURE:
+            # Readers differ on which of two they take, so judging one would
+            # leave the other unread.
+            if signature is not None:
+                raise SourceError(f"{name} has a code signature it cannot read")
             if command_size < LOAD_COMMAND.size + 8:
                 raise SourceError(f"{name} has a malformed load command")
             data_offset, data_size = struct.unpack_from(
@@ -197,9 +204,8 @@ def thin_code_signature(binary, name):
             signature = binary[data_offset : data_offset + data_size]
             if len(signature) != data_size:
                 raise SourceError(f"{name} has a code signature it cannot read")
-            return signature
         offset += command_size
-    return None
+    return signature
 
 
 def is_bare_ad_hoc(signature, name):
@@ -225,7 +231,11 @@ def is_bare_ad_hoc(signature, name):
             magic, size, _version, flags = CODE_DIRECTORY_HEADER.unpack_from(
                 signature, offset
             )
-            if magic != CODE_DIRECTORY_MAGIC or offset + size > length:
+            if (
+                magic != CODE_DIRECTORY_MAGIC
+                or size < CODE_DIRECTORY_HEADER.size
+                or offset + size > length
+            ):
                 raise unreadable
             if not flags & CS_ADHOC:
                 return False
@@ -317,26 +327,44 @@ def read_app(ipa_path):
         return infos[app], privacy_permissions(infos)
 
 
+def check_ipa(ipa_path, tag=None):
+    """Returns the app's Info.plist and privacy keys, as `read_app` does, once
+    it also holds every key the source lists and, given `tag`, a version that
+    is the tag's.
+
+    Raises SourceError for anything `read_app` refuses, a missing key, a tag
+    in another shape than the workflow gives, or a version other than the
+    tag's.
+    """
+    if tag is not None and not TAG_SHAPE.fullmatch(tag):
+        raise SourceError(f"tag must be v followed by a version, not {tag!r}")
+    info, privacy = read_app(Path(ipa_path))
+    version = required(info, "CFBundleShortVersionString")
+    for key in ("CFBundleVersion", "CFBundleIdentifier"):
+        required(info, key)
+    if not info.get("CFBundleDisplayName"):
+        required(info, "CFBundleName")
+    if tag is not None and tag != f"v{version}":
+        raise SourceError(f"the tag {tag} is not the app's version {version}")
+    return info, privacy
+
+
 def build_source(ipa_path, *, tag, repository, date):
     """Returns the source as a dict, for the IPA at `ipa_path` published as
     `tag` on `repository` (owner/name) at `date` (ISO 8601).
 
-    Raises SourceError when the IPA or an executable in it is signed, is not
-    exactly one app, lacks a version key, or carries a version other than the
-    tag's, and when the date, tag or IPA file name has another shape than the
-    workflow gives.
+    Raises SourceError when the IPA or an executable in it carries a signature
+    that could hold entitlements, is not exactly one app, lacks a key the
+    source lists, or carries a version other than the tag's, and when the
+    date, tag or IPA file name has another shape than the workflow gives.
     """
     if not REPOSITORY_SHAPE.fullmatch(repository):
         raise SourceError(f"repository must be owner/name, not {repository!r}")
     if not is_release_date(date):
         raise SourceError(f"date must be YYYY-MM-DDTHH:MM:SSZ, not {date!r}")
-    if not TAG_SHAPE.fullmatch(tag):
-        raise SourceError(f"tag must be v followed by a version, not {tag!r}")
     ipa_path = Path(ipa_path)
-    info, privacy = read_app(ipa_path)
-    version = required(info, "CFBundleShortVersionString")
-    if tag != f"v{version}":
-        raise SourceError(f"the tag {tag} is not the app's version {version}")
+    info, privacy = check_ipa(ipa_path, tag)
+    version = info["CFBundleShortVersionString"]
     payload = ipa_path.read_bytes()
     download_url = (
         f"https://github.com/{repository}/releases/download/{tag}/{ipa_path.name}"
@@ -387,7 +415,8 @@ def main(argv=None):
     parser.add_argument(
         "--check",
         action="store_true",
-        help="only check that the IPA can be described, and write nothing",
+        help="only check that the IPA can be described (with --tag, as that "
+        "release), and write nothing",
     )
     parser.add_argument("--tag")
     parser.add_argument("--repository", help="owner/name the release is published on")
@@ -400,7 +429,7 @@ def main(argv=None):
         parser.error("--tag, --repository and --date are required without --check")
     try:
         if args.check:
-            read_app(args.ipa)
+            check_ipa(args.ipa, args.tag)
             return 0
         source = build_source(
             args.ipa, tag=args.tag, repository=args.repository, date=args.date
