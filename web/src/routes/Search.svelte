@@ -24,7 +24,7 @@
   import { forget as forgetCards } from '../lib/cards.svelte'
   import { keepThisVisit } from '../lib/kept'
   import { keepScroll } from '../lib/keepScroll.svelte'
-  import { heldCount, noteCount, placeHeld } from '../lib/place'
+  import { heldCount, listArriving, noteCount, placeHeld } from '../lib/place'
   import { MOST_PER_REQUEST } from '../lib/listings'
   import ErrorNote from '../lib/ErrorNote.svelte'
   import Card from '../lib/Card.svelte'
@@ -245,7 +245,8 @@
       offset = before.offset
       reachable = before.reachable
       narrowed = before.narrowed
-      // Back along history, the entry puts the opened card back itself.
+      // Back along history, the entry puts its card back itself; one left
+      // without a card on the screen leaves it to the search's own.
       if (!placeHeld()) stopRestore = restoreScroll(before)
       return
     }
@@ -354,7 +355,9 @@
     const asked = key
     if (sectioned || (ids.length === 0 && hits.length === 0)) return
     remember(asked, { ids, terms, hits, total, offset, reachable, narrowed, scrollY: 0 })
-    noteCount(params.scope === 'dialogue' ? hits.length : ids.length)
+    // A refill on its way, or one that stopped partway, is not what the
+    // reader had loaded; the entry keeps the count it is to be filled to.
+    if (!error && !refilling) noteCount(shown())
   })
 
   // Where the page is, written down as it moves. Never read on the way out:
@@ -395,18 +398,45 @@
     if (!placeHeld()) stopRestore = restoreScroll(place)
   }
 
+  /// How many results are on the screen.
+  function shown() {
+    return params.scope === 'dialogue' ? hits.length : ids.length
+  }
+
+  /// Set while a refill runs.
+  let refilling = false
+
   /// Asks for the first `count` results again, in as few answers as the
-  /// server allows. Stops when the search changes under it.
+  /// server allows, going on from what a refill cut short had got. Stops when
+  /// the search changes under it or an answer fails; what came stays.
   async function refill(count: number) {
     const asked = key
-    const shown = () => (params.scope === 'dialogue' ? hits.length : ids.length)
     const end = () => Math.min(count, params.scope === 'dialogue' ? reachable : total)
-    await load(0, Math.min(count, MOST_PER_REQUEST))
-    while (key === asked && !error && shown() < end()) {
-      const before = shown()
-      await load(offset, Math.min(count - before, MOST_PER_REQUEST))
-      if (shown() === before) break
+    const arrived = listArriving()
+    refilling = true
+    error = null
+    try {
+      // Started from the screen's own effect, which must not come to depend
+      // on the results it is filling.
+      if (untrack(shown) === 0) await load(0, Math.min(count, MOST_PER_REQUEST))
+      while (key === asked && !error && shown() < end()) {
+        const before = shown()
+        await load(offset, Math.min(count - before, MOST_PER_REQUEST))
+        if (shown() === before) break
+      }
+    } finally {
+      refilling = false
+      arrived()
     }
+    if (key === asked && !error) noteCount(untrack(shown))
+  }
+
+  /// After a failure: the rest of a refill when one was cut short, the first
+  /// page otherwise.
+  function retry() {
+    const count = heldCount()
+    if (count > PAGE && count > shown() && !meaningSearch) void refill(count)
+    else void load(0)
   }
 
   async function load(from: number, want = PAGE) {
@@ -639,7 +669,7 @@
     <!-- A phrase goes to an embedding server, never to hitomi. -->
     <ErrorNote
       {error}
-      onretry={() => load(0)}
+      onretry={retry}
       unreached={meaningSearch ? 'error.embedderNetwork' : undefined}
     />
   {/if}

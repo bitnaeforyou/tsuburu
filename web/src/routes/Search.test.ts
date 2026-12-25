@@ -712,7 +712,10 @@ describe('a search reloaded after its kept results are gone', () => {
   afterEach(() => history.replaceState(null, ''))
 
   test('asks for as many results as its history entry says were loaded', async () => {
-    history.replaceState({ tsuburuPlace: { count: 75, opened: '#/g/777000060', top: 80 } }, '')
+    history.replaceState(
+      { tsuburuPlace: { count: 75, at: { href: '#/g/777000060', nth: 0, top: 80 }, opened: true } },
+      '',
+    )
     asked.search.mockImplementation(page)
     opened({ scope: 'hitomi', query: 'glasses', order: 'default' })
     await waitFor(() => expect(asked.search).toHaveBeenCalled())
@@ -735,5 +738,43 @@ describe('a search reloaded after its kept results are gone', () => {
     opened({ scope: 'hitomi', query: 'glasses', order: 'default' })
     await waitFor(() => expect(asked.search).toHaveBeenCalled())
     expect(asked.search.mock.calls.map(([params]) => [params.offset, params.limit])).toEqual([[0, 25]])
+  })
+
+  test('a dialogue search asks for as many lines as were loaded', async () => {
+    history.replaceState({ tsuburuPlace: { count: 75 } }, '')
+    asked.dialogue.mockImplementation((_q: string, offset: number, limit: number) => ({
+      hits: Array.from({ length: limit }, (_, at) => ({
+        gallery_id: 777000001 + offset + at,
+        page: 0,
+        snippet: ['placeholder'],
+        exact: true,
+        score: 1,
+      })),
+      total: 500,
+      reachable: 500,
+      counts: { pending: 0, done: index.done, failed: 0 },
+      narrowed: false,
+    }))
+    opened({ scope: 'dialogue', mode: 'words', query: 'placeholder' })
+    await waitFor(() => expect(asked.dialogue).toHaveBeenCalled())
+    expect(asked.dialogue.mock.calls.map(([, offset, limit]) => [offset, limit])).toEqual([[0, 75]])
+  })
+
+  test('cut short by a failure, keeps what came, and Retry asks for the rest', async () => {
+    history.replaceState({ tsuburuPlace: { count: 150 } }, '')
+    let down = true
+    asked.search.mockImplementation((params: api.SearchParams) => {
+      if (down && params.offset >= 100) throw new Error('offline')
+      return page(params)
+    })
+    const screen = opened({ scope: 'hitomi', query: 'glasses', order: 'default' })
+    const retry = await screen.findByRole('button', { name: t('common.retry') })
+    // The count stays what was loaded, for the retry to fill to.
+    expect(history.state.tsuburuPlace.count).toBe(150)
+    down = false
+    asked.search.mockClear()
+    await fireEvent.click(retry)
+    await waitFor(() => expect(asked.search).toHaveBeenCalled())
+    expect(asked.search.mock.calls.map(([params]) => [params.offset, params.limit])).toEqual([[100, 50]])
   })
 })

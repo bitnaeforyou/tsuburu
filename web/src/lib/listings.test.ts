@@ -39,26 +39,66 @@ describe('filling a list again', () => {
     expect(page).toHaveBeenCalledTimes(2)
     expect(found.ids).toHaveLength(100)
   })
+
+  test('asks from where the server list got to, not from how many were new', async () => {
+    // The list moved up by one between answers: the first work of the
+    // second answer was already the last of the first.
+    const page = vi.fn(async (from: number, limit: number) => answer(from === 0 ? 0 : from - 1, limit, 1000))
+    const found = await fillTo(150, page)
+    expect(page.mock.calls).toEqual([
+      [0, 100],
+      [100, 50],
+      [150, 1],
+    ])
+    expect(found.ids).toHaveLength(150)
+    expect(found.offset).toBe(151)
+  })
+
+  test('keeps what came before an answer failed, and says why it stopped', async () => {
+    const down = new Error('offline')
+    const page = vi.fn(async (from: number, limit: number) => {
+      if (from >= 100) throw down
+      return answer(from, limit, 1000)
+    })
+    const found = await fillTo(150, page)
+    expect(found.ids).toHaveLength(100)
+    expect(found.offset).toBe(100)
+    expect(found.failure).toBe(down)
+  })
+
+  test('tried again, asks only for the rest', async () => {
+    const page = vi.fn(async (from: number, limit: number) => answer(from, limit, 1000))
+    const first = await fillTo(100, page)
+    page.mockClear()
+    const found = await fillTo(150, page, first)
+    expect(page.mock.calls).toEqual([[100, 50]])
+    expect(found.ids).toHaveLength(150)
+    expect(found.failure).toBeUndefined()
+  })
+
+  test('a failure before anything came is thrown', async () => {
+    await expect(fillTo(75, async () => Promise.reject(new Error('offline')))).rejects.toThrow('offline')
+  })
 })
 
 describe('the kept lists', () => {
   test('give back what was loaded', () => {
-    keepListing('artist:a:all', { info: answer(0, 25, 90), ids: [1, 2, 3] })
+    keepListing('artist:a:all', { info: answer(0, 25, 90), ids: [1, 2, 3], offset: 3 })
     expect(recallListing('artist:a:all')?.ids).toEqual([1, 2, 3])
     expect(recallListing('artist:b:all')).toBeNull()
   })
 
   test('keep the six used last', () => {
-    for (let at = 0; at < 7; at++) keepListing(`k${at}`, { info: answer(0, 1, 1), ids: [at] })
+    for (let at = 0; at < 7; at++) keepListing(`k${at}`, { info: answer(0, 1, 1), ids: [at], offset: 1 })
     expect(recallListing('k0')).toBeNull()
     expect(recallListing('k6')?.ids).toEqual([6])
   })
 
   test('are asked again once three hours old, counted from the first page', () => {
     vi.useFakeTimers()
-    keepListing('k', { info: answer(0, 25, 90), ids: [1] })
+    keepListing('k', { info: answer(0, 25, 90), ids: [1], offset: 1 })
     vi.advanceTimersByTime(2 * 60 * 60 * 1000)
-    keepListing('k', { info: answer(0, 25, 90), ids: [1, 2] })
+    keepListing('k', { info: answer(0, 25, 90), ids: [1, 2], offset: 2 })
     vi.advanceTimersByTime(60 * 60 * 1000)
     expect(recallListing('k')).toBeNull()
   })

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import * as api from './api'
   import * as cards from './cards.svelte'
   import type { DialogueHit } from './api'
@@ -16,7 +17,18 @@
   /// work the reader has ever searched past.
   let { hits }: { hits: DialogueHit[] } = $props()
 
-  let known = $state(new Map<number, api.Card | null>())
+  // Cards already looked up are there from the first draw, so a list put
+  // back after going back to it has its rows at their full height at once.
+  let known = $state(
+    new Map<number, api.Card | null>(
+      untrack(() =>
+        hits.flatMap((hit): [number, api.Card][] => {
+          const cached = cards.peek(hit.gallery_id)
+          return cached ? [[hit.gallery_id, cached]] : []
+        }),
+      ),
+    ),
+  )
 
   /// How many of a work's other pages are linked before the rest are only
   /// counted: a word like "오빠" is on most of the pages of most works.
@@ -151,6 +163,10 @@
     /* A page of results is a lot of covers; only the visible ones are drawn. */
     content-visibility: auto;
     contain-intrinsic-size: auto 96px;
+  }
+  /* While a list is put back after going back to it (see `place.ts`). */
+  :global(html.placing) .hits > li {
+    content-visibility: visible;
   }
 
   .row {

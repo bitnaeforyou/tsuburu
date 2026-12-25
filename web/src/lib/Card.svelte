@@ -23,7 +23,7 @@
     level?: 2 | 3
   } = $props()
 
-  let card = $state<api.Card | null>(null)
+  let card = $state<api.Card | null>(untrack(() => cards.peek(id)))
   let failed = $state(false)
   let element = $state<HTMLElement | null>(null)
 

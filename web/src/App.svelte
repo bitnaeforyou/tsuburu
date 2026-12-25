@@ -32,12 +32,24 @@
     return () => removeEventListener('hashchange', onHash)
   })
 
-  // Every screen but a work is a list of works, or a screen that leads to
-  // one, and each history entry keeps its own place. Read per entry, so it
-  // runs again on every address.
+  /// Whether the next screen is the one the page was loaded on, rather than
+  /// one reached along history after it.
+  let landing = true
+
+  // Every other screen is a list of works, and each history entry keeps its
+  // own place. Read per entry, so it runs again on every address.
   $effect(() => {
-    if (!confirmed || route.name === 'gallery') return
-    return keepPlace()
+    if (!confirmed) return
+    const loadedHere = landing
+    landing = false
+    // A list's entry takes scroll restoration over, and an entry made from it
+    // copies that. A work's pages and settings are what the browser restores
+    // well on its own, as it did before lists kept their place.
+    if (route.name === 'gallery' || route.name === 'settings') {
+      history.scrollRestoration = 'auto'
+      return
+    }
+    return keepPlace({ returnFocus: !loadedHere })
   })
 </script>
 

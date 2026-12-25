@@ -27,9 +27,17 @@ test('goes back to where the screen was left, reached from elsewhere', () => {
 })
 
 test('leaves the page alone when the entry holds the opened card', () => {
-  notePlace({ opened: '#/g/777000002', top: 40 })
+  notePlace({ at: { href: '#/g/777000002', nth: 0, top: 40 }, opened: true })
   const stop = keepScroll('history', () => true)
   vi.advanceTimersByTime(1500)
   expect(scrollTo).not.toHaveBeenCalled()
+  stop()
+})
+
+test('still puts the page back when the entry was left with no card on the screen', () => {
+  notePlace({ scrollY: 900 })
+  const stop = keepScroll('history', () => true)
+  vi.advanceTimersByTime(1500)
+  expect(scrollTo).toHaveBeenCalledWith(0, 900)
   stop()
 })

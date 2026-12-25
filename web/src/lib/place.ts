@@ -3,20 +3,32 @@
 /// Back out of a work used to land at the top of a list cut back to its first
 /// page, so a reader who had pressed "load more" a few times had to do it all
 /// again and scroll down to where they were. Every list screen now notes on
-/// its history entry which work was opened, where on the screen that work's
-/// card sat and how many works were loaded. Coming back to the entry - the
-/// back button, the Android back gesture, a swipe - reads it again; so does a
-/// reload, which keeps the entry.
+/// its history entry which card the place is kept by, the cards beside it,
+/// where on the screen they sat and how many works were loaded. Coming back
+/// to the entry - the back button, the Android back gesture, a swipe - reads
+/// it again; so does a reload, which keeps the entry.
 ///
 /// A history entry, rather than the page's storage or the server: it dies
 /// with the tab and its history, so it leaves no new trace of what was read.
 
+/// One card on the screen: which link, which of the links with that address
+/// (a work can be listed twice on one screen, once per source), and how far
+/// from the top of the screen it sat.
+export type Mark = { href: string; nth: number; top: number }
+
 export type Place = {
-  /// The address of the work that was opened from the list.
-  opened?: string
-  /// How far from the top of the screen that work's link was when it was.
-  top?: number
-  /// How far down the page was, for a list left without opening anything.
+  /// The card the place is kept by: the work that was opened, or the first
+  /// card on the screen when the list was left by scrolling.
+  at?: Mark
+  /// The cards that followed it and came before it, nearest first. They say
+  /// whether `at` is still where it was, and stand in for it when it is not:
+  /// a work read moves to the top of History, an un-starred one leaves
+  /// Favorites, and the reader comes back to where they were, not to it.
+  after?: Mark[]
+  before?: Mark[]
+  /// Whether `at` was opened, so focus goes back to the list on return.
+  opened?: boolean
+  /// How far down the page was, for when none of those cards is listed any more.
   scrollY?: number
   /// How many works the list had loaded.
   count?: number
@@ -27,14 +39,21 @@ const KEY = 'tsuburuPlace'
 /// A link to a work, in whichever list is on the screen.
 export const WORK_LINK = 'main a[href^="#/g/"]'
 
+/// How many cards on each side are noted beside the one the place is kept by.
+const NEIGHBOURS = 2
+
 /// How far off a card may sit before it is moved back; under this it is
 /// rounding, and moving it would be a jump of its own.
 const NEAR_ENOUGH_PX = 2
 
-/// When the page is asked again where the opened card is. The cards that are
-/// put back from memory are there at the first ask; a list fetched again
-/// after a reload arrives later, and covers keep changing heights after it.
-const ATTEMPTS_MS = [0, 50, 150, 300, 500, 800, 1200, 2000, 3000]
+/// When the page is asked again where the card is, counted from the first
+/// time it is found: covers keep changing the heights above it after that.
+const SETTLE_MS = [0, 50, 150, 300, 500, 800, 1200, 2000, 3000]
+
+/// How long a list may take to arrive before the restore gives up. A reload
+/// asks again for every page that was loaded, one answer after another, and
+/// on a slow phone connection that is seconds.
+const WAIT_MS = 15_000
 
 /// How long a scroll waits before it is written down. Safari refuses more
 /// than about a hundred history writes in thirty seconds.
@@ -42,21 +61,43 @@ const SCROLL_NOTE_MS = 300
 
 /// Set on the root while a list is put back. The grid skips drawing cards
 /// off the screen and counts each at a guessed height until it is drawn,
-/// and the cards above the opened one have not been drawn since the list
-/// came back: the card landed in the right place on the screen with the
-/// page a few hundred pixels shorter or longer above it than the reader
-/// left it. Drawing them all while the list is put back gives each its real
-/// height, which the grid then remembers.
+/// and the cards above the one put back have not been drawn since the list
+/// came back: it landed in the right place on the screen with the page a
+/// few hundred pixels shorter or longer above it than the reader left it.
+/// Drawing them all while the list is put back gives each its real height,
+/// which the grid then remembers.
 export const PLACING_CLASS = 'placing'
 
+const INPUTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
+
 let warned = false
+
+function asMark(value: unknown): Mark | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { href, nth, top } = value as Record<string, unknown>
+  if (typeof href !== 'string' || typeof nth !== 'number' || typeof top !== 'number') return undefined
+  return { href, nth, top }
+}
+
+function asMarks(value: unknown): Mark[] {
+  return Array.isArray(value) ? value.map(asMark).filter((mark) => mark !== undefined) : []
+}
 
 /// What this history entry says about where its list was left.
 export function heldPlace(): Place | null {
   const state: unknown = history.state
   if (!state || typeof state !== 'object' || !(KEY in state)) return null
-  const place = (state as Record<string, unknown>)[KEY]
-  return place && typeof place === 'object' ? (place as Place) : null
+  const held = (state as Record<string, unknown>)[KEY]
+  if (!held || typeof held !== 'object') return null
+  const { at, after, before, opened, scrollY, count } = held as Record<string, unknown>
+  return {
+    at: asMark(at),
+    after: asMarks(after),
+    before: asMarks(before),
+    opened: opened === true,
+    scrollY: typeof scrollY === 'number' ? scrollY : undefined,
+    count: typeof count === 'number' ? count : undefined,
+  }
 }
 
 /// Adds to what this history entry says about its list. Anything else on the
@@ -87,107 +128,250 @@ export function noteCount(count: number) {
   notePlace({ count })
 }
 
-/// Whether this entry was left with a place to go back to, so the screen's
-/// own scroll keeping stays out of the way.
-export function placeHeld(): boolean {
-  const place = heldPlace()
-  return Boolean(place && (place.opened || (place.scrollY ?? 0) > 0))
+/// Forgets which card the place was kept by, for a list replaced by another
+/// on the same entry (another language picked on an artist's screen).
+export function forgetCards() {
+  notePlace({ at: undefined, after: undefined, before: undefined, opened: false })
 }
 
-function linkTo(href: string): HTMLElement | undefined {
-  return [...document.querySelectorAll<HTMLElement>(WORK_LINK)].find(
-    (link) => link.getAttribute('href') === href,
+/// Whether this entry was left with a card to go back to, so the screen's own
+/// scroll keeping stays out of the way.
+export function placeHeld(): boolean {
+  return Boolean(heldPlace()?.at)
+}
+
+let arriving = 0
+const settledLists = new Set<() => void>()
+
+/// Says that the list on the screen is still arriving: a reload asking again
+/// for every page it had. Until the returned function is called, a card that
+/// is not there yet is waited for rather than given up on.
+export function listArriving(): () => void {
+  arriving++
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    arriving--
+    if (arriving === 0) settledLists.forEach((settled) => settled())
+  }
+}
+
+/// The links a card can be found and focused by. A dialogue row has a second
+/// link on its cover, kept out of the tab order and hidden from screen
+/// readers; landing focus there would announce nothing.
+function workLinks(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(WORK_LINK)].filter(
+    (link) =>
+      link.tabIndex >= 0 &&
+      !link.closest('[aria-hidden="true"], [hidden], [inert]') &&
+      Boolean(link.textContent?.trim() || link.getAttribute('aria-label')),
   )
 }
 
+function markOf(links: HTMLElement[], index: number): Mark {
+  const href = links[index].getAttribute('href') ?? ''
+  const nth = links.slice(0, index).filter((link) => link.getAttribute('href') === href).length
+  return { href, nth, top: links[index].getBoundingClientRect().top }
+}
+
+/// The card at `index` and the cards beside it, as a place to come back to.
+function around(links: HTMLElement[], index: number): Pick<Place, 'at' | 'after' | 'before'> {
+  const after: Mark[] = []
+  const before: Mark[] = []
+  for (let step = 1; step <= NEIGHBOURS; step++) {
+    if (index + step < links.length) after.push(markOf(links, index + step))
+    if (index - step >= 0) before.push(markOf(links, index - step))
+  }
+  return { at: markOf(links, index), after, before }
+}
+
+function indexOf(links: HTMLElement[], mark: Mark): number {
+  const same = links.flatMap((link, index) => (link.getAttribute('href') === mark.href ? [index] : []))
+  return same[Math.min(mark.nth, same.length - 1)] ?? -1
+}
+
+/// Whether the card at `index` still has a neighbour it had, so the reader
+/// coming back to it sees what they saw around it.
+function staysPut(links: HTMLElement[], index: number, want: Place): boolean {
+  const next = want.after?.[0]
+  const previous = want.before?.[0]
+  if (!next && !previous) return true
+  return (
+    (next !== undefined && links[index + 1]?.getAttribute('href') === next.href) ||
+    (previous !== undefined && links[index - 1]?.getAttribute('href') === previous.href)
+  )
+}
+
+/// Which card on the screen to put back, and where: the one the place was
+/// kept by while it sits where it did, else the nearest neighbour still listed.
+function anchorFor(links: HTMLElement[], want: Place): { link: HTMLElement; mark: Mark } | null {
+  if (!want.at) return null
+  const at = indexOf(links, want.at)
+  if (at >= 0 && staysPut(links, at, want)) return { link: links[at], mark: want.at }
+  const after = want.after ?? []
+  const before = want.before ?? []
+  for (let step = 0; step < Math.max(after.length, before.length); step++) {
+    for (const mark of [after[step], before[step]]) {
+      if (!mark) continue
+      const found = indexOf(links, mark)
+      if (found >= 0) return { link: links[found], mark }
+    }
+  }
+  return null
+}
+
+/// The link a click opened, among the ones a card is focused by: the cover
+/// of a dialogue row is not one, and the row's own link follows it.
+function clickedIndex(links: HTMLElement[], clicked: HTMLElement): number {
+  const direct = links.indexOf(clicked)
+  if (direct >= 0) return direct
+  const href = clicked.getAttribute('href')
+  const same = links.flatMap((link, index) => (link.getAttribute('href') === href ? [index] : []))
+  const following = same.find(
+    (index) => clicked.compareDocumentPosition(links[index]) & Node.DOCUMENT_POSITION_FOLLOWING,
+  )
+  return following ?? same.at(-1) ?? -1
+}
+
+export type KeepPlaceOptions = {
+  /// Whether to put focus back on the card. Only on the way back to a list:
+  /// after a reload, a focus ring would show for a touch reader and a screen
+  /// reader would start reading in the middle of the list.
+  returnFocus: boolean
+}
+
 /// Keeps the place of the list on the current history entry and, when the
-/// entry already holds one, puts the list back there: the card that was
-/// opened back where it sat on the screen, with focus on its link. Returns a
+/// entry already holds one, puts the list back there: the card back where it
+/// sat on the screen and, on the way back, focus on its link. Returns a
 /// teardown, to run when the screen goes.
-export function keepPlace(): () => void {
+export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
   const want = heldPlace()
   // The list puts itself back after its cards are drawn; the browser trying
-  // first, on a page that has no cards yet, is what landed at the top. Set
-  // on this entry only: the work opened next gets the browser's own.
+  // first, on a page that has no cards yet, is what landed at the top. The
+  // mode belongs to the entry that is current, and a new entry copies it, so
+  // the work's screen sets it back (`App.svelte`).
   history.scrollRestoration = 'manual'
 
-  let restoring = Boolean(want && (want.opened || (want.scrollY ?? 0) > 0))
-  let focused = false
+  let restoring = Boolean(want?.at)
+  // A scroll is the reader's only once they have done something; until then
+  // it is this restore's own, or the page settling under covers.
+  let moved = !restoring
+  let decided = false
+  let settling = false
   let frame = 0
   let noteTimer: ReturnType<typeof setTimeout> | undefined
+  let observer: MutationObserver | undefined
   const timers: ReturnType<typeof setTimeout>[] = []
-  const INPUTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
 
   const stopRestoring = () => {
     restoring = false
     document.documentElement.classList.remove(PLACING_CLASS)
     timers.forEach(clearTimeout)
     cancelAnimationFrame(frame)
-    for (const input of INPUTS) removeEventListener(input, stopRestoring, true)
+    observer?.disconnect()
+    settledLists.delete(attempt)
   }
 
-  const attempt = () => {
+  const settle = () => {
+    if (settling) return
+    settling = true
+    timers.forEach(clearTimeout)
+    for (const after of SETTLE_MS) timers.push(setTimeout(attempt, after))
+    timers.push(setTimeout(stopRestoring, SETTLE_MS[SETTLE_MS.length - 1] + 1))
+  }
+
+  function attempt() {
     if (!restoring || !want) return
-    const link = want.opened ? linkTo(want.opened) : undefined
-    if (link) {
-      const off = link.getBoundingClientRect().top - (want.top ?? 0)
+    const links = workLinks()
+    const anchor = anchorFor(links, want)
+    if (anchor) {
+      const off = anchor.link.getBoundingClientRect().top - anchor.mark.top
       if (Math.abs(off) > NEAR_ENOUGH_PX) scrollBy(0, off)
-      // Back to the card the reader left from, as if they had never gone.
-      // Only from nowhere: a reader who has moved on keeps their focus.
-      if (!focused && (document.activeElement === null || document.activeElement === document.body)) {
-        link.focus({ preventScroll: true })
-      }
-      focused = true
+      // Back to the card the reader left from, as if they had never gone;
+      // to its neighbour, quietly, when it has moved. Only from nowhere: a
+      // reader who has moved on keeps their focus.
+      const unfocused = document.activeElement === null || document.activeElement === document.body
+      if (!decided && returnFocus && want.opened && unfocused) anchor.link.focus({ preventScroll: true })
+      decided = true
+      settle()
       return
     }
-    // A work opened from the list that is not in it any more - pushed down
-    // by new works on top - leaves the list at its top rather than at a
-    // place that now shows something else.
-    if (want.opened) return
+    // Not there yet, or the rest of the list is still on its way.
+    if (links.length === 0 || arriving > 0) return
+    // None of the cards is listed any more: where the page was.
     const y = want.scrollY ?? 0
     if (Math.abs(window.scrollY - y) > NEAR_ENOUGH_PX) scrollTo(0, y)
+    decided = true
+    settle()
   }
+
+  const onInput = () => {
+    moved = true
+    // Whatever the reader does with the page says where they want to be.
+    if (restoring) stopRestoring()
+  }
+  for (const input of INPUTS) addEventListener(input, onInput, { capture: true, passive: true })
 
   if (restoring) {
     document.documentElement.classList.add(PLACING_CLASS)
-    // Whatever the reader does with the page says where they want to be.
-    for (const input of INPUTS) addEventListener(input, stopRestoring, { capture: true, passive: true })
+    // The list arrives when it arrives; every change to the page is a chance
+    // that the card is there now.
+    observer = new MutationObserver(() => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        attempt()
+      })
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    settledLists.add(attempt)
     attempt()
     // Before the next paint, after whatever the screen drew this turn.
-    frame = requestAnimationFrame(attempt)
-    for (const after of ATTEMPTS_MS) timers.push(setTimeout(attempt, after))
-    timers.push(setTimeout(stopRestoring, ATTEMPTS_MS[ATTEMPTS_MS.length - 1] + 1))
+    if (!frame) frame = requestAnimationFrame(attempt)
+    if (!settling) timers.push(setTimeout(stopRestoring, WAIT_MS))
   }
 
   // Noted on the way out of the list, before the work's address replaces it:
   // by the time the screen is torn down the entry is the work's.
   const onClick = (event: MouseEvent) => {
+    // A new tab or window leaves the reader on this list.
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
     const target = event.target
     if (!(target instanceof Element)) return
     // The star on a card sits inside its link and opens nothing.
     if (target.closest('button')) return
-    const link = target.closest<HTMLElement>(WORK_LINK)
-    const href = link?.getAttribute('href')
-    if (!link || !href) return
+    const clicked = target.closest<HTMLElement>(WORK_LINK)
+    if (!clicked) return
+    const links = workLinks()
+    const index = clickedIndex(links, clicked)
+    if (index < 0) return
     clearTimeout(noteTimer)
-    notePlace({ opened: href, top: link.getBoundingClientRect().top, scrollY: window.scrollY })
+    notePlace({ ...around(links, index), opened: true, scrollY: window.scrollY })
   }
   document.addEventListener('click', onClick, true)
 
   // Scrolled by the reader: the place is theirs now, not the work opened
-  // before it, so a reload brings back where they scrolled to.
+  // before it, so a reload brings back where they scrolled to - by the first
+  // card on the screen, which still holds when the cards above it come back
+  // at other heights.
+  const noteScroll = () => {
+    const links = workLinks()
+    const first = links.findIndex((link) => link.getBoundingClientRect().bottom > 0)
+    const cards = first >= 0 ? around(links, first) : { at: undefined, after: undefined, before: undefined }
+    notePlace({ ...cards, opened: false, scrollY: Math.max(0, Math.round(window.scrollY)) })
+  }
   const onScroll = () => {
-    if (restoring) return
+    if (restoring || !moved) return
     clearTimeout(noteTimer)
-    noteTimer = setTimeout(() => {
-      notePlace({ opened: undefined, top: undefined, scrollY: Math.max(0, Math.round(window.scrollY)) })
-    }, SCROLL_NOTE_MS)
+    noteTimer = setTimeout(noteScroll, SCROLL_NOTE_MS)
   }
   addEventListener('scroll', onScroll, { passive: true })
 
   return () => {
     stopRestoring()
     clearTimeout(noteTimer)
+    for (const input of INPUTS) removeEventListener(input, onInput, true)
     document.removeEventListener('click', onClick, true)
     removeEventListener('scroll', onScroll)
   }

@@ -12,7 +12,7 @@ import { held, markScroll } from './traces'
 /// Records where `key` is left, and puts it back when `ready` says there is
 /// something to put it back to. Returns a teardown.
 export function keepScroll(key: string, ready: () => boolean) {
-  // Coming back along history, the entry knows the card that was opened,
+  // Coming back along history, the entry knows a card the list was left at,
   // which is a better place to land than the screen's last offset.
   const want = placeHeld() ? 0 : (held.scroll[key] ?? 0)
   let settled = false

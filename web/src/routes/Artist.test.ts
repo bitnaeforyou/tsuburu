@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render, waitFor } from '@testing-library/svelte'
 import { t } from '../lib/i18n.svelte'
 import { forgetListings } from '../lib/listings'
-import { heldCount, keepPlace } from '../lib/place'
+import { heldCount, heldPlace, keepPlace, notePlace, placeHeld } from '../lib/place'
 import Artist from './Artist.svelte'
 
-const asked = vi.hoisted(() => ({ artist: vi.fn() }))
+const asked = vi.hoisted(() => ({ artist: vi.fn(), failFrom: Infinity }))
 const TOTAL = 120
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
@@ -18,14 +18,20 @@ vi.mock('../lib/api', async (original) => ({
   ...(await original<typeof import('../lib/api')>()),
   artist: async (name: string, from: number, limit: number) => {
     asked.artist(name, from, limit)
+    if (from >= asked.failFrom) throw new Error('offline')
     const ids = Array.from({ length: Math.max(0, Math.min(limit, TOTAL - from)) }, (_, at) => 777000001 + from + at)
-    return { name, total: TOTAL, ids, following: false, languages: [] }
+    return { name, total: TOTAL, ids, following: false, languages: [['korean', 60]] }
   },
 }))
 
 const cards = () => document.querySelectorAll('main a[href^="#/g/"]')
 
+/// jsdom follows a clicked link to its fragment a moment later.
+const stayOnList = (event: Event) => event.preventDefault()
+
 beforeEach(() => {
+  document.addEventListener('click', stayOnList)
+  asked.failFrom = Infinity
   forgetListings()
   history.replaceState(null, '')
   asked.artist.mockReset()
@@ -33,7 +39,10 @@ beforeEach(() => {
   vi.stubGlobal('scrollBy', vi.fn())
 })
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  document.removeEventListener('click', stayOnList)
+  vi.unstubAllGlobals()
+})
 
 /// Opens the list and presses "load more" until `pages` are loaded.
 async function loaded(pages: number) {
@@ -87,15 +96,42 @@ describe('an artist list', () => {
 
   test('puts focus back on the card that was opened', async () => {
     const view = await loaded(3)
-    let teardown = keepPlace()
+    let teardown = keepPlace({ returnFocus: true })
     ;(cards()[59] as HTMLElement).click()
     teardown()
     view.unmount()
 
     render(Artist, { artist: 'placeholder' })
-    teardown = keepPlace()
+    teardown = keepPlace({ returnFocus: true })
     expect(document.activeElement).toBe(cards()[59])
     expect(document.activeElement?.getAttribute('href')).toBe('#/g/777000060')
+    teardown()
+  })
+
+  test('a refill cut short keeps what came, and Retry asks for the rest of it', async () => {
+    // Reloaded with 110 loaded: two answers, and the second fails.
+    notePlace({ count: 110 })
+    asked.failFrom = 100
+    const view = render(Artist, { artist: 'placeholder' })
+    const retry = await view.findByRole('button', { name: t('common.retry') })
+    expect(cards()).toHaveLength(100)
+    expect(heldCount()).toBe(110)
+
+    asked.failFrom = Infinity
+    asked.artist.mockClear()
+    await fireEvent.click(retry)
+    await waitFor(() => expect(cards()).toHaveLength(110))
+    expect(asked.artist.mock.calls).toEqual([['placeholder', 100, 10]])
+  })
+
+  test('another language on the same entry forgets the card the place was kept by', async () => {
+    const view = await loaded(1)
+    const teardown = keepPlace({ returnFocus: true })
+    ;(cards()[10] as HTMLElement).click()
+    expect(placeHeld()).toBe(true)
+    await fireEvent.change(view.getByRole('combobox'), { target: { value: 'korean' } })
+    expect(placeHeld()).toBe(false)
+    expect(heldPlace()?.opened).toBe(false)
     teardown()
   })
 })

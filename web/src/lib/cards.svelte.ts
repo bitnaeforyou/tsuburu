@@ -32,6 +32,13 @@ export function forget() {
   resolved.clear()
 }
 
+/// The card when it has already been looked up, at once. A list put back
+/// after going back to it draws each card at its full height from the start
+/// this way, instead of growing as each answer comes in under the reader.
+export function peek(id: number): api.Card | null {
+  return resolved.get(id) ?? null
+}
+
 export function card(id: number): Promise<api.Card | null> {
   const cached = resolved.get(id)
   if (cached) {

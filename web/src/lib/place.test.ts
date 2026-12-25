@@ -1,38 +1,79 @@
-/// Going back from a work to the list it was opened from puts the list back:
-/// the card that was opened where it sat on the screen, focus on its link,
-/// and as many works loaded as before. The place lives on the history entry.
+/// Going back from a work to the list it was opened from puts the list back
+/// where the reader left it: the card that was opened where it sat on the
+/// screen and focus on its link, or, when that card has moved or gone, the
+/// card beside it. The place lives on the history entry.
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { heldCount, heldPlace, keepPlace, noteCount, notePlace, placeHeld } from './place'
+import {
+  forgetCards,
+  heldCount,
+  heldPlace,
+  keepPlace,
+  listArriving,
+  noteCount,
+  notePlace,
+  placeHeld,
+  type Place,
+} from './place'
 
-/// A list of links to works, each `height` tall, laid out from `scrolled`.
-function list(ids: number[], height = 300) {
-  document.body.innerHTML = `<main>${ids
-    .map((id) => `<article><a href="#/g/${id}"><button>star</button>${id}</a></article>`)
-    .join('')}</main>`
-  const links = [...document.querySelectorAll<HTMLAnchorElement>('main a')]
-  links.forEach((link, at) => {
-    link.getBoundingClientRect = () =>
-      ({ top: at * height - window.scrollY, bottom: (at + 1) * height - window.scrollY }) as DOMRect
+const HEIGHT = 300
+
+/// Lays the rows of `html` out one under another, `HEIGHT` tall, from the
+/// current scroll; every link in a row sits at the row's top.
+function layout(html: string) {
+  document.body.innerHTML = `<main>${html}</main>`
+  const rows = [...document.querySelectorAll<HTMLElement>('main > *')]
+  rows.forEach((row, at) => {
+    for (const link of row.querySelectorAll<HTMLElement>('a')) {
+      link.getBoundingClientRect = () =>
+        ({ top: at * HEIGHT - window.scrollY, bottom: (at + 1) * HEIGHT - window.scrollY }) as DOMRect
+    }
   })
-  return links
 }
+
+/// A grid list of works, one card per id.
+function list(ids: number[]) {
+  layout(ids.map((id) => `<article><a href="#/g/${id}"><button>star</button>${id}</a></article>`).join(''))
+  return [...document.querySelectorAll<HTMLAnchorElement>('main a')]
+}
+
+const range = (from: number, count: number) => Array.from({ length: count }, (_, at) => from + at)
+const card = (id: number) => document.querySelector<HTMLElement>(`main a[href="#/g/${id}"]`)!
 
 function scrolled(y: number) {
   Object.defineProperty(window, 'scrollY', { configurable: true, value: y })
 }
 
+/// What clicking card `id` notes, as a reader at `scrollY` would leave it.
+function leftAt(ids: number[], id: number, y: number): Place {
+  list(ids)
+  scrolled(y)
+  const keeping = keepPlace({ returnFocus: true })
+  card(id).click()
+  keeping()
+  document.body.innerHTML = ''
+  scrolled(0)
+  return heldPlace()!
+}
+
 let teardown: (() => void) | undefined
 
+/// jsdom follows a clicked link to its fragment a moment later, which would
+/// make a new history entry under the test.
+const stayOnList = (event: Event) => event.preventDefault()
+
 beforeEach(() => {
+  document.addEventListener('click', stayOnList)
   vi.useFakeTimers()
   history.replaceState(null, '')
+  history.scrollRestoration = 'auto'
   scrolled(0)
   vi.stubGlobal('scrollBy', vi.fn((_x: number, dy: number) => scrolled(window.scrollY + dy)))
   vi.stubGlobal('scrollTo', vi.fn((_x: number, y: number) => scrolled(y)))
 })
 
 afterEach(() => {
+  document.removeEventListener('click', stayOnList)
   teardown?.()
   teardown = undefined
   vi.useRealTimers()
@@ -55,135 +96,321 @@ describe('the loaded page count', () => {
 
   test('is none on a new entry, or one holding nonsense', () => {
     expect(heldCount()).toBe(0)
-    history.replaceState({ tsuburuPlace: { count: 'lots' } }, '')
+    history.replaceState({ tsuburuPlace: { count: 'lots', at: { href: 1 } } }, '')
     expect(heldCount()).toBe(0)
+    expect(placeHeld()).toBe(false)
   })
 })
 
 describe('opening a work', () => {
-  test('notes which card and where it sat on the screen', () => {
-    const links = list([777000001, 777000002, 777000003])
+  test('notes the card, the cards beside it and where they sat on the screen', () => {
+    const links = list(range(777000001, 5))
     scrolled(250)
-    teardown = keepPlace()
+    teardown = keepPlace({ returnFocus: true })
     links[2].click()
-    expect(heldPlace()).toMatchObject({ opened: '#/g/777000003', top: 350, scrollY: 250 })
+    expect(heldPlace()).toMatchObject({
+      at: { href: '#/g/777000003', nth: 0, top: 350 },
+      after: [
+        { href: '#/g/777000004', top: 650 },
+        { href: '#/g/777000005', top: 950 },
+      ],
+      before: [
+        { href: '#/g/777000002', top: 50 },
+        { href: '#/g/777000001', top: -250 },
+      ],
+      opened: true,
+      scrollY: 250,
+    })
   })
 
   test('the star inside a card opens nothing, and notes nothing', () => {
     list([777000001])
-    teardown = keepPlace()
+    teardown = keepPlace({ returnFocus: true })
     document.querySelector('button')!.click()
     expect(heldPlace()).toBeNull()
   })
 
-  test('a scroll afterwards makes the place the scroll, not the card', () => {
+  test('a work opened in a new tab or window leaves the reader here, and notes nothing', () => {
     const links = list([777000001, 777000002])
-    teardown = keepPlace()
+    teardown = keepPlace({ returnFocus: true })
+    for (const modifier of ['ctrlKey', 'metaKey', 'shiftKey'] as const) {
+      links[1].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, [modifier]: true }))
+    }
+    links[1].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 1 }))
+    expect(heldPlace()).toBeNull()
+  })
+
+  test("a dialogue row's cover notes the row's own link, the one focus can land on", () => {
+    layout(
+      range(777000001, 3)
+        .map(
+          (id) =>
+            `<li><a class="thumb" href="#/g/${id}?p=4" tabindex="-1" aria-hidden="true"></a>` +
+            `<a class="body" href="#/g/${id}?p=4">${id}</a></li>`,
+        )
+        .join(''),
+    )
+    teardown = keepPlace({ returnFocus: true })
+    document.querySelectorAll<HTMLElement>('a.thumb')[1].click()
+    expect(heldPlace()).toMatchObject({
+      at: { href: '#/g/777000002?p=4', nth: 0, top: 300 },
+      after: [{ href: '#/g/777000003?p=4' }],
+      before: [{ href: '#/g/777000001?p=4' }],
+    })
+  })
+})
+
+describe('scrolling the list', () => {
+  test('makes the place the first card on the screen, not the work opened before', () => {
+    const links = list(range(777000001, 6))
+    teardown = keepPlace({ returnFocus: true })
     links[1].click()
-    scrolled(120)
+    dispatchEvent(new Event('wheel'))
+    scrolled(700)
     dispatchEvent(new Event('scroll'))
     vi.advanceTimersByTime(400)
-    expect(heldPlace()).toMatchObject({ opened: undefined, scrollY: 120 })
+    // 777000003 runs from 600 to 900: the first card still on the screen.
+    expect(heldPlace()).toMatchObject({
+      at: { href: '#/g/777000003', top: -100 },
+      after: [{ href: '#/g/777000004' }, { href: '#/g/777000005' }],
+      opened: false,
+      scrollY: 700,
+    })
     expect(placeHeld()).toBe(true)
+  })
+
+  test("the restore's own scrolling, and the page settling after it, change nothing", () => {
+    const place = leftAt(range(777000001, 75), 777000040, 11600)
+    list(range(777000001, 75))
+    teardown = keepPlace({ returnFocus: true })
+    vi.advanceTimersByTime(3100)
+    // A cover arriving moves the page after the restore has stopped.
+    scrolled(window.scrollY + 40)
+    dispatchEvent(new Event('scroll'))
+    vi.advanceTimersByTime(400)
+    expect(heldPlace()).toEqual(place)
   })
 })
 
 describe('coming back', () => {
   test('puts the opened card back where it sat, and focus on its link', () => {
-    notePlace({ opened: '#/g/777000040', top: 120, scrollY: 11880 })
-    const links = list(Array.from({ length: 75 }, (_, at) => 777000001 + at))
-    teardown = keepPlace()
+    const place = leftAt(range(777000001, 75), 777000040, 11580)
+    expect(place.at?.top).toBe(120)
+    const links = list(range(777000001, 75))
+    teardown = keepPlace({ returnFocus: true })
     // Card 40 is the 40th, 300px apart: its top is 11700 down the page.
     expect(window.scrollY).toBe(11700 - 120)
     expect(document.activeElement).toBe(links[39])
     expect(history.scrollRestoration).toBe('manual')
   })
 
+  test('after a reload, puts the card back but leaves focus where it is', () => {
+    leftAt(range(777000001, 75), 777000040, 11580)
+    list(range(777000001, 75))
+    teardown = keepPlace({ returnFocus: false })
+    expect(window.scrollY).toBe(11580)
+    expect(document.activeElement).toBe(document.body)
+  })
+
   test('focuses without scrolling, so the focus is no jump of its own', () => {
-    notePlace({ opened: '#/g/777000002', top: 0 })
+    leftAt([777000001, 777000002], 777000002, 0)
     const links = list([777000001, 777000002])
     const focus = vi.spyOn(links[1], 'focus')
-    teardown = keepPlace()
+    teardown = keepPlace({ returnFocus: true })
     expect(focus).toHaveBeenCalledWith({ preventScroll: true })
   })
 
-  test('waits for a list that arrives later', () => {
-    notePlace({ opened: '#/g/777000003', top: 50 })
-    teardown = keepPlace()
+  test('waits for a list that arrives later', async () => {
+    leftAt(range(777000001, 3), 777000003, 550)
+    teardown = keepPlace({ returnFocus: true })
     expect(scrollBy).not.toHaveBeenCalled()
-    const links = list([777000001, 777000002, 777000003])
-    vi.advanceTimersByTime(300)
-    expect(window.scrollY).toBe(600 - 50)
-    expect(document.activeElement).toBe(links[2])
+    list(range(777000001, 3))
+    await vi.advanceTimersByTimeAsync(20)
+    expect(window.scrollY).toBe(550)
+    expect(document.activeElement).toBe(card(777000003))
+  })
+
+  test('waits for a slow refill well past a few seconds, then puts the card back', async () => {
+    leftAt(range(777000001, 300), 777000250, 74700)
+    teardown = keepPlace({ returnFocus: true })
+    const arrived = listArriving()
+    // The first answer is on the screen; the card is in the third.
+    list(range(777000001, 100))
+    await vi.advanceTimersByTimeAsync(4000)
+    list(range(777000001, 200))
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(scrollTo).not.toHaveBeenCalled()
+    list(range(777000001, 300))
+    arrived()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(window.scrollY).toBe(74700)
+    expect(document.activeElement).toBe(card(777000250))
+  })
+
+  test('gives up on a list that never comes, and stops drawing every card', async () => {
+    leftAt(range(777000001, 3), 777000003, 550)
+    teardown = keepPlace({ returnFocus: true })
+    const arrived = listArriving()
+    await vi.advanceTimersByTimeAsync(15_100)
+    expect(document.documentElement).not.toHaveClass('placing')
+    list(range(777000001, 3))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(scrollBy).not.toHaveBeenCalled()
+    arrived()
   })
 
   test('keeps the card in place as the page around it settles', () => {
-    notePlace({ opened: '#/g/777000003', top: 50 })
-    let links = list([777000001, 777000002, 777000003])
-    teardown = keepPlace()
+    leftAt(range(777000001, 3), 777000003, 550)
+    list(range(777000001, 3))
+    teardown = keepPlace({ returnFocus: true })
     expect(window.scrollY).toBe(550)
     // Covers above it arrive and every card grows.
-    links = list([777000001, 777000002, 777000003], 400)
+    for (const [at, link] of [...document.querySelectorAll<HTMLElement>('main a')].entries()) {
+      link.getBoundingClientRect = () => ({ top: at * 400 - window.scrollY, bottom: 0 }) as DOMRect
+    }
     vi.advanceTimersByTime(300)
     expect(window.scrollY).toBe(750)
-    expect(links).toHaveLength(3)
   })
 
   test('leaves the page to the reader once they move it', () => {
-    notePlace({ opened: '#/g/777000003', top: 50 })
-    teardown = keepPlace()
+    leftAt(range(777000001, 3), 777000003, 550)
+    teardown = keepPlace({ returnFocus: true })
     dispatchEvent(new Event('touchstart'))
-    list([777000001, 777000002, 777000003])
+    list(range(777000001, 3))
     vi.advanceTimersByTime(3000)
     expect(scrollBy).not.toHaveBeenCalled()
   })
 
   test('does not take focus from something the reader already focused', () => {
-    notePlace({ opened: '#/g/777000002', top: 0 })
+    leftAt([777000001, 777000002], 777000002, 0)
     list([777000001, 777000002])
     const box = document.createElement('input')
     document.body.append(box)
     box.focus()
-    teardown = keepPlace()
+    teardown = keepPlace({ returnFocus: true })
     expect(document.activeElement).toBe(box)
   })
 
-  test('a card no longer in the list leaves the list at its top', () => {
-    notePlace({ opened: '#/g/777000009', top: 50, scrollY: 2000 })
-    list([777000001, 777000002])
-    teardown = keepPlace()
-    vi.advanceTimersByTime(3000)
-    expect(scrollBy).not.toHaveBeenCalled()
-    expect(scrollTo).not.toHaveBeenCalled()
+  test('a dialogue row gets focus on its own link, not the hidden cover', () => {
+    const rows = range(777000001, 5)
+      .map(
+        (id) =>
+          `<li><a class="thumb" href="#/g/${id}?p=0" tabindex="-1" aria-hidden="true"></a>` +
+          `<a class="body" href="#/g/${id}?p=0">${id}</a></li>`,
+      )
+      .join('')
+    layout(rows)
+    scrolled(900)
+    const keeping = keepPlace({ returnFocus: true })
+    document.querySelectorAll<HTMLElement>('a.body')[3].click()
+    keeping()
+    scrolled(0)
+    layout(rows)
+    teardown = keepPlace({ returnFocus: true })
+    expect(document.activeElement).toBe(document.querySelectorAll('a.body')[3])
+    expect(window.scrollY).toBe(900)
   })
 
-  test('a list left by scrolling goes back to that scroll', () => {
-    notePlace({ scrollY: 480 })
-    list([777000001, 777000002, 777000003])
-    teardown = keepPlace()
-    expect(window.scrollY).toBe(480)
+  test('the same work in two sections goes back to the one it was opened from', () => {
+    // The everywhere search: a section of the snapshot, then hitomi's.
+    const sections = `${range(777000001, 4)
+      .map((id) => `<article><a href="#/g/${id}">${id}</a></article>`)
+      .join('')}${range(777000003, 4)
+      .map((id) => `<article><a href="#/g/${id}">${id}</a></article>`)
+      .join('')}`
+    layout(sections)
+    scrolled(1200)
+    const keeping = keepPlace({ returnFocus: true })
+    const second = document.querySelectorAll<HTMLElement>('main a[href="#/g/777000004"]')[1]
+    second.click()
+    keeping()
+    expect(heldPlace()?.at).toMatchObject({ href: '#/g/777000004', nth: 1 })
+    scrolled(0)
+    layout(sections)
+    teardown = keepPlace({ returnFocus: true })
+    expect(window.scrollY).toBe(1200)
+    expect(document.activeElement).toBe(document.querySelectorAll('main a[href="#/g/777000004"]')[1])
+  })
+})
+
+describe('a list that changed while the work was open', () => {
+  test('History: the work read moves to the top, and the reader comes back to where they were', () => {
+    const before = range(777000001, 60)
+    leftAt(before, 777000040, 11580)
+    // Reading it stamped it, so it is listed first now.
+    const after = [777000040, ...before.filter((id) => id !== 777000040)]
+    list(after)
+    teardown = keepPlace({ returnFocus: true })
+    // The card that followed it is back where it sat: 300px under where the
+    // opened card was, with the neighbours above it the reader saw.
+    expect(card(777000041).getBoundingClientRect().top).toBe(120 + 300)
+    expect(window.scrollY).toBe(11580)
+    // Focus does not go to the top of the list, where the work is now.
+    expect(document.activeElement).toBe(card(777000041))
   })
 
-  test('draws every card while it puts the list back, and only then', () => {
-    notePlace({ opened: '#/g/777000002', top: 0 })
+  test('Favorites: an un-starred work has left, and its neighbour keeps the place', () => {
+    const before = range(777000001, 30)
+    leftAt(before, 777000020, 5600)
+    list(before.filter((id) => id !== 777000020))
+    teardown = keepPlace({ returnFocus: true })
+    expect(card(777000021).getBoundingClientRect().top).toBe(5700 + 300 - 5600)
+    expect(document.activeElement).toBe(card(777000021))
+  })
+
+  test('new works on top push the list down, and the opened card is still found', () => {
+    leftAt(range(777000001, 40), 777000030, 8600)
+    list([777000901, 777000902, ...range(777000001, 40)])
+    teardown = keepPlace({ returnFocus: true })
+    expect(card(777000030).getBoundingClientRect().top).toBe(8700 - 8600)
+    expect(window.scrollY).toBe(8600 + 600)
+    expect(document.activeElement).toBe(card(777000030))
+  })
+
+  test('a deleted neighbour does not make the opened card look moved', () => {
+    leftAt(range(777000001, 40), 777000030, 8600)
+    list(range(777000001, 40).filter((id) => id !== 777000031))
+    teardown = keepPlace({ returnFocus: true })
+    expect(document.activeElement).toBe(card(777000030))
+    expect(window.scrollY).toBe(8600)
+  })
+
+  test('with none of its cards listed any more, goes back to where the page was', () => {
+    leftAt(range(777000001, 40), 777000030, 8600)
+    list(range(777000101, 40))
+    teardown = keepPlace({ returnFocus: true })
+    expect(window.scrollY).toBe(8600)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  test('another list on the same entry forgets the cards of the one before', () => {
+    leftAt(range(777000001, 40), 777000030, 8600)
+    forgetCards()
+    expect(placeHeld()).toBe(false)
+  })
+})
+
+describe('while a list is put back', () => {
+  test('every card is drawn, and only then', () => {
+    leftAt([777000001, 777000002], 777000002, 0)
     list([777000001, 777000002])
-    teardown = keepPlace()
+    teardown = keepPlace({ returnFocus: true })
     expect(document.documentElement).toHaveClass('placing')
     vi.advanceTimersByTime(3100)
     expect(document.documentElement).not.toHaveClass('placing')
   })
 
-  test('stops drawing them all as soon as the reader moves the page', () => {
-    notePlace({ opened: '#/g/777000002', top: 0 })
+  test('drawing them all stops as soon as the reader moves the page', () => {
+    leftAt([777000001, 777000002], 777000002, 0)
     list([777000001, 777000002])
-    teardown = keepPlace()
+    teardown = keepPlace({ returnFocus: true })
     dispatchEvent(new Event('wheel'))
     expect(document.documentElement).not.toHaveClass('placing')
   })
 
   test('a new entry is not scrolled at all', () => {
     list([777000001])
-    teardown = keepPlace()
+    teardown = keepPlace({ returnFocus: true })
     vi.advanceTimersByTime(3000)
     expect(scrollTo).not.toHaveBeenCalled()
     expect(scrollBy).not.toHaveBeenCalled()

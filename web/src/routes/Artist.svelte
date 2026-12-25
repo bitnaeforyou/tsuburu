@@ -8,7 +8,7 @@
   import { preferred, remember } from '../lib/preferences'
   import { keepScroll } from '../lib/keepScroll.svelte'
   import { fillTo, keepListing, recallListing } from '../lib/listings'
-  import { heldCount, noteCount } from '../lib/place'
+  import { forgetCards, heldCount, listArriving, noteCount } from '../lib/place'
   import { untrack } from 'svelte'
 
   // A series lists the same way an artist does and comes from the same kind
@@ -21,6 +21,9 @@
 
   let info = $state<api.ArtistResponse | null>(null)
   let ids = $state<number[]>([])
+  /// How far into the server's list the loaded works go. Repeats dropped
+  /// from `ids` can put it ahead of their count.
+  let offset = $state(0)
   // What the reader has been narrowing to everywhere else. Saying "Korean"
   // on the search screen and then getting every language back here was the
   // filter forgetting itself halfway through one train of thought.
@@ -45,13 +48,16 @@
       const before = recallListing(listed)
       if (before) {
         asked++
+        narrowing = false
         loading = false
         error = null
         info = before.info
         ids = before.ids
+        offset = before.offset
         return
       }
       ids = []
+      offset = 0
       info = null
       // Narrowing to another language stays on the same entry, and starts
       // that list from its first page.
@@ -64,29 +70,45 @@
   $effect(() => {
     const listed = key
     if (!info || ids.length === 0) return
-    keepListing(listed, { info, ids })
-    noteCount(ids.length)
+    keepListing(listed, { info, ids, offset })
+    // A refill that stopped partway is not what the reader had loaded; the
+    // entry keeps the count it is to be retried to.
+    if (!error) noteCount(ids.length)
   })
 
-  /// Asks again for as many works as were loaded before the reload.
+  /// Asks again for as many works as were loaded before the reload, going on
+  /// from what a refill that failed partway had got.
   async function refill(count: number) {
     const mine = ++asked
     loading = true
     error = null
+    const arrived = listArriving()
     try {
       const page = (from: number, limit: number) =>
         namespace === 'series'
           ? api.series(artist, from, limit, language)
           : api.artist(artist, from, limit, language)
-      const found = await fillTo(count, page)
+      const partial = info && ids.length > 0 ? { info, ids, offset } : undefined
+      const found = await fillTo(count, page, partial)
       if (mine !== asked) return
       info = found.info
       ids = found.ids
+      offset = found.offset
+      if (found.failure !== undefined) error = found.failure
     } catch (cause) {
       if (mine === asked) error = cause
     } finally {
+      arrived()
       if (mine === asked) loading = false
     }
+  }
+
+  /// After a failure: the rest of a refill when one was cut short, the first
+  /// page otherwise.
+  function retry() {
+    const count = heldCount()
+    if (count > PAGE && count > ids.length) void refill(count)
+    else void load(0)
   }
 
   /// Which fetch is the current one. This screen is reused from one artist
@@ -106,6 +128,7 @@
       if (mine !== asked) return
       info = page
       ids = from === 0 ? page.ids : [...ids, ...page.ids]
+      offset = from + page.ids.length
     } catch (cause) {
       if (mine === asked) error = cause
     } finally {
@@ -117,6 +140,8 @@
   /// search screen - one filter, not one per screen.
   function narrow(chosen: string) {
     narrowing = chosen !== language
+    // The card the place was kept by is from the list being left.
+    if (narrowing) forgetCards()
     language = chosen
     remember({ language: chosen })
   }
@@ -176,7 +201,7 @@
   </label>
 
   {#if error}
-    <ErrorNote {error} onretry={() => load(0)} />
+    <ErrorNote {error} onretry={retry} />
   {/if}
 
   <Grid>
@@ -192,7 +217,7 @@
   {/if}
 
   {#if hasMore && !loading}
-    <button class="more" onclick={() => load(ids.length)}>{t('common.loadMore')}</button>
+    <button class="more" onclick={() => load(offset)}>{t('common.loadMore')}</button>
   {/if}
 </main>
 
