@@ -69,8 +69,9 @@
   let artifactError = $state<string | null>(null)
   let backgroundOnly = $state(true)
   let shards = $state<api.ShardListing | null>(null)
-  // Earlier export files no longer offered because a work in them became the
-  // reader's since; the delete still removes them, and the next export too.
+  // Earlier export files no longer offered because tsuburu can no longer be
+  // sure they hold only what the reader shares; the delete still removes
+  // them, and the next export too.
   let withdrawnExports = $state(0)
   let removedExports = $state(0)
   // Exported files the delete would still remove, so it is offered even once
