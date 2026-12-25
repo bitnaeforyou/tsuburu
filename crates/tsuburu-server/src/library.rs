@@ -157,6 +157,9 @@ pub async fn record_progress(
     // restored history. Either way the work was read, so it leaves every
     // background-only share here whether or not the history can be kept.
     let kept_out = keep_out_of_share(&state, id).await;
+    if !matches!(kept_out, Ok(false)) {
+        crate::dialogue::remove_withdrawn_exports(&state).await;
+    }
     let page = body.page;
     let entry = store(&state)?.record_progress(body.summary.into_summary(id)?, page)?;
     kept_out?;
@@ -172,10 +175,14 @@ pub async fn record_progress(
 /// mark, so a later sweep of it does not share it either. Where there is no
 /// dialogue index, or the mark could not be written, the library notes the
 /// work so the next open of the index marks it; until then this session
-/// refuses background-only exports.
-async fn keep_out_of_share(state: &AppState, id: i32) -> Result<(), ApiError> {
+/// refuses exports.
+///
+/// Returns whether the mark changed anything, and so may have withdrawn an
+/// earlier export file.
+async fn keep_out_of_share(state: &AppState, id: i32) -> Result<bool, ApiError> {
     let Some(dialogue) = state.dialogue.as_ref() else {
-        return Ok(store(state)?.owe_reading_mark(id)?);
+        store(state)?.owe_reading_mark(id)?;
+        return Ok(true);
     };
     let read_indexing = match state.grinder.as_ref() {
         Some(grinder) => grinder.settings().await.read_indexing,
@@ -192,12 +199,12 @@ async fn keep_out_of_share(state: &AppState, id: i32) -> Result<(), ApiError> {
             tracing::warn!(id, message = %err.message, "a read work's mark is neither written nor owed");
         }
     }
-    marked.map_err(|err| ApiError {
+    let changed = marked.map_err(|err| ApiError {
         error: ErrorKind::Storage,
         message: format!("could not keep the work out of the share ({err})"),
         code: Some("index_storage"),
     })??;
-    Ok(())
+    Ok(changed)
 }
 
 pub async fn clear_history(State(state): State<Arc<AppState>>) -> Result<Json<Removed>, ApiError> {

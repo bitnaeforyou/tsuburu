@@ -122,6 +122,9 @@ pub async fn assemble(cfg: Config) -> Result<Arc<AppState>, BootError> {
     if let Some(grinder) = &state.grinder {
         grinder.use_model(Arc::clone(&state.model));
     }
+    // Opening the index may have marked works read before this start, which
+    // withdraws the earlier export files holding them.
+    crate::dialogue::remove_withdrawn_exports(&state).await;
     Ok(state)
 }
 
@@ -375,13 +378,13 @@ mod tests {
         }
     }
 
-    /// No library at this start: nothing is reconciled, so every
-    /// background-only export is refused with what to do (`export-corpus
-    /// --background-only` goes through `export_published`), while a full
-    /// export still runs. The start that has the library reconciles, and the
-    /// refusal is gone.
+    /// No library at this start: nothing is reconciled, so every export is
+    /// refused with what to do (`export-corpus --background-only` goes
+    /// through `export_published`): which works were read is not known, so a
+    /// full one would carry the same gap. The start that has the library
+    /// reconciles, and the refusal is gone.
     #[test]
-    fn a_start_without_the_library_refuses_background_only_exports_until_the_next() {
+    fn a_start_without_the_library_refuses_exports_until_the_next() {
         let data = tempfile::tempdir().unwrap();
         let (library, path) = upgraded_from_0_6_22(data.path(), Some(false));
 
@@ -394,8 +397,9 @@ mod tests {
         let published = crate::corpus::export_published(&dialogue, &out, true).unwrap_err();
         assert!(published.to_string().contains("start tsuburu again"), "{published}");
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "a refused export wrote files");
-        let full = dialogue.export_shards_with(tsuburu_dialogue::SHARD_RANGE, false, true).unwrap();
-        assert!(full.iter().flat_map(|s| &s.entries).any(|e| e.gallery_id == 777_000_011));
+        let full =
+            dialogue.export_shards_with(tsuburu_dialogue::SHARD_RANGE, false, true).unwrap_err();
+        assert!(matches!(full, DialogueError::HistoryUnread), "{full}");
         drop(dialogue);
 
         let dialogue = open_dialogue_at(&path, Some(&library), true).unwrap();

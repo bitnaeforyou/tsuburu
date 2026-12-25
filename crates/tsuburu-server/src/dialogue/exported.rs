@@ -11,13 +11,15 @@
 //! "Delete all of it". The reader sees how many there are and may remove
 //! exactly those, after confirming, through [`remove_unrecorded`].
 //!
-//! A recorded file is also no longer offered once a work in it has become
-//! the reader's since it was written (read, chosen, withheld or deleted on
-//! its own): the record names the works each file holds and which share
-//! wrote it, and [`DialogueStore::shares_all`] says whether that share,
-//! made now, would still pass every one of them on. Such a file stays in
-//! the folder, is counted as withdrawn, and goes with the next export or
-//! "Delete all of it" like any other recorded file.
+//! A recorded file is withdrawn once a work in it has become the reader's
+//! since it was written (read, chosen, withheld or deleted on its own): the
+//! record names the works each file holds and which share wrote it, and
+//! [`DialogueStore::shares_all`] says whether that share, made now, would
+//! still pass every one of them on. A file recorded without them (by 0.6.23)
+//! is withdrawn as it is. A withdrawn file is removed as soon as it is
+//! found, so the folder a computer's hand-over opens never shows it; its
+//! entry goes with it. One that cannot be removed stays recorded as
+//! withdrawn, is never offered, and is tried again at every later sweep.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -29,6 +31,10 @@ use tsuburu_dialogue::{DialogueError, DialogueStore, Shard};
 
 /// The store setting that holds the record.
 const RECORD_KEY: &str = "exported_shards";
+
+/// How many withdrawn files were removed since the last export, so Settings
+/// can say so. A count only: it names no file and no work.
+const REMOVED_KEY: &str = "exported_shards_removed";
 
 /// The names an export is about to write, set down before it creates
 /// their temporary files and cleared once it is done. Kept apart from the
@@ -100,18 +106,19 @@ struct Written {
     /// Lets the list be drawn without reading every file.
     bytes: u64,
     /// `None` in a record 0.6.23 wrote, which kept neither this nor
-    /// `galleries`; such a file is judged by the works it holds, as a
-    /// background-only one.
+    /// `galleries`; such a file is withdrawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     share: Option<Share>,
     /// The works the file holds, sorted, so a work that became the reader's
     /// since is found without reading the file. The same ids the file itself
-    /// carries.
+    /// carries; dropped once the file is withdrawn, so the record never
+    /// names a work after it was deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     galleries: Option<Vec<i32>>,
-    /// Set when a work in it was deleted on its own: the store then keeps
+    /// Set when a work in it was deleted on its own (the store then keeps
     /// nothing that says so, and the sweep may take the work again later,
-    /// which must not bring the file back.
+    /// which must not bring the file back), and when a withdrawn or replaced
+    /// file could not be removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     withdrawn: bool,
 }
@@ -130,8 +137,15 @@ impl Written {
         }
     }
 
-    fn holds(&self, id: i32) -> bool {
-        self.galleries.as_ref().is_some_and(|ids| ids.binary_search(&id).is_ok())
+    /// Whether the file may hold `id`: it does, or it does not say.
+    fn may_hold(&self, id: i32) -> bool {
+        self.galleries.as_ref().is_none_or(|ids| ids.binary_search(&id).is_ok())
+    }
+
+    /// Never offered again, and no longer names what it holds.
+    fn withdraw(&mut self) {
+        self.withdrawn = true;
+        self.galleries = None;
     }
 }
 
@@ -207,8 +221,8 @@ fn replace_with(
         let earlier = record_for_writing(store)?;
         let (stale, current): (Vec<Written>, Vec<Written>) =
             earlier.into_iter().partition(|written| !new_names.contains(written.name.as_str()));
-        let (kept, _logged) = remove(dir, stale);
-        record(store, &[current, kept].concat())?;
+        let removal = remove(dir, stale);
+        record(store, &[current, removal.kept].concat())?;
         return Err(ExportedError::Occupied { name: name.clone() });
     }
     let earlier = record_for_writing(store)?;
@@ -249,12 +263,13 @@ fn replace_with(
     // the half of a background-only one that was written.
     let (stale, current): (Vec<Written>, Vec<Written>) =
         recorded.into_iter().partition(|written| !new_names.contains(written.name.as_str()));
-    let (kept, failure) = remove(dir, stale);
-    record(store, &[current, kept].concat())?;
+    let removal = remove(dir, stale);
+    record(store, &[current, removal.kept].concat())?;
     set_pending(store, still_there(dir, &left_pending).chain(stuck))?;
-    match cut_short.or(failure) {
+    match cut_short.or(removal.failure) {
         Some(err) => Err(err),
-        None => Ok(()),
+        // The files Settings said were removed are replaced now.
+        None => Ok(store.set_setting(REMOVED_KEY, "0")?),
     }
 }
 
@@ -263,7 +278,8 @@ fn replace_with(
 /// # Errors
 ///
 /// [`ExportedError::Remove`] names how many recorded files could not be
-/// read or removed; they stay recorded, so a later try removes them.
+/// read or removed; they stay recorded as withdrawn, so they are never
+/// offered and a later try removes them.
 pub fn remove_all(
     _held: &Exclusive,
     store: &DialogueStore,
@@ -279,9 +295,9 @@ pub fn remove_all(
             .chain(left_pending.iter().map(String::as_str)),
     );
     set_pending(store, still_there(dir, &left_pending))?;
-    let (kept, failure) = remove(dir, earlier);
-    record(store, &kept)?;
-    failure.map_or(Ok(()), Err)
+    let removal = remove(dir, earlier);
+    record(store, &removal.kept)?;
+    removal.failure.map_or(Ok(()), Err)
 }
 
 /// What [`offered`] finds among the recorded files.
@@ -290,111 +306,169 @@ pub struct Offered {
     /// The files still in `dir` at their recorded length that hold nothing
     /// the reader has made theirs since, by name, with that length.
     pub files: Vec<(String, u64)>,
-    /// How many more are there at their length but are no longer offered,
-    /// because a work in them has become the reader's since (or, while
-    /// background-only exports are refused, because one may have).
+    /// How many withdrawn files were removed since the last export.
+    pub removed: u64,
+    /// How many withdrawn files are still in `dir` at their length because
+    /// they could not be removed. They are not offered.
     pub withdrawn: usize,
 }
 
-/// The recorded files still in `dir` at their recorded length that are still
-/// current, and how many others are withdrawn. Nothing else in the folder is
-/// offered.
+/// Removes the withdrawn files, then lists the recorded files still in `dir`
+/// at their recorded length. Nothing else in the folder is offered.
 ///
 /// # Errors
 ///
 /// The store's read errors: then nothing is offered.
-pub fn offered(store: &DialogueStore, dir: &Path) -> Result<Offered, DialogueError> {
-    let mut offered = Offered::default();
-    for written in record_for_reading(store)? {
-        let in_place = is_shard_name(&written.name)
-            && std::fs::symlink_metadata(dir.join(&written.name))
-                .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == written.bytes);
-        if !in_place {
-            continue;
-        }
-        if is_current(store, dir, &written, None)? {
-            offered.files.push((written.name, written.bytes));
-        } else {
-            offered.withdrawn += 1;
-        }
-    }
-    offered.files.sort_unstable();
-    Ok(offered)
+pub fn offered(
+    _held: &Exclusive,
+    store: &DialogueStore,
+    dir: &Path,
+) -> Result<Offered, DialogueError> {
+    let swept = sweep(store, dir)?;
+    let mut files: Vec<(String, u64)> = swept
+        .current
+        .into_iter()
+        .filter(|written| in_place(dir, written))
+        .map(|written| (written.name, written.bytes))
+        .collect();
+    files.sort_unstable();
+    Ok(Offered { files, removed: removed_count(store)?, withdrawn: swept.stuck })
 }
 
-/// The bytes of the recorded file `name`, if it still holds exactly what the
-/// export wrote and nothing in it has become the reader's since.
+/// Removes the withdrawn files, then the bytes of the recorded file `name`,
+/// if it still holds exactly what the export wrote and nothing in it has
+/// become the reader's since.
 ///
 /// # Errors
 ///
 /// The store's read errors: then nothing is served.
 pub fn read_offered(
+    _held: &Exclusive,
     store: &DialogueStore,
     dir: &Path,
     name: &str,
 ) -> Result<Option<Vec<u8>>, DialogueError> {
-    let Some(written) = record_for_reading(store)?.into_iter().find(|w| w.name == name) else {
+    let swept = sweep(store, dir)?;
+    let Some(written) = swept.current.into_iter().find(|written| written.name == name) else {
         return Ok(None);
     };
     let Check::AsWritten(bytes) = check(&dir.join(name), &written) else { return Ok(None) };
-    Ok(is_current(store, dir, &written, Some(&bytes))?.then_some(bytes))
+    // Again: a mark is written without the lock, so one may have landed
+    // since the sweep.
+    Ok(is_current(store, &written)?.then_some(bytes))
 }
 
-/// Whether the share that wrote `written`, made now, would still pass on
-/// every work in it. `bytes` are the file's, when the caller has read them.
+/// Removes every recorded file that is withdrawn now.
 ///
-/// A file recorded without its works (by 0.6.23) is read to find them and
-/// judged as a background-only one, since which share wrote it was not
-/// kept; a full one that holds a work the reader read is then withdrawn too.
-fn is_current(
-    store: &DialogueStore,
-    dir: &Path,
-    written: &Written,
-    bytes: Option<&[u8]>,
-) -> Result<bool, DialogueError> {
-    if written.withdrawn {
-        return Ok(false);
-    }
-    if let (Some(share), Some(galleries)) = (written.share, &written.galleries) {
-        return store.shares_all(galleries, share.is_background_only());
-    }
-    let read;
-    let bytes = match bytes {
-        Some(bytes) => bytes,
-        None => match check(&dir.join(&written.name), written) {
-            Check::AsWritten(there) => {
-                read = there;
-                &read
-            }
-            Check::Gone | Check::Changed | Check::Unreadable(_) => return Ok(false),
-        },
-    };
-    let Ok(shard) = Shard::decode_named(&written.name, bytes) else { return Ok(false) };
-    let galleries: Vec<i32> = shard.entries.iter().map(|entry| entry.gallery_id).collect();
-    store.shares_all(&galleries, true)
-}
-
-/// Withdraws every recorded file that holds `id`, and every file recorded
-/// without the works it holds, for good: the work was deleted on its own,
-/// so nothing the store keeps says it was ever the reader's. The next
-/// export replaces them as usual.
+/// Called right after a mark that may withdraw one. [`offered`] and
+/// [`read_offered`] do the same first, so a mark this missed is caught there.
 ///
 /// # Errors
 ///
-/// [`DialogueError`] when the record could not be read or kept.
+/// The store's read errors.
+pub fn remove_withdrawn(
+    _held: &Exclusive,
+    store: &DialogueStore,
+    dir: &Path,
+) -> Result<(), DialogueError> {
+    sweep(store, dir).map(drop)
+}
+
+/// What [`sweep`] leaves.
+#[derive(Default)]
+struct Swept {
+    /// The entries still current, whether or not their file is in place.
+    current: Vec<Written>,
+    /// Withdrawn files still in place, which could not be removed.
+    stuck: usize,
+}
+
+fn sweep(store: &DialogueStore, dir: &Path) -> Result<Swept, DialogueError> {
+    // A record that will not parse names nothing, so nothing is removed on
+    // its account, and it is left as it is for the next export to set aside.
+    let Some(Ok(recorded)) = parsed_record(store)? else { return Ok(Swept::default()) };
+    let mut current = Vec::new();
+    let mut withdrawn = Vec::new();
+    for written in recorded {
+        if is_current(store, &written)? {
+            current.push(written);
+        } else {
+            withdrawn.push(written);
+        }
+    }
+    if withdrawn.is_empty() {
+        return Ok(Swept { current, stuck: 0 });
+    }
+    let before = withdrawn.clone();
+    let removal = remove(dir, withdrawn);
+    if removal.kept != before {
+        // The files are removed either way, and an entry whose file is gone
+        // is dropped by the next sweep; one that could not be removed is not
+        // current, so it stays unoffered even if this write is lost.
+        if let Err(err) = record(store, &[current.as_slice(), &removal.kept].concat()) {
+            tracing::warn!(%err, "could not record which withdrawn shard files were removed");
+        }
+    }
+    if removal.removed > 0 {
+        let count = removed_count(store)?.saturating_add(removal.removed as u64);
+        if let Err(err) = store.set_setting(REMOVED_KEY, &count.to_string()) {
+            tracing::warn!(%err, "could not count the withdrawn shard files removed");
+        }
+    }
+    let stuck = removal.kept.iter().filter(|written| in_place(dir, written)).count();
+    Ok(Swept { current, stuck })
+}
+
+/// Whether `written` is still in `dir` as a plain file of its recorded
+/// length, without reading it.
+fn in_place(dir: &Path, written: &Written) -> bool {
+    is_shard_name(&written.name)
+        && std::fs::symlink_metadata(dir.join(&written.name))
+            .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == written.bytes)
+}
+
+fn removed_count(store: &DialogueStore) -> Result<u64, DialogueError> {
+    let Some(raw) = store.setting(REMOVED_KEY)? else { return Ok(0) };
+    Ok(raw.parse().unwrap_or_else(|err| {
+        tracing::warn!(%err, "the count of removed shard files does not parse; counting from 0");
+        0
+    }))
+}
+
+/// Whether the share that wrote `written`, made now, would still pass on
+/// every work in it. A file recorded without its works (by 0.6.23) is not:
+/// which works it holds and which share wrote it were not kept.
+fn is_current(store: &DialogueStore, written: &Written) -> Result<bool, DialogueError> {
+    if written.withdrawn {
+        return Ok(false);
+    }
+    match (written.share, &written.galleries) {
+        (Some(share), Some(galleries)) => store.shares_all(galleries, share.is_background_only()),
+        _ => Ok(false),
+    }
+}
+
+/// Withdraws every recorded file that may hold `id`, for good, before the
+/// work is deleted on its own: once it is, nothing the store keeps says it
+/// was ever the reader's. [`remove_withdrawn`] then removes them.
+///
+/// # Errors
+///
+/// [`DialogueError`] when the record could not be read or kept; then the
+/// caller must not delete the work.
 pub fn withdraw_holding(
     _held: &Exclusive,
     store: &DialogueStore,
     id: i32,
 ) -> Result<(), DialogueError> {
-    let mut recorded = record_for_writing(store)?;
+    // One that will not parse names nothing to withdraw, and is left for the
+    // next export to set aside rather than set aside again on every delete.
+    let Some(Ok(mut recorded)) = parsed_record(store)? else { return Ok(()) };
     let mut changed = false;
-    for written in &mut recorded {
-        let holds = written.galleries.is_none() || written.holds(id);
-        if holds && !written.withdrawn {
-            written.withdrawn = true;
-            changed = true;
-        }
+    for written in recorded.iter_mut().filter(|written| !written.withdrawn && written.may_hold(id))
+    {
+        written.withdraw();
+        changed = true;
     }
     if changed {
         record(store, &recorded)?;
@@ -580,30 +654,45 @@ fn remove_temporaries<'a>(dir: &Path, names: impl IntoIterator<Item = &'a str>) 
     }
 }
 
-/// Removes the files in `records` that are still as written. Returns the
-/// records of files that could not be read or removed, and the error for
-/// them. A file that is gone, is no longer a plain file, or reads fine and
-/// holds other bytes leaves the record: it is no longer this program's.
-fn remove(dir: &Path, records: Vec<Written>) -> (Vec<Written>, Option<ExportedError>) {
+/// What [`remove`] did.
+struct Removal {
+    /// The records of files that could not be read or removed, withdrawn.
+    kept: Vec<Written>,
+    /// How many it removed.
+    removed: usize,
+    failure: Option<ExportedError>,
+}
+
+/// Removes the files in `records` that are still as written. A file that is
+/// gone, is no longer a plain file, or reads fine and holds other bytes
+/// leaves the record: it is no longer this program's. One that could not be
+/// read or removed stays recorded, withdrawn, so it is never offered again
+/// and a later try removes it.
+fn remove(dir: &Path, records: Vec<Written>) -> Removal {
     let mut kept = Vec::new();
+    let mut removed = 0;
     let mut first = None;
-    for written in records {
+    for mut written in records {
         let path = dir.join(&written.name);
         let failed = match check(&path, &written) {
             Check::Gone | Check::Changed => continue,
             Check::Unreadable(err) => err,
             Check::AsWritten(_) => match std::fs::remove_file(&path) {
-                Ok(()) => continue,
+                Ok(()) => {
+                    removed += 1;
+                    continue;
+                }
                 Err(err) if err.kind() == ErrorKind::NotFound => continue,
                 Err(err) => err,
             },
         };
         tracing::warn!(name = %written.name, err = %failed, "could not remove an exported shard");
         first.get_or_insert(failed);
+        written.withdraw();
         kept.push(written);
     }
     let failure = first.map(|first| ExportedError::Remove { count: kept.len(), first });
-    (kept, failure)
+    Removal { kept, removed, failure }
 }
 
 /// What became of a recorded file.
@@ -798,7 +887,7 @@ mod tests {
 
         assert!(matches!(cut_short, Err(ExportedError::Write { .. })), "{cut_short:?}");
         assert!(names_in(&shards).is_empty(), "left behind: {:?}", names_in(&shards));
-        assert!(offered(&store, &shards).unwrap().files.is_empty());
+        assert!(offered(&exclusive(), &store, &shards).unwrap().files.is_empty());
     }
 
     /// An export that stopped half way (the app was killed) left a temporary
@@ -919,7 +1008,7 @@ mod tests {
 
         assert!(std::fs::symlink_metadata(shards.join(&files[0].name)).unwrap().is_symlink());
         assert_eq!(std::fs::read(&outside).unwrap(), files[0].bytes);
-        assert!(offered(&store, &shards).unwrap().files.is_empty());
+        assert!(offered(&exclusive(), &store, &shards).unwrap().files.is_empty());
     }
 
     #[test]
@@ -949,7 +1038,7 @@ mod tests {
         }
         store.set_setting(RECORD_KEY, "{ not json").unwrap();
 
-        assert!(offered(&store, &shards).unwrap().files.is_empty());
+        assert!(offered(&exclusive(), &store, &shards).unwrap().files.is_empty());
         remove_all(&exclusive(), &store, &shards).unwrap();
 
         let names: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
@@ -978,13 +1067,23 @@ mod tests {
         replace(&exclusive(), &store, &shards, Share::Full, &files).unwrap();
         let NewFile { name, bytes, .. } = &files[0];
 
-        assert_eq!(offered(&store, &shards).unwrap().files, [(name.clone(), bytes.len() as u64)]);
-        assert_eq!(read_offered(&store, &shards, name).unwrap().as_ref(), Some(bytes));
+        assert_eq!(
+            offered(&exclusive(), &store, &shards).unwrap().files,
+            [(name.clone(), bytes.len() as u64)]
+        );
+        assert_eq!(
+            read_offered(&exclusive(), &store, &shards, name).unwrap().as_ref(),
+            Some(bytes)
+        );
 
         let mut same_length = bytes.clone();
         *same_length.last_mut().unwrap() ^= 1;
         std::fs::write(shards.join(name), &same_length).unwrap();
-        assert_eq!(read_offered(&store, &shards, name).unwrap(), None, "the digest is checked");
+        assert_eq!(
+            read_offered(&exclusive(), &store, &shards, name).unwrap(),
+            None,
+            "the digest is checked"
+        );
     }
 
     #[test]
@@ -1282,11 +1381,13 @@ mod tests {
     const READ: i32 = 777_000_011;
     const SWEPT: i32 = 777_000_012;
 
-    /// How the list sees the folder: the names offered, and how many are
-    /// withdrawn.
-    fn listed(store: &DialogueStore, dir: &Path) -> (Vec<String>, usize) {
-        let offered = offered(store, dir).unwrap();
-        (offered.files.into_iter().map(|(name, _)| name).collect(), offered.withdrawn)
+    /// How the list sees the folder: the names offered, how many withdrawn
+    /// files were removed since the last export, and how many are still
+    /// there.
+    fn listed(store: &DialogueStore, dir: &Path) -> (Vec<String>, u64, usize) {
+        let offered = offered(&exclusive(), store, dir).unwrap();
+        let names = offered.files.into_iter().map(|(name, _)| name).collect();
+        (names, offered.removed, offered.withdrawn)
     }
 
     /// The record entry for a file as 0.6.23 wrote it: no share, no works.
@@ -1294,14 +1395,18 @@ mod tests {
         Written { share: None, galleries: None, ..Written::of(file, Share::Full) }
     }
 
+    fn recorded(store: &DialogueStore) -> Vec<Written> {
+        record_for_reading(store).unwrap()
+    }
+
     #[test]
-    fn a_file_holding_a_work_read_since_is_withdrawn_from_the_background_only_share_only() {
+    fn a_file_holding_a_work_read_since_is_removed_from_the_background_only_share_only() {
         for share in [Share::BackgroundOnly, Share::Full] {
             let dir = tempfile::tempdir().unwrap();
             let (store, files) = exported(dir.path(), &[READ, SWEPT]);
             let shards = folder(dir.path());
             replace(&exclusive(), &store, &shards, share, &files).unwrap();
-            assert_eq!(listed(&store, &shards), (vec![files[0].name.clone()], 0), "{share:?}");
+            assert_eq!(listed(&store, &shards), (vec![files[0].name.clone()], 0, 0), "{share:?}");
 
             assert!(store.mark_read(READ).unwrap());
 
@@ -1309,18 +1414,19 @@ mod tests {
             if share == Share::Full {
                 // A full share passes on what was read: a new one would hold
                 // the same works.
-                assert_eq!(listed(&store, &shards), (vec![name.clone()], 0));
-                assert!(read_offered(&store, &shards, name).unwrap().is_some());
+                assert_eq!(listed(&store, &shards), (vec![name.clone()], 0, 0));
+                assert!(read_offered(&exclusive(), &store, &shards, name).unwrap().is_some());
             } else {
-                assert_eq!(listed(&store, &shards), (Vec::new(), 1));
-                assert_eq!(read_offered(&store, &shards, name).unwrap(), None);
-                assert_eq!(names_in(&shards), std::slice::from_ref(name), "withdrawn, not removed");
+                assert_eq!(read_offered(&exclusive(), &store, &shards, name).unwrap(), None);
+                assert!(names_in(&shards).is_empty(), "the withdrawn file is still there");
+                assert_eq!(listed(&store, &shards), (Vec::new(), 1, 0));
+                assert!(recorded(&store).is_empty(), "its entry stayed");
             }
         }
     }
 
     #[test]
-    fn a_file_holding_a_work_withheld_or_deleted_since_is_withdrawn_from_either_share() {
+    fn a_file_holding_a_work_withheld_or_deleted_since_is_removed_from_either_share() {
         for share in [Share::BackgroundOnly, Share::Full] {
             for deleted in [false, true] {
                 let dir = tempfile::tempdir().unwrap();
@@ -1333,35 +1439,50 @@ mod tests {
                 } else {
                     assert!(store.mark_source_unknown(READ).unwrap());
                 }
+                remove_withdrawn(&exclusive(), &store, &shards).unwrap();
 
-                assert_eq!(listed(&store, &shards), (Vec::new(), 1), "{share:?} {deleted}");
-                assert_eq!(read_offered(&store, &shards, &files[0].name).unwrap(), None);
+                assert!(names_in(&shards).is_empty(), "{share:?} {deleted}");
+                assert_eq!(listed(&store, &shards), (Vec::new(), 1, 0), "{share:?} {deleted}");
             }
         }
     }
 
     /// Deleting a work leaves nothing in the store that says it was the
-    /// reader's, and the sweep may store it again; the file it was in stays
-    /// withdrawn until the next export all the same.
+    /// reader's, so the files that may hold it are withdrawn before it goes:
+    /// they keep no list of its works from then on, and a file that cannot
+    /// be removed is not brought back when the sweep stores the work again.
+    #[cfg(unix)]
     #[test]
-    fn a_file_withdrawn_for_a_deleted_work_stays_withdrawn_until_the_next_export() {
+    fn a_file_withdrawn_for_a_deleted_work_names_no_work_and_never_comes_back() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let (store, files) = exported(dir.path(), &[READ, SWEPT]);
         let shards = folder(dir.path());
         replace(&exclusive(), &store, &shards, Share::BackgroundOnly, &files).unwrap();
-        assert!(store.forget(READ).unwrap());
+
         withdraw_holding(&exclusive(), &store, READ).unwrap();
 
+        let entry = &recorded(&store)[0];
+        assert!(entry.withdrawn && entry.galleries.is_none(), "{entry:?}");
+        assert!(!store.setting(RECORD_KEY).unwrap().unwrap().contains(&READ.to_string()));
+        assert!(store.forget(READ).unwrap());
+        std::fs::set_permissions(&shards, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if File::create(shards.join("probe")).is_ok() {
+            // Running as root, which writes anywhere: nothing to test here.
+            std::fs::set_permissions(&shards, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
         store.enqueue(&[READ], Priority::Background).unwrap();
         let line = PageText { page: 0, lines: vec![format!("{READ}")] };
         assert_eq!(store.complete(READ, &[line]).unwrap(), tsuburu_dialogue::Recorded::Stored);
-
         assert!(store.shares_all(&[READ, SWEPT], true).unwrap(), "the sweep has it again");
-        assert_eq!(listed(&store, &shards), (Vec::new(), 1));
-        assert_eq!(read_offered(&store, &shards, &files[0].name).unwrap(), None);
 
-        replace(&exclusive(), &store, &shards, Share::BackgroundOnly, &files).unwrap();
-        assert_eq!(listed(&store, &shards), (vec![files[0].name.clone()], 0));
+        assert_eq!(listed(&store, &shards), (Vec::new(), 0, 1), "stuck, and not offered");
+        assert_eq!(read_offered(&exclusive(), &store, &shards, &files[0].name).unwrap(), None);
+
+        std::fs::set_permissions(&shards, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(listed(&store, &shards), (Vec::new(), 1, 0), "removed at the next try");
+        assert!(names_in(&shards).is_empty());
     }
 
     #[test]
@@ -1374,63 +1495,181 @@ mod tests {
 
         withdraw_holding(&exclusive(), &store, 1).unwrap();
 
-        assert_eq!(listed(&store, &shards), (vec![files[1].name.clone()], 1));
+        assert_eq!(listed(&store, &shards), (vec![files[1].name.clone()], 1, 0));
+        assert_eq!(names_in(&shards), [files[1].name.clone()]);
     }
 
+    /// A record entry 0.6.23 wrote says neither which share wrote the file
+    /// nor what it holds, so the file is withdrawn and removed once, without
+    /// being read for its works; the next export writes new files as usual.
     #[test]
-    fn a_file_recorded_by_0_6_23_is_judged_by_the_works_it_holds() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, files) = exported(dir.path(), &[READ, SWEPT]);
-        let shards = folder(dir.path());
-        replace(&exclusive(), &store, &shards, Share::Full, &files).unwrap();
-        record(&store, &[as_0_6_23(&files[0])]).unwrap();
-        assert_eq!(listed(&store, &shards), (vec![files[0].name.clone()], 0));
+    fn a_file_recorded_by_0_6_23_is_removed_once() {
+        for share in [Share::BackgroundOnly, Share::Full] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, files) = exported(dir.path(), &[SWEPT]);
+            let shards = folder(dir.path());
+            replace(&exclusive(), &store, &shards, share, &files).unwrap();
+            record(&store, &[as_0_6_23(&files[0])]).unwrap();
 
-        assert!(store.mark_read(READ).unwrap());
+            assert_eq!(read_offered(&exclusive(), &store, &shards, &files[0].name).unwrap(), None);
+            assert!(names_in(&shards).is_empty(), "{share:?}");
+            assert_eq!(listed(&store, &shards), (Vec::new(), 1, 0), "{share:?}");
 
-        // Which share wrote it was not kept, so it is judged as the stricter.
-        assert_eq!(listed(&store, &shards), (Vec::new(), 1));
-        assert_eq!(read_offered(&store, &shards, &files[0].name).unwrap(), None);
-        remove_all(&exclusive(), &store, &shards).unwrap();
-        assert!(names_in(&shards).is_empty(), "the delete still removes it");
+            replace(&exclusive(), &store, &shards, share, &files).unwrap();
+            assert_eq!(listed(&store, &shards), (vec![files[0].name.clone()], 0, 0), "{share:?}");
+        }
     }
 
-    /// A delete is a work becoming the reader's after the file was written,
-    /// and a file 0.6.23 recorded does not say what it holds without being
-    /// read, so it is withdrawn whatever it holds.
+    /// Every way a withdrawn file may no longer be as written fails closed:
+    /// nothing is offered, and only a file still holding exactly what the
+    /// export wrote is removed. A missing one, a link, one changed at the
+    /// same length and one whose bytes match but do not decode are not this
+    /// program's any more and are left where they are, unrecorded; one that
+    /// cannot be read stays recorded as withdrawn.
+    #[cfg(unix)]
     #[test]
-    fn deleting_any_work_withdraws_a_file_recorded_by_0_6_23() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, files) = exported(dir.path(), &[SWEPT]);
-        let shards = folder(dir.path());
-        replace(&exclusive(), &store, &shards, Share::Full, &files).unwrap();
-        record(&store, &[as_0_6_23(&files[0])]).unwrap();
+    fn a_withdrawn_file_that_is_not_as_written_is_never_offered_and_never_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let undecodable = NewFile {
+            name: "dialogue-0-99999-0123456789abcdef.tsd".into(),
+            bytes: b"not a shard".to_vec(),
+            galleries: Vec::new(),
+        };
+        for case in ["missing", "link", "same length", "undecodable", "unreadable"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, files) = exported(dir.path(), &[SWEPT]);
+            let shards = folder(dir.path());
+            let file = if case == "undecodable" { &undecodable } else { &files[0] };
+            std::fs::write(shards.join(&file.name), &file.bytes).unwrap();
+            record(&store, &[as_0_6_23(file)]).unwrap();
+            let path = shards.join(&file.name);
+            let outside = dir.path().join("outside");
+            match case {
+                "missing" => std::fs::remove_file(&path).unwrap(),
+                "link" => {
+                    std::fs::rename(&path, &outside).unwrap();
+                    std::os::unix::fs::symlink(&outside, &path).unwrap();
+                }
+                "same length" => {
+                    let mut changed = file.bytes.clone();
+                    *changed.last_mut().unwrap() ^= 1;
+                    std::fs::write(&path, changed).unwrap();
+                }
+                "unreadable" => {
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+                        .unwrap();
+                    if std::fs::read(&path).is_ok() {
+                        // Running as root, which reads anything.
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            let there_before = names_in(&shards);
 
-        withdraw_holding(&exclusive(), &store, READ).unwrap();
+            let (offered, removed, stuck) = listed(&store, &shards);
+            let refused = read_offered(&exclusive(), &store, &shards, &file.name).unwrap();
 
-        assert_eq!(listed(&store, &shards), (Vec::new(), 1));
+            if case == "unreadable" {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            assert!(offered.is_empty() && refused.is_none(), "{case}: offered");
+            assert_eq!(removed, 0, "{case}: counted as removed");
+            assert_eq!(names_in(&shards), there_before, "{case}: removed");
+            let left = recorded(&store);
+            if case == "unreadable" {
+                assert_eq!(stuck, 1, "{case}");
+                assert!(left[0].withdrawn && left[0].galleries.is_none(), "{case}: {left:?}");
+            } else {
+                assert_eq!(stuck, 0, "{case}");
+                assert!(left.is_empty(), "{case}: still recorded: {left:?}");
+            }
+            if case == "link" {
+                assert_eq!(std::fs::read(&outside).unwrap(), file.bytes, "{case}");
+            }
+        }
     }
 
+    /// Until the reading history can be read, or while a mark is owed, which
+    /// works the reader made theirs is not known: every recorded file is
+    /// withdrawn and removed, full ones too.
     #[test]
-    fn an_owed_mark_withdraws_every_background_only_file_and_no_full_one() {
+    fn an_owed_mark_removes_every_recorded_file() {
         let dir = tempfile::tempdir().unwrap();
         let (store, files) = exported(dir.path(), &[1, 777_000_001]);
         let shards = folder(dir.path());
         replace(&exclusive(), &store, &shards, Share::Full, &files[..1]).unwrap();
-        let mut recorded = record_for_reading(&store).unwrap();
-        let background = files[1].clone();
+        let background = &files[1];
         std::fs::write(shards.join(&background.name), &background.bytes).unwrap();
-        recorded.push(Written::of(&background, Share::BackgroundOnly));
-        recorded.push(as_0_6_23(&files[1]));
-        record(&store, &recorded[..2]).unwrap();
-        assert_eq!(listed(&store, &shards).1, 0);
+        let mut entries = recorded(&store);
+        entries.push(Written::of(background, Share::BackgroundOnly));
+        record(&store, &entries).unwrap();
+        assert_eq!(listed(&store, &shards).0.len(), 2);
 
         store.owe_mark();
 
-        assert_eq!(listed(&store, &shards), (vec![files[0].name.clone()], 1));
-        assert_eq!(read_offered(&store, &shards, &background.name).unwrap(), None);
-        record(&store, &recorded[2..]).unwrap();
-        assert_eq!(listed(&store, &shards), (Vec::new(), 1), "a 0.6.23 file may be either");
+        assert_eq!(read_offered(&exclusive(), &store, &shards, &files[0].name).unwrap(), None);
+        assert!(names_in(&shards).is_empty(), "left: {:?}", names_in(&shards));
+        assert_eq!(listed(&store, &shards), (Vec::new(), 2, 0));
+    }
+
+    /// A delete or an export that could not remove a recorded file keeps it
+    /// recorded as withdrawn, so a later sweep storing its works again does
+    /// not bring it back.
+    #[cfg(unix)]
+    #[test]
+    fn a_recorded_file_that_could_not_be_removed_stays_withdrawn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, files) = exported(dir.path(), &[SWEPT]);
+        let shards = folder(dir.path());
+        replace(&exclusive(), &store, &shards, Share::BackgroundOnly, &files).unwrap();
+        std::fs::set_permissions(&shards, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if File::create(shards.join("probe")).is_ok() {
+            // Running as root, which writes anywhere: nothing to test here.
+            std::fs::set_permissions(&shards, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        let failed = remove_all(&exclusive(), &store, &shards);
+
+        assert!(matches!(failed, Err(ExportedError::Remove { count: 1, .. })), "{failed:?}");
+        assert!(store.shares_all(&[SWEPT], true).unwrap(), "its works would still pass");
+        assert_eq!(listed(&store, &shards), (Vec::new(), 0, 1));
+        std::fs::set_permissions(&shards, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A record that will not parse is set aside once, by the next export,
+    /// not again on every single delete.
+    #[test]
+    fn a_single_delete_leaves_an_unparsable_record_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = exported(dir.path(), &[SWEPT]);
+        store.set_setting(RECORD_KEY, "{ not json").unwrap();
+
+        for _ in 0..3 {
+            withdraw_holding(&exclusive(), &store, SWEPT).unwrap();
+        }
+
+        assert_eq!(store.setting(RECORD_KEY).unwrap().as_deref(), Some("{ not json"));
+        assert_eq!(store.setting(UNREADABLE_RECORD_KEY).unwrap(), None);
+    }
+
+    /// The count Settings shows is of files removed since the last export.
+    #[test]
+    fn the_next_export_clears_the_count_of_removed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, files) = exported(dir.path(), &[READ, SWEPT]);
+        let shards = folder(dir.path());
+        replace(&exclusive(), &store, &shards, Share::BackgroundOnly, &files).unwrap();
+        assert!(store.mark_read(READ).unwrap());
+        assert_eq!(listed(&store, &shards), (Vec::new(), 1, 0));
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let (_, later) = exported(elsewhere.path(), &[SWEPT]);
+        replace(&exclusive(), &store, &shards, Share::BackgroundOnly, &later).unwrap();
+
+        assert_eq!(listed(&store, &shards), (vec![later[0].name.clone()], 0, 0));
     }
 
     #[test]

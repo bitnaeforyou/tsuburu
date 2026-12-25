@@ -367,7 +367,7 @@ async fn the_shard_directory_lists_and_serves_only_what_an_export_wrote() {
         &app,
         "/api/dialogue/shards",
         StatusCode::OK,
-        json!({ "directory": directory, "files": [], "withdrawn": 0 }),
+        json!({ "directory": directory, "files": [], "removed": 0, "withdrawn": 0 }),
     )
     .await;
     let reply = send(&app, Method::GET, &format!("/api/dialogue/shards/{SHARD}")).await;
@@ -396,6 +396,7 @@ async fn the_shard_directory_lists_and_serves_only_what_an_export_wrote() {
         json!({
             "directory": directory,
             "files": [{ "name": name, "bytes": bytes.len(), "galleries": 0 }],
+            "removed": 0,
             "withdrawn": 0,
         })
     );

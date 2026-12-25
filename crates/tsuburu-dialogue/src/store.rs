@@ -118,14 +118,14 @@ pub enum DialogueError {
     NewerSchema { found: String, expected: String },
     #[error("this dialogue index uses an old layout (schema {found}); delete it and index again")]
     OlderSchema { found: String },
-    /// A background-only export asked for while works the reader read could
-    /// not be kept out of it: the reading history, or the list of works read
-    /// while no mark could be written, could not be read when the store was
-    /// opened, or a work read since could not be marked.
+    /// An export asked for while works the reader read could not be kept
+    /// out of it: the reading history, or the list of works read while no
+    /// mark could be written, could not be read when the store was opened,
+    /// or a work read since could not be marked. A full export is refused
+    /// too: a work withheld from it is then not known either.
     #[error(
-        "the reading history could not be read, so a background-only export could hold works \
-         you read and is refused; start tsuburu again, or check that the reading history file \
-         can be read"
+        "the reading history could not be read, so an export could hold works you read and is \
+         refused; start tsuburu again, or check that the reading history file can be read"
     )]
     HistoryUnread,
 }
@@ -819,7 +819,8 @@ pub struct DialogueStore {
     /// the history was never reconciled, or could not tell which works are
     /// owed a mark ([`ReadingHistory::unmarked`]), or when a work read since
     /// is owed one ([`Self::owe_mark`]): works the reader read may still pass
-    /// as background-only, so such an export is refused.
+    /// as background-only, and works withheld from a full share may pass as
+    /// the machine's own, so every export is refused.
     history_unread: AtomicBool,
 }
 
@@ -896,13 +897,13 @@ struct Reconciled {
 #[derive(Debug)]
 pub struct ReadingHistory {
     /// Every work the history names, or why it could not be read. Then
-    /// nothing is reconciled, background-only exports are refused, and the
+    /// nothing is reconciled, every export is refused, and the
     /// next open given a history tries again.
     pub works: Result<Vec<i32>, String>,
     /// Works read while no mark could be written (no dialogue index at that
     /// start, or the write failed), or why that list could not be read.
     /// Marked at every open that is given them, the reconcile done or not;
-    /// while the list cannot be read, background-only exports are refused.
+    /// while the list cannot be read, every export is refused.
     pub unmarked: Result<Vec<i32>, String>,
     /// The setting holding the read-indexing switch.
     pub setting: &'static str,
@@ -921,7 +922,7 @@ impl DialogueStore {
     /// the read-mark repair and after it. Nothing is queued or recognised for
     /// it. Logged once when it runs, and when the history could not be read.
     /// Until an open has reconciled, an open given a history it cannot read
-    /// refuses background-only exports (see [`DialogueError::HistoryUnread`]).
+    /// refuses every export (see [`DialogueError::HistoryUnread`]).
     /// Every open also marks the works in [`ReadingHistory::unmarked`] the
     /// same way, and refuses those exports while that list cannot be read.
     ///
@@ -983,9 +984,8 @@ impl DialogueStore {
         Ok(store)
     }
 
-    /// Refuses background-only exports for the rest of this open, because a
-    /// work the reader read could not be marked and is owed a mark the next
-    /// open writes.
+    /// Refuses exports for the rest of this open, because a work the reader
+    /// read could not be marked and is owed a mark the next open writes.
     pub fn owe_mark(&self) {
         self.history_unread.store(true, Ordering::SeqCst);
     }
@@ -994,7 +994,7 @@ impl DialogueStore {
         &self.path
     }
 
-    /// Returns whether background-only exports must be refused: the history
+    /// Returns whether exports must be refused: the history
     /// given could not be read and is still not reconciled, or the works
     /// owed a mark could not be read.
     fn init_schema(&self, history: Option<ReadingHistory>) -> Result<bool, DialogueError> {
@@ -1083,7 +1083,7 @@ impl DialogueStore {
                 history_unread = true;
                 tracing::warn!(
                     %why,
-                    "could not read the reading history; background-only exports are refused \
+                    "could not read the reading history; exports are refused \
                      until a start that can read it keeps works read before this version out"
                 );
             }
@@ -1102,7 +1102,7 @@ impl DialogueStore {
                 tracing::warn!(
                     %why,
                     "could not tell which works were read while the dialogue index was not open; \
-                     background-only exports are refused until a start that can"
+                     exports are refused until a start that can"
                 );
             }
         }
@@ -1975,16 +1975,16 @@ impl DialogueStore {
     ///
     /// # Errors
     ///
-    /// [`DialogueError::HistoryUnread`] for a `background_only` export when
-    /// the store was opened with a reading history it could not read, or a
-    /// work read since is owed a mark, and the database errors of a read.
+    /// [`DialogueError::HistoryUnread`] for any export when the store was
+    /// opened with a reading history it could not read, or a work read since
+    /// is owed a mark, and the database errors of a read.
     pub fn export_shards_with(
         &self,
         range_size: i32,
         background_only: bool,
         include_imported: bool,
     ) -> Result<Vec<Shard>, DialogueError> {
-        if background_only && self.history_unread.load(Ordering::SeqCst) {
+        if self.history_unread.load(Ordering::SeqCst) {
             return Err(DialogueError::HistoryUnread);
         }
         let range_size = range_size.max(1);
@@ -2033,8 +2033,8 @@ impl DialogueStore {
 
     /// Whether the Settings export of this kind, made now, would pass on
     /// every work in `ids`: each still has text and a record
-    /// [`JobRecord::is_shared`] lets through, and a background-only export
-    /// would not be refused (see [`DialogueError::HistoryUnread`]).
+    /// [`JobRecord::is_shared`] lets through, and the export would not be
+    /// refused (see [`DialogueError::HistoryUnread`]).
     ///
     /// A file an earlier export wrote holds `ids`. When this is false, one
     /// of them has since become the reader's: read, chosen, withheld or
@@ -2045,7 +2045,7 @@ impl DialogueStore {
     ///
     /// The database errors of a read.
     pub fn shares_all(&self, ids: &[i32], background_only: bool) -> Result<bool, DialogueError> {
-        if background_only && self.history_unread.load(Ordering::SeqCst) {
+        if self.history_unread.load(Ordering::SeqCst) {
             return Ok(false);
         }
         let tx = self.db.begin_read().map_err(db_err)?;
@@ -4351,23 +4351,25 @@ mod tests {
         assert_eq!(store.setting(HISTORY_RECONCILED).unwrap().as_deref(), Some("2"));
     }
 
-    /// A mark owed in this open refuses background-only exports until the
-    /// next open, which writes it; a full export still runs.
+    /// A mark owed in this open refuses every export until the next open,
+    /// which writes it: a full one could pass on the withheld work too.
     #[test]
-    fn an_owed_mark_refuses_background_only_exports_for_the_rest_of_the_open() {
+    fn an_owed_mark_refuses_every_export_for_the_rest_of_the_open() {
         let (store, _dir) = store();
         store.export_shards(1000, true).unwrap();
 
         store.owe_mark();
 
-        let refused = store.export_shards(1000, true).unwrap_err();
-        assert!(matches!(refused, DialogueError::HistoryUnread), "{refused}");
-        store.export_shards(1000, false).unwrap();
+        for background_only in [true, false] {
+            let refused = store.export_shards(1000, background_only).unwrap_err();
+            assert!(matches!(refused, DialogueError::HistoryUnread), "{refused}");
+            assert!(!store.shares_all(&[], background_only).unwrap());
+        }
     }
 
     /// A history that could not be read reconciles nothing and leaves the key
-    /// unset, so the next start tries again; until then a background-only
-    /// export is refused, and a full one still runs.
+    /// unset, so the next start tries again; until then every export is
+    /// refused.
     #[test]
     fn a_reading_history_that_cannot_be_read_is_reconciled_at_the_next_open() {
         let dir = tempfile::tempdir().unwrap();
@@ -4380,9 +4382,10 @@ mod tests {
 
         let store = DialogueStore::open_with_history(&path, unreadable).unwrap();
         assert!(store.setting(HISTORY_RECONCILED).unwrap().is_none());
-        let refused = store.export_shards(1000, true).unwrap_err();
-        assert!(matches!(refused, DialogueError::HistoryUnread), "{refused}");
-        assert!(!store.export_shards(1000, false).unwrap().is_empty());
+        for background_only in [true, false] {
+            let refused = store.export_shards(1000, background_only).unwrap_err();
+            assert!(matches!(refused, DialogueError::HistoryUnread), "{refused}");
+        }
         drop(store);
 
         let store = DialogueStore::open_with_history(
@@ -4445,10 +4448,9 @@ mod tests {
     }
 
     /// Whether a mark is owed cannot be told (the library did not open):
-    /// background-only exports are refused as for a pending reconcile, and
-    /// a full one still runs.
+    /// every export is refused as for a pending reconcile.
     #[test]
-    fn marks_that_may_be_owed_refuse_background_only_exports() {
+    fn marks_that_may_be_owed_refuse_every_export() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("d.redb");
         store_as_0_6_22(&path);
@@ -4464,9 +4466,10 @@ mod tests {
 
         let store = DialogueStore::open_with_history(&path, unknown).unwrap();
 
-        let refused = store.export_shards(1000, true).unwrap_err();
-        assert!(matches!(refused, DialogueError::HistoryUnread), "{refused}");
-        assert!(!store.export_shards(1000, false).unwrap().is_empty());
+        for background_only in [true, false] {
+            let refused = store.export_shards(1000, background_only).unwrap_err();
+            assert!(matches!(refused, DialogueError::HistoryUnread), "{refused}");
+        }
     }
 
     /// The stored switch decides the mark: the reconcile reads it inside the

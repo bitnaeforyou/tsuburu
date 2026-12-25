@@ -252,6 +252,7 @@ pub async fn enqueue(
         return Err(ApiError::bad_request("no gallery ids found in the text"));
     }
     let added = grinder.store().enqueue_with(&ids, body.priority, body.force)?;
+    remove_withdrawn_exports(&state).await;
     Ok(Json(EnqueueResponse { found: ids.len(), added }))
 }
 
@@ -311,6 +312,7 @@ pub async fn hunt(
     )
     .await?;
     let added = grinder.store().enqueue_with(&page.ids, Priority::Hunt, body.force)?;
+    remove_withdrawn_exports(&state).await;
     Ok(Json(EnqueueResponse { found: page.ids.len(), added }))
 }
 
@@ -319,6 +321,28 @@ pub async fn hunt(
 // The expensive artefact is the text, not the images. Shards let one
 // machine's work travel to another as a file; how the file travels is the
 // user's business.
+
+/// Removes the export files withdrawn by a mark just written (a work read,
+/// chosen or marked at start), so the folder a computer's hand-over opens
+/// does not show them.
+///
+/// Waits while an export or another removal holds the lock. The list, a
+/// download and a hand-over remove them too before offering anything, so a
+/// failure here only leaves them to those, and is logged.
+pub(crate) async fn remove_withdrawn_exports(state: &AppState) {
+    let (Some(store), Some(dir)) = (state.dialogue.clone(), state.shards_dir.clone()) else {
+        return;
+    };
+    let removed = tokio::task::spawn_blocking(move || {
+        exported::remove_withdrawn(&exported::exclusive(), &store, &dir)
+    })
+    .await;
+    match removed {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => tracing::warn!(%err, "could not remove withdrawn export files"),
+        Err(err) => tracing::warn!(%err, "could not remove withdrawn export files"),
+    }
+}
 
 fn shards_dir(state: &AppState) -> Result<&PathBuf, ApiError> {
     state
@@ -346,9 +370,10 @@ pub struct ShardFile {
 pub struct ExportResponse {
     pub directory: String,
     pub files: Vec<ShardFile>,
-    /// Files an earlier export wrote that are no longer offered, because a
-    /// work in them has become the reader's since. None just after an
-    /// export, which replaces them.
+    /// Files an earlier export wrote that held a work the reader has made
+    /// theirs since and were removed for it, since the last export.
+    pub removed: u64,
+    /// Such files that could not be removed: they are not offered.
     pub withdrawn: usize,
 }
 
@@ -370,9 +395,9 @@ pub async fn export(
         let shards = match store.export_shards(tsuburu_dialogue::SHARD_RANGE, body.background_only)
         {
             Ok(shards) => shards,
-            // Refused, not failed, but the reader asked for a background-only
-            // share all the same, and an earlier full export must not be
-            // offered as one, as after a failed write.
+            // Refused, not failed: which works the reader read is not known,
+            // so no earlier file may stay offered either, as after a failed
+            // write.
             Err(err @ DialogueError::HistoryUnread) => {
                 if let Err(left) = exported::remove_all(&held, &store, &into) {
                     tracing::warn!(%left, "a refused export left earlier exports in place");
@@ -386,7 +411,12 @@ pub async fn export(
     })
     .await
     .map_err(|e| storage_error(&e))??;
-    Ok(Json(ExportResponse { directory: dir.display().to_string(), files, withdrawn: 0 }))
+    Ok(Json(ExportResponse {
+        directory: dir.display().to_string(),
+        files,
+        removed: 0,
+        withdrawn: 0,
+    }))
 }
 
 /// Packs `shards` with `encode` and puts them in `dir` in place of what
@@ -441,11 +471,13 @@ pub async fn stored_shards(
     let dir = shards_dir(&state)?.clone();
     let directory = dir.display().to_string();
     let Some(store) = state.dialogue.as_ref().map(Arc::clone) else {
-        return Ok(Json(ExportResponse { directory, files: Vec::new(), withdrawn: 0 }));
+        return Ok(Json(ExportResponse { directory, files: Vec::new(), removed: 0, withdrawn: 0 }));
     };
-    let offered = tokio::task::spawn_blocking(move || exported::offered(&store, &dir))
-        .await
-        .map_err(|e| storage_error(&e))??;
+    let offered = tokio::task::spawn_blocking(move || {
+        exported::offered(&exported::exclusive(), &store, &dir)
+    })
+    .await
+    .map_err(|e| storage_error(&e))??;
     // How many works are in one is in the file, and decoding every shard to
     // draw a list is a second of waiting for a number beside a name.
     let files = offered
@@ -453,7 +485,12 @@ pub async fn stored_shards(
         .into_iter()
         .map(|(name, bytes)| ShardFile { name, bytes, galleries: 0 })
         .collect();
-    Ok(Json(ExportResponse { directory, files, withdrawn: offered.withdrawn }))
+    Ok(Json(ExportResponse {
+        directory,
+        files,
+        removed: offered.removed,
+        withdrawn: offered.withdrawn,
+    }))
 }
 
 #[derive(Debug, Serialize)]
@@ -532,10 +569,10 @@ pub async fn hand_over_shards(
     tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
         // Held until the platform has been asked, so no export or delete
         // replaces or removes a file between its check and the hand-over.
-        let _held = exported::exclusive();
+        let held = exported::exclusive();
         let mut paths = Vec::with_capacity(names.len());
         for name in &names {
-            if exported::read_offered(&store, &dir, name)?.is_none() {
+            if exported::read_offered(&held, &store, &dir, name)?.is_none() {
                 return Err(ApiError::bad_request("not a shard tsuburu exported"));
             }
             paths.push(dir.join(name));
@@ -557,10 +594,12 @@ pub async fn download_shard(
     let dir = shards_dir(&state)?.clone();
     let store = Arc::clone(dialogue(&state)?);
     let wanted = name.clone();
-    let bytes = tokio::task::spawn_blocking(move || exported::read_offered(&store, &dir, &wanted))
-        .await
-        .map_err(|e| storage_error(&e))??
-        .ok_or_else(|| ApiError::bad_request("no such shard"))?;
+    let bytes = tokio::task::spawn_blocking(move || {
+        exported::read_offered(&exported::exclusive(), &store, &dir, &wanted)
+    })
+    .await
+    .map_err(|e| storage_error(&e))??
+    .ok_or_else(|| ApiError::bad_request("no such shard"))?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
@@ -1116,23 +1155,31 @@ pub async fn stored(
     }))
 }
 
-/// Forgets one gallery's text, and withdraws every earlier export file that
-/// holds it for good: once the record is gone nothing says the work was the
-/// reader's, and the sweep may store it again.
+/// Forgets one gallery's text, and first withdraws every earlier export
+/// file that may hold it, for good: once the record is gone nothing says the
+/// work was the reader's, and the sweep may store it again. Those files are
+/// then removed.
 pub async fn forget(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i32>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let store = Arc::clone(dialogue(&state)?);
+    let dir = state.shards_dir.clone();
     let removed = tokio::task::spawn_blocking(move || -> Result<bool, DialogueError> {
-        // Held across both, so no export records a file holding the work
-        // between the two.
+        // Held across all three, so no export records a file holding the
+        // work in between.
         let held = exported::exclusive();
-        let removed = store.forget(id)?;
-        // A failure is answered: deleting the work again retries it, and
-        // until then the files are not offered anyway while the work has no
-        // record (see `exported::offered`).
+        // Before the delete: a withdrawal that fails leaves the work in
+        // place, and deleting it again retries both.
         exported::withdraw_holding(&held, &store, id)?;
+        let removed = store.forget(id)?;
+        if let Some(dir) = dir {
+            // The files are withdrawn by now, so a removal that fails only
+            // leaves them unoffered until the next list tries again.
+            if let Err(err) = exported::remove_withdrawn(&held, &store, &dir) {
+                tracing::warn!(id, %err, "could not remove the export files a deleted work was in");
+            }
+        }
         Ok(removed)
     })
     .await
@@ -1251,11 +1298,11 @@ pub async fn check_pack(State(state): State<Arc<AppState>>) -> Result<Json<PackC
 mod tests {
     use super::{
         DialogueStore, EmbedderSettings, ExportBody, HandOverBody, download_shard, embed,
-        embedder_settings, export, exported, forget_read, hand_over_shards, write_export,
+        embedder_settings, export, exported, forget, forget_read, hand_over_shards, write_export,
     };
     use crate::state::AppState;
     use axum::Json;
-    use axum::extract::State;
+    use axum::extract::{Path, State};
     use std::sync::Arc;
     use tsuburu_embed::runner::Runner;
     use tsuburu_fetch::{FetchConfig, HttpFetcher};
@@ -1302,6 +1349,25 @@ mod tests {
         drop(held);
         let Json(answer) = deleting.await.unwrap().unwrap();
         assert_eq!(answer["removed"], 1);
+        assert!(store.text(777_000_201).unwrap().is_none());
+    }
+
+    /// A single delete withdraws the files holding the work before it
+    /// forgets it, both under the export lock, so no export records a file
+    /// holding the work in between.
+    #[tokio::test]
+    async fn a_single_delete_forgets_nothing_while_an_export_holds_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = exchanging(&dir);
+        let held = exported::exclusive();
+
+        let deleting = tokio::spawn(forget(State(Arc::clone(&state)), Path(777_000_201)));
+        tokio::time::sleep(UNLOCKED_REQUEST).await;
+
+        assert!(store.text(777_000_201).unwrap().is_some(), "forgot while an export ran");
+        drop(held);
+        let Json(answer) = deleting.await.unwrap().unwrap();
+        assert_eq!(answer["removed"], true);
         assert!(store.text(777_000_201).unwrap().is_none());
     }
 
@@ -1399,7 +1465,10 @@ mod tests {
 
         assert!(failed.is_err());
         assert_eq!(std::fs::read_dir(&shards).unwrap().count(), 0, "the earlier file stayed");
-        assert_eq!(exported::offered(&store, &shards).unwrap(), exported::Offered::default());
+        assert_eq!(
+            exported::offered(&exported::exclusive(), &store, &shards).unwrap(),
+            exported::Offered::default()
+        );
     }
 
     /// Swept works the sweep alone put here.
@@ -1520,12 +1589,11 @@ mod tests {
     }
 
     /// While works read before this version could not be kept out (the
-    /// reading history was unreadable at this start), the Settings
-    /// background-only export is refused with a code the screen explains;
-    /// the full export still runs. The next open with a readable history
-    /// lifts it.
+    /// reading history was unreadable at this start), every Settings export
+    /// is refused with a code the screen explains: a full one would carry the
+    /// same gap. The next open with a readable history lifts it.
     #[tokio::test]
-    async fn a_background_only_export_waits_for_a_readable_reading_history() {
+    async fn an_export_waits_for_a_readable_reading_history() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dialogue.redb");
         let history = |works| tsuburu_dialogue::ReadingHistory {
@@ -1557,23 +1625,26 @@ mod tests {
         );
         let state = exporting(Arc::clone(&store));
 
-        let refused = export(State(Arc::clone(&state)), Json(ExportBody { background_only: true }))
-            .await
-            .unwrap_err();
-        assert_eq!(refused.code, Some("history_unread"), "{}", refused.message);
-        assert!(refused.message.contains("start tsuburu again"), "{}", refused.message);
-        let Json(full) =
-            export(State(state), Json(ExportBody { background_only: false })).await.unwrap();
-        assert_eq!(full.files.len(), 1);
+        for background_only in [true, false] {
+            let refused = export(State(Arc::clone(&state)), Json(ExportBody { background_only }))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code, Some("history_unread"), "{}", refused.message);
+            assert!(refused.message.contains("start tsuburu again"), "{}", refused.message);
+        }
+        drop(state);
         drop(store);
 
         let store =
             Arc::new(DialogueStore::open_with_history(&path, history(Ok(Vec::new()))).unwrap());
-        let Json(allowed) =
-            export(State(exporting(store)), Json(ExportBody { background_only: true }))
-                .await
-                .unwrap();
-        assert_eq!(allowed.files.len(), 1);
+        let state = exporting(store);
+        for background_only in [true, false] {
+            let Json(allowed) =
+                export(State(Arc::clone(&state)), Json(ExportBody { background_only }))
+                    .await
+                    .unwrap();
+            assert_eq!(allowed.files.len(), 1);
+        }
     }
 
     #[test]
