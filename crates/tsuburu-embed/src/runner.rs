@@ -114,7 +114,9 @@ pub struct Runner {
     progress: Mutex<Progress>,
     child: Mutex<Option<Child>>,
     serving: Mutex<Option<Serving>>,
-    client: reqwest::Client,
+    /// The failure stays here rather than becoming reqwest's default client,
+    /// which would follow any redirect and wait for ever.
+    client: reqwest::Result<reqwest::Client>,
     /// The bring-up that is running, so switching the model off stops it.
     /// Without this, saying no left two and a half gigabytes still coming
     /// down and a server starting on top of it a few minutes later.
@@ -126,12 +128,9 @@ pub struct Runner {
 
 impl Runner {
     pub fn new(dir: Option<PathBuf>) -> Arc<Self> {
-        Arc::new(Self {
+        Self::with_client(
             dir,
-            progress: Mutex::new(Progress::Off),
-            child: Mutex::new(None),
-            serving: Mutex::new(None),
-            client: reqwest::Client::builder()
+            reqwest::Client::builder()
                 .user_agent(concat!("tsuburu/", env!("CARGO_PKG_VERSION")))
                 // A stalled connection with no deadline left the fetch
                 // showing as still running for ever, and there is no way to
@@ -139,10 +138,26 @@ impl Runner {
                 .connect_timeout(Duration::from_secs(20))
                 .read_timeout(Duration::from_secs(120))
                 .redirect(tsuburu_net::redirect_policy())
-                .build()
-                .unwrap_or_default(),
+                .build(),
+        )
+    }
+
+    fn with_client(dir: Option<PathBuf>, built: reqwest::Result<reqwest::Client>) -> Arc<Self> {
+        Arc::new(Self {
+            dir,
+            progress: Mutex::new(Progress::Off),
+            child: Mutex::new(None),
+            serving: Mutex::new(None),
+            client: built,
             rising: Mutex::new(None),
             offered: AtomicBool::new(crate::MEANING_SEARCH_OFFERED),
+        })
+    }
+
+    /// The client every request goes through, or why there is none.
+    fn client(&self, what: &str) -> Result<&reqwest::Client, RunError> {
+        self.client.as_ref().map_err(|e| {
+            RunError::Fetch(what.into(), format!("could not set up a connection: {e}"))
         })
     }
 
@@ -427,7 +442,7 @@ impl Runner {
         part: &Path,
     ) -> Result<Download, RunError> {
         let have = part_len(part);
-        let mut request = self.client.get(&pinned.url);
+        let mut request = self.client(what)?.get(&pinned.url);
         if have > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
         }
@@ -504,6 +519,13 @@ impl Runner {
     }
 
     async fn start(self: &Arc<Self>, server: &Path, model: &Path) -> Result<(), RunError> {
+        // Asked before the model server is started, so it is never left
+        // running with no way to see that it answers.
+        let client = self
+            .client
+            .as_ref()
+            .map_err(|e| RunError::Start(format!("no connection: {e}")))?
+            .clone();
         let port = free_port().ok_or_else(|| RunError::Start("no free port".into()))?;
         let key = fresh_key().map_err(|e| RunError::Start(e.to_string()))?;
         let mut command = Command::new(server);
@@ -548,7 +570,7 @@ impl Runner {
             {
                 return Err(RunError::Start("the model server stopped".into()));
             }
-            if self.client.get(&health).send().await.is_ok_and(|r| r.status().is_success()) {
+            if client.get(&health).send().await.is_ok_and(|r| r.status().is_success()) {
                 self.set(Progress::Ready);
                 return Ok(());
             }
@@ -812,7 +834,7 @@ mod tests {
             .mount(&upstream)
             .await;
 
-        let answer = Runner::new(None).client.get(upstream.uri()).send().await;
+        let answer = Runner::new(None).client("test").unwrap().get(upstream.uri()).send().await;
         assert!(answer.is_err(), "followed: {answer:?}");
         assert!(inside.received_requests().await.unwrap().is_empty());
     }
@@ -985,6 +1007,24 @@ mod tests {
         assert!(matches!(got, Err(RunError::Digest(_))), "{got:?}");
         assert!(!to.exists());
         assert!(!to.with_extension("part").exists(), "nothing is left to resume onto");
+    }
+
+    // reqwest's default client follows any redirect and never times out, so a
+    // build failure must stop every request rather than fall back to it.
+    #[tokio::test]
+    async fn a_runner_whose_client_failed_to_build_sends_nothing() {
+        let server = serving(b"hello").await;
+        let dir = tempfile::tempdir().unwrap();
+        let built = reqwest::Client::builder().user_agent("not\na header").build();
+        assert!(built.is_err(), "the builder took a broken header");
+        let runner = Runner::with_client(Some(dir.path().to_path_buf()), built);
+        let to = dir.path().join("archive.tar.gz");
+
+        let got = runner.fetch("server", &pinned_at(&server), &to).await;
+
+        assert!(matches!(got, Err(RunError::Fetch(..))), "{got:?}");
+        assert!(!to.exists());
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]

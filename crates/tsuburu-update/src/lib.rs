@@ -409,7 +409,9 @@ enum Applied {
 
 pub struct Updater {
     progress: Mutex<Progress>,
-    client: reqwest::Client,
+    /// The failure stays here rather than becoming reqwest's default client,
+    /// which would follow any redirect and wait for ever.
+    client: reqwest::Result<reqwest::Client>,
     pace: Pace,
 }
 
@@ -419,10 +421,9 @@ impl Updater {
     }
 
     fn with_pace(pace: Pace) -> Arc<Self> {
-        Arc::new(Self {
-            progress: Mutex::new(Progress::Idle),
+        Self::with_client(
             pace,
-            client: reqwest::Client::builder()
+            reqwest::Client::builder()
                 .user_agent(concat!("tsuburu/", env!("CARGO_PKG_VERSION")))
                 // A stalled transfer with no deadline left the update showing
                 // as fetching for ever, and it cannot be asked for again
@@ -430,9 +431,19 @@ impl Updater {
                 .connect_timeout(Duration::from_secs(20))
                 .read_timeout(Duration::from_secs(120))
                 .redirect(tsuburu_net::redirect_policy())
-                .build()
-                .unwrap_or_default(),
-        })
+                .build(),
+        )
+    }
+
+    fn with_client(pace: Pace, built: reqwest::Result<reqwest::Client>) -> Arc<Self> {
+        Arc::new(Self { progress: Mutex::new(Progress::Idle), pace, client: built })
+    }
+
+    /// The client every request goes through, or why there is none.
+    fn client(&self) -> Result<&reqwest::Client, UpdateError> {
+        self.client
+            .as_ref()
+            .map_err(|e| UpdateError::Unreachable(format!("could not set up a connection: {e}")))
     }
 
     /// Whether this copy knows where it was published from at all.
@@ -539,7 +550,7 @@ impl Updater {
         let listing = self
             .within("the release listing", async {
                 let response = self
-                    .client
+                    .client()?
                     .get(url)
                     .header("Accept", "application/vnd.github+json")
                     .send()
@@ -724,7 +735,7 @@ impl Updater {
     async fn body(self: &Arc<Self>, url: &str) -> Result<Vec<u8>, UpdateError> {
         self.within(url, async {
             let response = self
-                .client
+                .client()?
                 .get(url)
                 .send()
                 .await
@@ -768,7 +779,7 @@ impl Updater {
         limit: u64,
     ) -> Result<(), UpdateError> {
         let response = self
-            .client
+            .client()?
             .get(url)
             .send()
             .await
@@ -1372,9 +1383,39 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
             .mount(&upstream)
             .await;
 
-        let answer = Updater::new().client.get(upstream.uri()).send().await;
+        let answer = Updater::new().client().unwrap().get(upstream.uri()).send().await;
         assert!(answer.is_err(), "followed: {answer:?}");
         assert!(inside.received_requests().await.unwrap().is_empty());
+    }
+
+    /// A client builder that fails, as one would on a system whose TLS
+    /// roots cannot be loaded.
+    fn failed_build() -> reqwest::Result<reqwest::Client> {
+        let built = reqwest::Client::builder().user_agent("not\na header").build();
+        assert!(built.is_err(), "the builder took a broken header");
+        built
+    }
+
+    // reqwest's default client follows any redirect and never times out, so a
+    // build failure must stop every request rather than fall back to it.
+    #[tokio::test]
+    async fn an_updater_whose_client_failed_to_build_sends_nothing() {
+        let upstream = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("{}"))
+            .mount(&upstream)
+            .await;
+        let updater = Updater::with_client(PACE, failed_build());
+
+        let listing = updater.latest_at(&upstream.uri()).await;
+        let body = updater.body(&upstream.uri()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let fetched = updater.fetch_at_most(&upstream.uri(), &dir.path().join("x.zip"), 10).await;
+
+        assert!(matches!(listing, Err(UpdateError::Unreachable(_))), "{:?}", listing.err());
+        assert!(matches!(body, Err(UpdateError::Unreachable(_))), "{body:?}");
+        assert!(matches!(fetched, Err(UpdateError::Unreachable(_))), "{fetched:?}");
+        assert!(upstream.received_requests().await.unwrap().is_empty());
     }
 
     fn quick_pace() -> Pace {
