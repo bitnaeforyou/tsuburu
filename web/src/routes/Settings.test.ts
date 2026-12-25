@@ -1445,7 +1445,7 @@ describe('deleting what reading kept', () => {
   // present spelling; a rewrite of the rule that keeps its effect may need it
   // updated. History's confirm holds focus while busy the same way.
   test.each([
-    ['Settings.svelte', /\.retry\[aria-disabled='true'\]\s*\{([^}]*)\}/],
+    ['Settings.svelte', /\.export\[aria-disabled='true'\]\s*\{([^}]*)\}/],
     ['History.svelte', /\.choices \[aria-disabled='true'\]\s*\{([^}]*)\}/],
   ])('a busy button in %s is dimmed without opacity and takes no hover or press', (file, selector) => {
     const app = readFileSync(join(HERE, '..', 'app.css'), 'utf8')
@@ -1470,7 +1470,10 @@ describe('deleting what reading kept', () => {
   })
 
   test.each([
-    ['Settings.svelte', [".forget-confirm [aria-disabled='true']", ".retry[aria-disabled='true']"]],
+    [
+      'Settings.svelte',
+      [".forget-confirm [aria-disabled='true']", ".retry[aria-disabled='true']", ".export[aria-disabled='true']"],
+    ],
     ['History.svelte', [".choices [aria-disabled='true']"]],
   ])('a busy button in %s keeps a busy look in forced colours', (file, selectors) => {
     const source = readFileSync(join(HERE, file), 'utf8')
@@ -1483,7 +1486,9 @@ describe('deleting what reading kept', () => {
 
   test('a busy Cancel on the delete confirmation takes the busy look', () => {
     const source = readFileSync(join(HERE, 'Settings.svelte'), 'utf8')
-    expect(source).toMatch(/\.forget-confirm \[aria-disabled='true'\],\s*\.retry\[aria-disabled='true'\]\s*\{/)
+    expect(source).toMatch(
+      /\.forget-confirm \[aria-disabled='true'\],\s*\.retry\[aria-disabled='true'\],\s*\.export\[aria-disabled='true'\]\s*\{/,
+    )
   })
 
   test('a list that cannot be read is not shown as empty', async () => {
@@ -1591,12 +1596,34 @@ describe('shard files tsuburu did not export', () => {
   })
 
   test('a background-only export refused for an unreadable reading history says what to do', async () => {
-    exporting.mockRejectedValueOnce(new ApiError('storage', 'the reading history could not be read', 'history_unread'))
+    exporting.mockRejectedValueOnce(new ApiError('unavailable', 'the reading history could not be read', 'history_unread'))
     const screen = render(Settings)
     await settle()
+    // Present before the answer, so a screen reader speaks the text put in it.
+    const regions = screen.getAllByRole('status')
     await fireEvent.click(screen.getByRole('button', { name: t('dialogue.export') }))
     await settle()
-    expect(screen.getByText(t('error.code.history_unread'))).toBeInTheDocument()
+    const said = regions.map((region) => region.textContent)
+    expect(said).toContain(t('error.code.history_unread'))
+  })
+
+  test('the Export button keeps focus while the export runs and takes no second press', async () => {
+    let finish: (value: unknown) => void = () => {}
+    exporting.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    const screen = render(Settings)
+    await settle()
+    const button = screen.getByRole('button', { name: t('dialogue.export') })
+    button.focus()
+    await fireEvent.click(button)
+    await settle()
+
+    expect(document.activeElement).toBe(button)
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    await fireEvent.click(button)
+    expect(exporting).toHaveBeenCalledTimes(1)
+    finish({ directory: '/shards', files: [] })
+    await settle()
+    expect(button.getAttribute('aria-disabled')).toBeNull()
   })
 
   const shareHeading = () =>

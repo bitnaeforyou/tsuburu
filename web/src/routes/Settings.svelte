@@ -583,7 +583,10 @@
     }
   }
 
+  // `aria-disabled` on its button rather than `disabled`, so keyboard focus
+  // stays on it while the export runs; this guard stops the second press.
   async function exportShards() {
+    if (exchanging) return
     exchanging = true
     exchangeResult = null
     try {
@@ -1267,7 +1270,9 @@
             <input type="checkbox" bind:checked={backgroundOnly} />
             {t('dialogue.exportSwept')}
           </label>
-          <button onclick={exportShards} disabled={exchanging}>{t('dialogue.export')}</button>
+          <button class="export" onclick={exportShards} aria-disabled={exchanging || undefined}>
+            {t('dialogue.export')}
+          </button>
           <label class="upload">
             <input type="file" accept=".tsd" multiple onchange={importFiles} disabled={exchanging} />
             {t('dialogue.importShards')}
@@ -1318,7 +1323,8 @@
         {/if}
         <!-- In the page before a removal ends, so its outcome is spoken. -->
         <p class="sr-only" role="status">{oldOutcome}</p>
-        {#if exchangeResult}<p class="muted small">{exchangeResult}</p>{/if}
+        <!-- Always in the page, so a refusal or result put in it is spoken. -->
+        <p class="muted small" role="status">{exchangeResult ?? ''}</p>
         {#if shards && shards.files.length}
           {@const names = shards.files.map((f) => f.name)}
           <ul class="files">
@@ -1581,9 +1587,11 @@
      border and the fill rather than `opacity`, so the focus ring the busy
      retry or Cancel holds keeps its full contrast. It takes no hover or
      press look, from a pointer or from Space held down; the keyboard path is
-     stopped in `retryCache()`, `cancelForgetAll()` and `cancelRemoveOld()`. */
+     stopped in `retryCache()`, `cancelForgetAll()`, `cancelRemoveOld()` and
+     `exportShards()`. */
   .forget-confirm [aria-disabled='true'],
-  .retry[aria-disabled='true'] {
+  .retry[aria-disabled='true'],
+  .export[aria-disabled='true'] {
     color: color-mix(in srgb, currentColor 50%, transparent);
     border-color: color-mix(in srgb, var(--edge) 50%, transparent);
     background-color: color-mix(in srgb, var(--surface) 50%, transparent);
@@ -1593,7 +1601,8 @@
   /* Forced colours replace the mixed colours above with system ones. */
   @media (forced-colors: active) {
     .forget-confirm [aria-disabled='true'],
-    .retry[aria-disabled='true'] {
+    .retry[aria-disabled='true'],
+    .export[aria-disabled='true'] {
       color: GrayText;
       border-color: GrayText;
     }
