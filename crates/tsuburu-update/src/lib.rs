@@ -398,15 +398,13 @@ pub fn asset_for(os: &str, arch: &str) -> Option<&'static str> {
 /// behind a permission, and until the reader grants it there is nothing to
 /// hand the package to.
 enum Applied {
+    #[cfg_attr(target_os = "ios", allow(dead_code, reason = "an iPhone never updates itself"))]
     Done(String),
     /// Nowhere but a phone has a permission like this to be without. It
     /// carries what the offer said, so granting the permission puts the
     /// offer back rather than sending the reader to look for it again.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    NotAllowed {
-        version: String,
-        notes: String,
-    },
+    NotAllowed { version: String, notes: String },
 }
 
 pub struct Updater {
