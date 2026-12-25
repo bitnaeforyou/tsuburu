@@ -1,8 +1,8 @@
 /// The built bundle has to parse in the oldest WebKit the iOS shell runs on.
 /// It reads `dist`, so it runs after `npm run build`, and refuses a `dist`
 /// older than the source it would vouch for. It checks JavaScript syntax
-/// only: not the stylesheet, not runtime APIs, and not `export * as ns`
-/// (Safari 14.1), which an ES2021 parse accepts and the build target lowers.
+/// only: not the stylesheet and not runtime APIs. The other tests here pin
+/// the build target and the type check's library to that same floor.
 ///
 /// "Older" goes by modification times, and the test trusts them: a `dist`
 /// copied without its times (`cp -r`, an artifact downloaded into a later CI
@@ -17,15 +17,23 @@ import { parse, type Node } from 'acorn'
 import { expect, test } from 'vitest'
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..')
+const ROOT = join(WEB, '..')
 const ASSETS = join(WEB, 'dist', 'assets')
-/// Safari 14.0 parses ES2021. Of ES2022 it parses public instance class
-/// fields only; static and private fields need 14.1, private methods 15.
+/// The oldest iOS the shell runs on, as `project.yml` and `tauri.conf.json`
+/// state it and the build target names it.
+const IOS_FLOOR = '15.5'
+/// Safari 15.5 parses ES2021, and of ES2022 all but class static blocks
+/// (16.4). The build lowers to ES2020 while no Android WebView minimum is
+/// named, so the check holds the bundle to ES2021, which both parse.
 const OLDEST_EDITION = 2021
+/// The newest edition the type check's `lib` may name: no source may lean
+/// on an ES2022 built-in the build would not lower.
+const NEWEST_LIB = 2021
 /// Lookbehind is ES2018, so the edition alone lets it through, but Safari
 /// parses it only from 16.4, and a RegExp that holds it is a SyntaxError.
 const LOOKBEHIND = /\(\?<[=!]/
-/// `d` (Safari 15) and `v` (Safari 17).
-const NEWER_FLAGS = /[dv]/
+/// `v` (Safari 17); `d` parses from Safari 15.
+const NEWER_FLAGS = /v/
 
 function bundles(): { name: string; code: string }[] {
   if (!existsSync(ASSETS)) {
@@ -74,7 +82,7 @@ function* nodesOf(node: unknown): Generator<Record<string, unknown>> {
   for (const value of Object.values(record)) yield* nodesOf(value)
 }
 
-/// What in one file Safari 14.0 would refuse: regular expressions with
+/// What in one file Safari 15.5 would refuse: regular expressions with
 /// lookbehind or a newer flag, literal or built from a string.
 function refusedRegExps(ast: Node): string[] {
   const found: string[] = []
@@ -99,7 +107,7 @@ test('every built script parses as ES2021', () => {
   }
 })
 
-test('no built script holds a regular expression Safari 14 refuses', () => {
+test('no built script holds a regular expression Safari 15.5 refuses', () => {
   for (const { name, code } of bundles()) {
     const ast = parse(code, { ecmaVersion: 'latest', sourceType: 'module' })
     expect(refusedRegExps(ast), name).toEqual([])
@@ -108,7 +116,39 @@ test('no built script holds a regular expression Safari 14 refuses', () => {
 
 test('the check finds lookbehind and the newer flags, literal or in a string', () => {
   const code = "const a = /(?<=x)y/; const b = new RegExp('(?<!x)y'); const c = /z/d; const d = /[a]/v"
-  expect(refusedRegExps(parse(code, { ecmaVersion: 'latest', sourceType: 'module' }))).toHaveLength(4)
+  expect(refusedRegExps(parse(code, { ecmaVersion: 'latest', sourceType: 'module' }))).toEqual([
+    'lookbehind /(?<=x)y/',
+    'lookbehind in a string: (?<!x)y',
+    'flags /[a]/v',
+  ])
+})
+
+test('the build targets the Safari of the oldest iOS the shell runs on', () => {
+  const config = readFileSync(join(WEB, 'vite.config.ts'), 'utf8')
+  const target = config.match(/^\s*target:\s*\[([^\]]*)\]/m)
+  expect(target, 'vite.config.ts names a build target').not.toBeNull()
+  const safari = [...target![1].matchAll(/'safari([\d.]+)'/g)].map((found) => found[1])
+  expect(safari).toEqual([IOS_FLOOR])
+  const project = readFileSync(join(ROOT, 'mobile', 'src-tauri', 'gen', 'apple', 'project.yml'), 'utf8')
+  expect(project.match(/^\s*iOS:\s*([\d.]+)\s*$/m)?.[1]).toBe(IOS_FLOOR)
+  const tauri = JSON.parse(readFileSync(join(ROOT, 'mobile', 'src-tauri', 'tauri.conf.json'), 'utf8')) as {
+    bundle?: { iOS?: { minimumSystemVersion?: string } }
+  }
+  expect(tauri.bundle?.iOS?.minimumSystemVersion).toBe(IOS_FLOOR)
+})
+
+test(`the type check allows no built-in newer than ES${NEWEST_LIB}`, () => {
+  const tsconfig = JSON.parse(readFileSync(join(WEB, 'tsconfig.json'), 'utf8')) as {
+    compilerOptions: { lib?: string[] }
+  }
+  const lib = tsconfig.compilerOptions.lib
+  expect(lib, 'tsconfig.json names its lib').toBeDefined()
+  const editions = lib!.filter((entry) => /^es/i.test(entry))
+  expect(editions.length, 'lib names an edition').toBeGreaterThan(0)
+  for (const entry of editions) {
+    const year = /^es(\d{4})(?:\.|$)/i.exec(entry)?.[1]
+    expect(year && Number(year) <= NEWEST_LIB, entry).toBe(true)
+  }
 })
 
 test('the stale-dist check passes over what an editor or the system leaves beside the source', () => {

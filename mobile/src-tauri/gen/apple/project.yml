@@ -2,7 +2,7 @@ name: tsuburu-mobile
 options:
   bundleIdPrefix: la.tsuburu.tsuburu
   deploymentTarget:
-    iOS: 14.0
+    iOS: 15.5
 fileGroups: [../../src]
 configs:
   debug: debug

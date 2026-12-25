@@ -184,7 +184,8 @@ const LANGUAGE_TAGS: Record<string, string> = {
 
 /// Whether a table has this key itself, so a name such as `constructor`
 /// cannot reach the prototype and come back as a function. Not
-/// `Object.hasOwn`: the iOS shell still supports iOS 14, whose WebKit lacks it.
+/// `Object.hasOwn`: it is ES2022, past the ES2021 library the type check
+/// allows while no Android WebView minimum is named.
 function hasOwnKey(table: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(table, key)
 }

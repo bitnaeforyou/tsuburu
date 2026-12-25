@@ -173,9 +173,9 @@ jobs:
     runs-on: macos-26
     if: needs.where.outputs.public == 'true' && startsWith(github.ref, 'refs/tags/')
     env:
-      # Temporary, until the app adopts the UIScene life cycle and moves its
-      # iOS deployment target off 14.0: the iOS SDK in Xcode 27 requires
-      # UIScene and refuses 14.0, so the build needs Xcode 26. A fixed
+      # Temporary, until the app adopts the UIScene life cycle: the iOS SDK
+      # in Xcode 27 requires UIScene and refused the 14.0 deployment target
+      # (now 15.5, not tried with Xcode 27), so the build needs Xcode 26. A fixed
       # version keeps an image update from changing the toolchain under a
       # tag; the image keeps every 26.x minor, and a patch release replaces
       # its minor behind this same path.
