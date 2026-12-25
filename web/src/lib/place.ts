@@ -40,6 +40,15 @@ const ATTEMPTS_MS = [0, 50, 150, 300, 500, 800, 1200, 2000, 3000]
 /// than about a hundred history writes in thirty seconds.
 const SCROLL_NOTE_MS = 300
 
+/// Set on the root while a list is put back. The grid skips drawing cards
+/// off the screen and counts each at a guessed height until it is drawn,
+/// and the cards above the opened one have not been drawn since the list
+/// came back: the card landed in the right place on the screen with the
+/// page a few hundred pixels shorter or longer above it than the reader
+/// left it. Drawing them all while the list is put back gives each its real
+/// height, which the grid then remembers.
+export const PLACING_CLASS = 'placing'
+
 let warned = false
 
 /// What this history entry says about where its list was left.
@@ -111,6 +120,7 @@ export function keepPlace(): () => void {
 
   const stopRestoring = () => {
     restoring = false
+    document.documentElement.classList.remove(PLACING_CLASS)
     timers.forEach(clearTimeout)
     cancelAnimationFrame(frame)
     for (const input of INPUTS) removeEventListener(input, stopRestoring, true)
@@ -139,6 +149,7 @@ export function keepPlace(): () => void {
   }
 
   if (restoring) {
+    document.documentElement.classList.add(PLACING_CLASS)
     // Whatever the reader does with the page says where they want to be.
     for (const input of INPUTS) addEventListener(input, stopRestoring, { capture: true, passive: true })
     attempt()

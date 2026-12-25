@@ -51,4 +51,8 @@
   .grid.rows > :global(*) {
     contain-intrinsic-size: auto 110px;
   }
+  /* While a list is put back after going back to it (see `place.ts`). */
+  :global(html.placing) .grid > :global(*) {
+    content-visibility: visible;
+  }
 </style>

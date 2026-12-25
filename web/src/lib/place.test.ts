@@ -164,11 +164,29 @@ describe('coming back', () => {
     expect(window.scrollY).toBe(480)
   })
 
+  test('draws every card while it puts the list back, and only then', () => {
+    notePlace({ opened: '#/g/777000002', top: 0 })
+    list([777000001, 777000002])
+    teardown = keepPlace()
+    expect(document.documentElement).toHaveClass('placing')
+    vi.advanceTimersByTime(3100)
+    expect(document.documentElement).not.toHaveClass('placing')
+  })
+
+  test('stops drawing them all as soon as the reader moves the page', () => {
+    notePlace({ opened: '#/g/777000002', top: 0 })
+    list([777000001, 777000002])
+    teardown = keepPlace()
+    dispatchEvent(new Event('wheel'))
+    expect(document.documentElement).not.toHaveClass('placing')
+  })
+
   test('a new entry is not scrolled at all', () => {
     list([777000001])
     teardown = keepPlace()
     vi.advanceTimersByTime(3000)
     expect(scrollTo).not.toHaveBeenCalled()
     expect(scrollBy).not.toHaveBeenCalled()
+    expect(document.documentElement).not.toHaveClass('placing')
   })
 })
