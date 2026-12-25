@@ -2690,7 +2690,11 @@ async fn a_work_read_without_the_dialogue_index_is_kept_out_at_the_next_start() 
 }
 
 /// A mark the dialogue index failed to write is owed in the library, so the
-/// next open writes it.
+/// next open writes it; until then the session refuses background-only
+/// exports, which could still hold the work. A full export is not refused
+/// for it; here it fails all the same, because redb refuses every write
+/// after an I/O error until the file is opened again, and an export records
+/// what it writes before writing it.
 #[tokio::test]
 async fn a_mark_the_index_failed_to_write_is_owed_to_the_next_start() {
     const READ: i32 = 777_000_913;
@@ -2700,17 +2704,30 @@ async fn a_mark_the_index_failed_to_write_is_owed_to_the_next_start() {
     let disk =
         FillingDisk { inner: redb::backends::InMemoryBackend::new(), full: Arc::clone(&full) };
     let store = Arc::new(DialogueStore::open_on("filling.redb", disk).unwrap());
-    full.store(true, std::sync::atomic::Ordering::SeqCst);
+    store.enqueue(&[READ], Priority::Background).unwrap();
+    finish_sweeping(&store, READ);
     let library = tsuburu_store::Store::open(&library_path).unwrap();
     let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
-    let state =
-        AppState::full(fetcher, Config::default(), Some(library), None).with_dialogue(store);
+    let state = AppState::full(fetcher, Config::default(), Some(library), None)
+        .with_dialogue(store)
+        .with_shards_dir(dir.path().join("shards"));
     let app = router(Arc::new(state), Reach::ThisMachine);
+    full.store(true, std::sync::atomic::Ordering::SeqCst);
 
     let (status, _) =
-        call(app, "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0))).await;
+        call(app.clone(), "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0))).await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    full.store(false, std::sync::atomic::Ordering::SeqCst);
+    let background_only = serde_json::json!({ "background_only": true });
+    let (status, refused) =
+        call(app.clone(), "POST", "/api/dialogue/export", Some(background_only)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(refused["code"], "history_unread", "{refused}");
+    let everything = serde_json::json!({ "background_only": false });
+    let (status, failed) = call(app, "POST", "/api/dialogue/export", Some(everything)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{failed}");
+    assert_eq!(failed["code"], "index_storage", "{failed}");
     let library = tsuburu_store::Store::open(&library_path).unwrap();
     assert_eq!(library.reading_marks_owed().unwrap(), [READ]);
 }

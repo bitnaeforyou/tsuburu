@@ -13,7 +13,7 @@
 use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -121,7 +121,7 @@ pub enum DialogueError {
     /// A background-only export asked for while works the reader read could
     /// not be kept out of it: the reading history, or the list of works read
     /// while no mark could be written, could not be read when the store was
-    /// opened.
+    /// opened, or a work read since could not be marked.
     #[error(
         "the reading history could not be read, so a background-only export could hold works \
          you read and is refused; start tsuburu again, or check that the reading history file \
@@ -817,9 +817,10 @@ pub struct DialogueStore {
     answers: Mutex<Vec<Answer>>,
     /// Set when this open was given a reading history it could not read and
     /// the history was never reconciled, or could not tell which works are
-    /// owed a mark ([`ReadingHistory::unmarked`]): works the reader read may
-    /// still pass as background-only, so such an export is refused.
-    history_unread: bool,
+    /// owed a mark ([`ReadingHistory::unmarked`]), or when a work read since
+    /// is owed one ([`Self::owe_mark`]): works the reader read may still pass
+    /// as background-only, so such an export is refused.
+    history_unread: AtomicBool,
 }
 
 /// Opens the database file, creating it readable and writable by its owner
@@ -976,18 +977,26 @@ impl DialogueStore {
             keys: RwLock::new(None),
             tallied: RwLock::new(None),
             answers: Mutex::new(Vec::new()),
-            history_unread: false,
+            history_unread: AtomicBool::new(false),
         };
-        store.history_unread = store.init_schema(history)?;
+        *store.history_unread.get_mut() = store.init_schema(history)?;
         Ok(store)
+    }
+
+    /// Refuses background-only exports for the rest of this open, because a
+    /// work the reader read could not be marked and is owed a mark the next
+    /// open writes.
+    pub fn owe_mark(&self) {
+        self.history_unread.store(true, Ordering::SeqCst);
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Returns whether the history given could not be read and is still not
-    /// reconciled.
+    /// Returns whether background-only exports must be refused: the history
+    /// given could not be read and is still not reconciled, or the works
+    /// owed a mark could not be read.
     fn init_schema(&self, history: Option<ReadingHistory>) -> Result<bool, DialogueError> {
         let tx = begin_write(&self.db)?;
         let (repaired, reconciled) = {
@@ -1967,15 +1976,15 @@ impl DialogueStore {
     /// # Errors
     ///
     /// [`DialogueError::HistoryUnread`] for a `background_only` export when
-    /// the store was opened with a reading history it could not read, and
-    /// the database errors of a read.
+    /// the store was opened with a reading history it could not read, or a
+    /// work read since is owed a mark, and the database errors of a read.
     pub fn export_shards_with(
         &self,
         range_size: i32,
         background_only: bool,
         include_imported: bool,
     ) -> Result<Vec<Shard>, DialogueError> {
-        if background_only && self.history_unread {
+        if background_only && self.history_unread.load(Ordering::SeqCst) {
             return Err(DialogueError::HistoryUnread);
         }
         let range_size = range_size.max(1);
@@ -4307,6 +4316,20 @@ mod tests {
         assert_eq!(raw_jobs(&store), after, "the second open changed a record");
         assert_eq!(store.setting(READ_MARK_REPAIRED).unwrap().as_deref(), Some("1"));
         assert_eq!(store.setting(HISTORY_RECONCILED).unwrap().as_deref(), Some("2"));
+    }
+
+    /// A mark owed in this open refuses background-only exports until the
+    /// next open, which writes it; a full export still runs.
+    #[test]
+    fn an_owed_mark_refuses_background_only_exports_for_the_rest_of_the_open() {
+        let (store, _dir) = store();
+        store.export_shards(1000, true).unwrap();
+
+        store.owe_mark();
+
+        let refused = store.export_shards(1000, true).unwrap_err();
+        assert!(matches!(refused, DialogueError::HistoryUnread), "{refused}");
+        store.export_shards(1000, false).unwrap();
     }
 
     /// A history that could not be read reconciles nothing and leaves the key

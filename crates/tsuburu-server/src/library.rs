@@ -171,23 +171,26 @@ pub async fn record_progress(
 /// unknown source. A work with no record gets a text-less one carrying that
 /// mark, so a later sweep of it does not share it either. Where there is no
 /// dialogue index, or the mark could not be written, the library notes the
-/// work so the next open of the index marks it.
+/// work so the next open of the index marks it; until then this session
+/// refuses background-only exports.
 async fn keep_out_of_share(state: &AppState, id: i32) -> Result<(), ApiError> {
-    let Some(dialogue) = state.dialogue.as_ref().map(Arc::clone) else {
+    let Some(dialogue) = state.dialogue.as_ref() else {
         return Ok(store(state)?.owe_reading_mark(id)?);
     };
     let read_indexing = match state.grinder.as_ref() {
         Some(grinder) => grinder.settings().await.read_indexing,
         None => false,
     };
+    let marking = Arc::clone(dialogue);
     let marked = tokio::task::spawn_blocking(move || {
-        if read_indexing { dialogue.mark_read(id) } else { dialogue.mark_source_unknown(id) }
+        if read_indexing { marking.mark_read(id) } else { marking.mark_source_unknown(id) }
     })
     .await;
-    if !matches!(marked, Ok(Ok(_)))
-        && let Err(err) = store(state).and_then(|library| Ok(library.owe_reading_mark(id)?))
-    {
-        tracing::warn!(id, message = %err.message, "a read work's mark is neither written nor owed");
+    if !matches!(marked, Ok(Ok(_))) {
+        dialogue.owe_mark();
+        if let Err(err) = store(state).and_then(|library| Ok(library.owe_reading_mark(id)?)) {
+            tracing::warn!(id, message = %err.message, "a read work's mark is neither written nor owed");
+        }
     }
     marked.map_err(|err| ApiError {
         error: ErrorKind::Storage,
