@@ -335,10 +335,14 @@
       await api.forgetRead()
       forgetting = false
       if (cache) cache = { ...cache, items: [], total: 0, bytes: 0 }
+      // The delete removed every exported shard, so none is offered until the
+      // folder has been read again.
+      shards = null
     } catch (cause) {
       cacheError = cause
     } finally {
       await loadCache()
+      void reloadShards()
       cacheBusy = false
       await settleForgetAll()
     }
@@ -351,6 +355,17 @@
     await tick()
     if (document.activeElement && document.activeElement !== document.body) return
     ;(forgetCancelButton ?? forgetAllButton ?? cacheHeading)?.focus()
+  }
+
+  async function reloadShards() {
+    try {
+      const listing = await api.storedShards()
+      shards = listing.files.length ? listing : null
+    } catch {
+      // A folder that cannot be read offers no file, rather than names that
+      // may be gone.
+      shards = null
+    }
   }
 
   async function savePack() {
@@ -1057,6 +1072,7 @@
               </button>
             {/if}
           </div>
+          <p class="muted small">{t('dialogue.forgetTakesExports')}</p>
           <ul class="kept">
             {#each cache.items as item (item.id)}
               <li>
@@ -1116,6 +1132,7 @@
             {t('dialogue.importShards')}
           </label>
         </div>
+        <p class="muted small">{t('dialogue.exportReplaces')}</p>
         {#if exchangeResult}<p class="muted small">{exchangeResult}</p>{/if}
         {#if shards && shards.files.length}
           {@const names = shards.files.map((f) => f.name)}

@@ -431,6 +431,7 @@ export const en = {
   'dialogue.cacheEmpty': 'Nothing yet. Open a work and its pages will be read as you go.',
   'dialogue.cacheLoading': 'Reading what is kept…',
   'dialogue.forgetAll': 'Delete all of it',
+  'dialogue.forgetTakesExports': 'Deleting all of it also removes the shard files tsuburu exported. Other files in its shard folder are left as they are.',
   'dialogue.forget': 'Delete',
   'dialogue.forgetConfirm': 'Delete all {works} works kept here ({size})? This includes any text an earlier version recognised on this device.',
   'dialogue.forgetConfirm.one': 'Delete the {works} work kept here ({size})? This includes any text an earlier version recognised on this device.',
@@ -497,5 +498,6 @@ export const en = {
   'dialogue.exportSwept':
     'Only background-indexed galleries (keeps what you chose to read out of the file)',
   'dialogue.export': 'Export',
+  'dialogue.exportReplaces': 'Exporting replaces the shard files tsuburu exported before. Other files in its shard folder are never touched.',
   'dialogue.importShards': 'Import .tsd files',
 } as const

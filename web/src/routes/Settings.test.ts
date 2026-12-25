@@ -891,6 +891,31 @@ describe('deleting what reading kept', () => {
     }
   })
 
+  // The delete removes every shard file an export wrote, so offering one
+  // afterwards would hand over a file that is gone.
+  test('exported files are no longer offered once everything is deleted', async () => {
+    kept.works = works as never
+    shardFiles.names = ['a.tsd']
+    forgettingRead.mockClear()
+    forgettingRead.mockResolvedValueOnce(undefined)
+    try {
+      const screen = render(Settings)
+      await settle()
+      expect(screen.getByRole('link', { name: 'a.tsd' })).toBeInTheDocument()
+      expect(screen.getByText(t('dialogue.forgetTakesExports'))).toBeInTheDocument()
+      expect(screen.getByText(t('dialogue.exportReplaces'))).toBeInTheDocument()
+      shardFiles.names = []
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+      await settle()
+      expect(forgettingRead).toHaveBeenCalled()
+      expect(screen.queryByRole('link', { name: 'a.tsd' })).toBeNull()
+    } finally {
+      kept.works = null
+      shardFiles.names = []
+    }
+  })
+
   test('a list that was read and holds nothing says so', async () => {
     kept.works = { items: [], total: 0, bytes: 0, vectors: 0 }
     try {

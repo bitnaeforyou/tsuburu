@@ -430,6 +430,7 @@ export const ko: Messages = {
   'dialogue.cacheEmpty': '아직 없습니다. 작품을 열면 보는 대로 읽어둡니다.',
   'dialogue.cacheLoading': '담아둔 것을 읽는 중입니다…',
   'dialogue.forgetAll': '전부 지우기',
+  'dialogue.forgetTakesExports': '전부 지우면 tsuburu가 내보낸 샤드 파일도 함께 지웁니다. 샤드 폴더의 다른 파일은 그대로 둡니다.',
   'dialogue.forget': '지우기',
   'dialogue.forgetConfirm': '여기 담긴 {works}편({size})을 전부 지울까요? 이전 버전이 이 기기에서 읽어 둔 대사가 있다면 함께 지워집니다.',
   'dialogue.forgetConfirm.one': '여기 담긴 {works}편({size})을 전부 지울까요? 이전 버전이 이 기기에서 읽어 둔 대사가 있다면 함께 지워집니다.',
@@ -495,5 +496,6 @@ export const ko: Messages = {
     '인식된 텍스트는 작고 이미지는 큽니다. 이 컴퓨터가 읽어둔 것을 샤드 파일로 내보내 건네주거나, 남의 것을 가져올 수 있습니다. 파일은 이름에 든 해시로 검증합니다. 가져온 코퍼스의 텍스트는 절대 들어가지 않습니다 — 샤드는 이 기계가 읽은 것입니다.',
   'dialogue.exportSwept': '배경 색인으로 읽은 것만 (직접 고른 작품은 파일에서 뺍니다)',
   'dialogue.export': '내보내기',
+  'dialogue.exportReplaces': '내보내면 tsuburu가 전에 내보낸 샤드 파일을 새 파일로 바꿉니다. 샤드 폴더의 다른 파일은 건드리지 않습니다.',
   'dialogue.importShards': '.tsd 파일 가져오기',
 }

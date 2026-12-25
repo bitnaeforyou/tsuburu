@@ -24,6 +24,8 @@ use crate::grinder::{
 };
 use crate::state::AppState;
 
+mod exported;
+
 const MAX_RESULTS: usize = 100;
 /// The most works one hunt may queue for recognition.
 ///
@@ -357,6 +359,8 @@ pub struct ExportResponse {
     pub files: Vec<ShardFile>,
 }
 
+/// Writes the shards and removes the ones earlier exports wrote, so a full
+/// export made once is not handed over beside a later background-only one.
 pub async fn export(
     State(state): State<Arc<AppState>>,
     Json(body): Json<ExportBody>,
@@ -365,19 +369,26 @@ pub async fn export(
     let dir = shards_dir(&state)?.clone();
     std::fs::create_dir_all(&dir).map_err(|e| storage_error(&e))?;
 
-    let shards = tokio::task::spawn_blocking(move || {
-        store.export_shards(tsuburu_dialogue::SHARD_RANGE, body.background_only)
+    let into = dir.clone();
+    let files = tokio::task::spawn_blocking(move || -> Result<Vec<ShardFile>, ApiError> {
+        let shards = store.export_shards(tsuburu_dialogue::SHARD_RANGE, body.background_only)?;
+        let mut files = Vec::with_capacity(shards.len());
+        let mut listed = Vec::with_capacity(shards.len());
+        for shard in &shards {
+            let encoded = shard.encode().map_err(|e| storage_error(&e))?;
+            let name = shard.file_name(&encoded);
+            listed.push(ShardFile {
+                name: name.clone(),
+                bytes: encoded.len() as u64,
+                galleries: shard.entries.len(),
+            });
+            files.push((name, encoded));
+        }
+        exported::replace(&store, &into, &files).map_err(|e| storage_error(&e))?;
+        Ok(listed)
     })
     .await
     .map_err(|e| storage_error(&e))??;
-
-    let mut files = Vec::with_capacity(shards.len());
-    for shard in &shards {
-        let encoded = shard.encode().map_err(|e| storage_error(&e))?;
-        let name = shard.file_name(&encoded);
-        std::fs::write(dir.join(&name), &encoded).map_err(|e| storage_error(&e))?;
-        files.push(ShardFile { name, bytes: encoded.len() as u64, galleries: shard.entries.len() });
-    }
     Ok(Json(ExportResponse { directory: dir.display().to_string(), files }))
 }
 
@@ -993,14 +1004,22 @@ pub async fn forget(
     Ok(Json(serde_json::json!({ "removed": removed })))
 }
 
-/// Forgets everything reading produced.
+/// Forgets everything reading produced, and removes every shard file an
+/// export wrote, since any of them may hold it.
 pub async fn forget_read(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let store = Arc::clone(dialogue(&state)?);
-    let removed = tokio::task::spawn_blocking(move || store.forget_read())
-        .await
-        .map_err(|e| storage_error(&e))??;
+    let dir = state.shards_dir.clone();
+    let removed = tokio::task::spawn_blocking(move || -> Result<usize, ApiError> {
+        let removed = store.forget_read()?;
+        if let Some(dir) = dir {
+            exported::remove_all(&store, &dir).map_err(|e| storage_error(&e))?;
+        }
+        Ok(removed)
+    })
+    .await
+    .map_err(|e| storage_error(&e))??;
     Ok(Json(serde_json::json!({ "removed": removed })))
 }
 

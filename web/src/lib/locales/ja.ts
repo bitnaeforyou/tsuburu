@@ -430,6 +430,7 @@ export const ja: Messages = {
   'dialogue.cacheEmpty': 'まだありません。作品を開けば、見たそばから読み取ります。',
   'dialogue.cacheLoading': '置いてあるものを読み込んでいます…',
   'dialogue.forgetAll': 'すべて消す',
+  'dialogue.forgetTakesExports': 'すべて消すと、tsuburu が書き出したシャードファイルも消えます。シャードフォルダのほかのファイルはそのまま残ります。',
   'dialogue.forget': '消す',
   'dialogue.forgetConfirm': 'ここにある{works}件（{size}）をすべて消しますか？以前のバージョンがこの端末で読み取ったセリフがあれば、それも消えます。',
   'dialogue.forgetConfirm.one': 'ここにある{works}件（{size}）をすべて消しますか？以前のバージョンがこの端末で読み取ったセリフがあれば、それも消えます。',
@@ -495,5 +496,6 @@ export const ja: Messages = {
     '認識したテキストは小さく、画像は大きい。このコンピュータが読んだぶんをシャードファイルに書き出して渡したり、他人のものを取り込んだりできます。ファイルは名前に入ったハッシュで検証します。取り込んだコーパスのテキストは決して含まれません — シャードはこの機械が読んだものです。',
   'dialogue.exportSwept': '背景の索引で読んだものだけ（自分で選んだ作品はファイルから除く）',
   'dialogue.export': '書き出す',
+  'dialogue.exportReplaces': '書き出すと、tsuburu が前に書き出したシャードファイルは新しいものに置き換わります。シャードフォルダのほかのファイルには触れません。',
   'dialogue.importShards': '.tsd ファイルを取り込む',
 }

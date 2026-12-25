@@ -345,6 +345,162 @@ async fn shards_round_trip_between_two_machines_through_the_api() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
+/// The file names in `dir`, sorted.
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// A machine with one swept work (10) and one hunted work (20), and an app
+/// over it that exports into `shards`.
+fn exporting(dir: &tempfile::TempDir) -> (Arc<Grinder>, std::path::PathBuf) {
+    let g = grinder(dir, MockOcr::default());
+    g.store().enqueue(&[10], Priority::Background).unwrap();
+    g.store().enqueue(&[20], Priority::Hunt).unwrap();
+    for (id, line) in [(10, "배경에서 읽은 대사"), (20, "직접 고른 작품")] {
+        g.store()
+            .complete(id, &[tsuburu_dialogue::PageText { page: 0, lines: vec![line.into()] }])
+            .unwrap();
+    }
+    (g, dir.path().join("shards"))
+}
+
+async fn export_into(
+    g: &Arc<Grinder>,
+    shards: &std::path::Path,
+    background_only: bool,
+) -> Vec<String> {
+    let (status, body) = call(
+        app_with_shards(Some(Arc::clone(g)), Some(shards.to_path_buf())),
+        "POST",
+        "/api/dialogue/export",
+        Some(serde_json::json!({ "background_only": background_only })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().into()).collect()
+}
+
+async fn listed_shards(g: &Arc<Grinder>, shards: &std::path::Path) -> Vec<String> {
+    let (status, body) = call(
+        app_with_shards(Some(Arc::clone(g)), Some(shards.to_path_buf())),
+        "GET",
+        "/api/dialogue/shards",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().into()).collect()
+}
+
+/// A full export made once used to stay in the shard folder beside a later
+/// background-only one, where it could be handed over with it. An export now
+/// replaces the files tsuburu exported before, and "Delete all of it" removes
+/// every one.
+#[tokio::test]
+async fn an_export_replaces_the_shards_tsuburu_exported_before_and_the_delete_removes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (g, shards) = exporting(&dir);
+
+    let full = export_into(&g, &shards, false).await;
+    let swept = export_into(&g, &shards, true).await;
+
+    assert_ne!(full, swept, "the two exports hold the same works");
+    assert_eq!(listed_shards(&g, &shards).await, swept);
+    assert_eq!(names_in(&shards), swept);
+
+    let (status, _) = call(
+        app_with_shards(Some(Arc::clone(&g)), Some(shards.clone())),
+        "DELETE",
+        "/api/dialogue/stored",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(names_in(&shards).is_empty(), "left behind: {:?}", names_in(&shards));
+    assert!(listed_shards(&g, &shards).await.is_empty());
+}
+
+/// Only the files tsuburu wrote there, as it wrote them, are ever removed:
+/// the reader's own file, a file named like a shard that is not one, a real
+/// shard copied in from elsewhere, and an exported file the reader has since
+/// replaced all survive an export and the delete, byte for byte.
+#[tokio::test]
+async fn nothing_but_what_tsuburu_exported_is_removed_from_the_shard_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (g, shards) = exporting(&dir);
+    let replaced = export_into(&g, &shards, false).await.remove(0);
+    std::fs::write(shards.join(&replaced), b"the reader's own bytes").unwrap();
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = grinder(&elsewhere, MockOcr::default());
+    other.store().enqueue(&[30], Priority::Background).unwrap();
+    other
+        .store()
+        .complete(30, &[tsuburu_dialogue::PageText { page: 0, lines: vec!["남의 것".into()] }])
+        .unwrap();
+    let copied = export_into(&other, &elsewhere.path().join("shards"), false).await.remove(0);
+    std::fs::copy(elsewhere.path().join("shards").join(&copied), shards.join(&copied)).unwrap();
+    let foreign = "notes.txt";
+    let look_alike = "dialogue-0-99999-0123456789abcdef.tsd";
+    std::fs::write(shards.join(foreign), b"mine").unwrap();
+    std::fs::write(shards.join(look_alike), b"not a shard").unwrap();
+    let before: Vec<(String, Vec<u8>)> = names_in(&shards)
+        .into_iter()
+        .map(|name| {
+            let bytes = std::fs::read(shards.join(&name)).unwrap();
+            (name, bytes)
+        })
+        .collect();
+
+    export_into(&g, &shards, true).await;
+    let (status, _) = call(
+        app_with_shards(Some(Arc::clone(&g)), Some(shards.clone())),
+        "DELETE",
+        "/api/dialogue/stored",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for (name, bytes) in &before {
+        let now = std::fs::read(shards.join(name));
+        assert_eq!(now.ok().as_ref(), Some(bytes), "{name} was removed or changed");
+    }
+    assert_eq!(names_in(&shards).len(), before.len(), "{:?}", names_in(&shards));
+}
+
+/// Earlier versions exported without keeping a record, so the first export
+/// after the upgrade takes every file there that reads as a shard under its
+/// own name as theirs, and still leaves everything else.
+#[tokio::test]
+async fn the_first_export_removes_what_earlier_versions_exported_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let (g, shards) = exporting(&dir);
+    // Written by another store, so this one holds no record of it.
+    let earlier = tempfile::tempdir().unwrap();
+    let (before, _) = exporting(&earlier);
+    let old = export_into(&before, &earlier.path().join("shards"), false).await.remove(0);
+    std::fs::create_dir_all(&shards).unwrap();
+    std::fs::copy(earlier.path().join("shards").join(&old), shards.join(&old)).unwrap();
+    let look_alike = "dialogue-0-99999-0123456789abcdef.tsd";
+    std::fs::write(shards.join("notes.txt"), b"mine").unwrap();
+    std::fs::write(shards.join(look_alike), b"not a shard").unwrap();
+
+    let swept = export_into(&g, &shards, true).await;
+
+    let mut expected = vec![look_alike.to_string(), "notes.txt".to_string()];
+    expected.extend(swept);
+    expected.sort_unstable();
+    assert_eq!(names_in(&shards), expected);
+    assert_eq!(std::fs::read(shards.join("notes.txt")).unwrap(), b"mine");
+    assert_eq!(std::fs::read(shards.join(look_alike)).unwrap(), b"not a shard");
+}
+
 #[tokio::test]
 async fn shard_download_rejects_names_that_are_not_shards() {
     let dir = tempfile::tempdir().unwrap();
