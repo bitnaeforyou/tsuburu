@@ -14,6 +14,7 @@ vi.mock('./library.svelte', () => ({
   downloaded: { of: () => null, load: async () => {} },
 }))
 vi.mock('./cards.svelte', () => ({
+  peek: () => null,
   card: async (id: number) => ({
     id,
     title: 'placeholder',

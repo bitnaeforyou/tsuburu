@@ -57,6 +57,7 @@ vi.mock('./library.svelte', () => ({
   downloaded: { of: () => null, load: async () => {}, note: () => {}, forget: () => {} },
 }))
 vi.mock('./cards.svelte', () => ({
+  peek: () => null,
   card: async (id: number) => {
     const work = caseOf(id)
     if (!work && id !== UNTITLED) throw new Error('not listed')

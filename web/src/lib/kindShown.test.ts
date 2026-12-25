@@ -10,6 +10,7 @@ import { defaultSearch } from './router'
 import type { Card } from './api'
 
 vi.mock('./cards.svelte', () => ({
+  peek: () => null,
   card: async (id: number): Promise<Card> => ({
     id,
     title: 'A work',
