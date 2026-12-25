@@ -228,6 +228,7 @@ make_shard() {
 A="$(make_shard 0 'shard a')"
 B="$(make_shard 1 'shard b')"
 C="$(make_shard 2 'shard c')"
+D="$(make_shard 3 'shard d')"
 
 # A fresh release holding the named shards, and nothing else.
 release() {
@@ -419,17 +420,25 @@ case_run "new shard added, with an anchor, without --new-count: stops, names it,
   '[ "$(uploads)" -eq 0 ] && grep -q "^new: $C" "$root/out" && grep -q "run again with --new-count 1" "$root/out" && grep -q "Nothing was signed" "$root/out" && anchor_untouched' \
   sign
 : > "$STUB/calls.log"
-case_run "new shard added, with an anchor, wrong --new-count: stops, names it, anchor untouched" 1 \
-  '[ "$(uploads)" -eq 0 ] && grep -q "^new: $C" "$root/out" && grep -q "^--new-count 2, but the release holds 1 " "$root/out" && anchor_untouched' \
+case_run "new shard added, with an anchor, --new-count too high: stops, nothing unexpected, anchor untouched" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "^new: $C" "$root/out" && grep -q "^--new-count 2, but the release holds only 1 " "$root/out" && grep -q "nothing unexpected is there" "$root/out" && anchor_untouched' \
   sign --new-count 2
 : > "$STUB/calls.log"
-case_run "new shard added, with an anchor, --new-count 0: stops, anchor untouched" 1 \
-  '[ "$(uploads)" -eq 0 ] && grep -q "^new: $C" "$root/out" && grep -q "^--new-count 0, but the release holds 1 " "$root/out" && anchor_untouched' \
+case_run "new shard added, with an anchor, --new-count too low: stops, anchor untouched" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "^new: $C" "$root/out" && grep -q "^--new-count 0, but the release holds 1 " "$root/out" && grep -q "find out which one you did not expect" "$root/out" && anchor_untouched' \
   sign --new-count 0
 : > "$STUB/calls.log"
 case_run "--new-count that is not a number: stops before anything is fetched" 1 \
   'no_gh_calls && grep -q "^--new-count takes the number of new shard names" "$root/out"' \
   sign --new-count one
+: > "$STUB/calls.log"
+case_run "--new-count given twice: usage, nothing fetched" 1 \
+  'no_gh_calls && grep -q "^usage:" "$root/out"' \
+  sign --new-count 1 --new-count 1
+: > "$STUB/calls.log"
+case_run "--new-count outside sign: usage, nothing fetched" 1 \
+  'no_gh_calls && grep -q "^usage:" "$root/out"' \
+  "$tools/sign-corpus.sh" verify stub/corpus --new-count 1
 : > "$STUB/calls.log"
 case_run "new shard added, with an anchor: signs and updates the anchor" 0 \
   '[ "$(uploads)" -eq 1 ] && grep -q "^new: $C" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && anchor_is_release_list && prints_commit_steps' \
@@ -451,6 +460,11 @@ age_anchor
 : > "$STUB/calls.log"
 case_run "signing again after that: nothing to upload, anchor untouched" 0 \
   '[ "$(uploads)" -eq 0 ] && grep -q "nothing to upload" "$root/out" && anchor_untouched && anchor_is_release_list' sign
+# Repeating the same command keeps --new-count 1, but the anchor now holds C.
+: > "$STUB/calls.log"
+case_run "the same --new-count again after that: stops, says to sign again without --new-count" 1 \
+  '[ "$(uploads)" -eq 0 ] && ! grep -q "^new: " "$root/out" && grep -q "^--new-count 1, but the release holds only 0 " "$root/out" && grep -q "sign again without --new-count" "$root/out" && anchor_untouched && anchor_is_release_list' \
+  sign --new-count 1
 
 # The upload itself fails: nothing reaches the release, or only the first
 # file, or both do and gh still exits 1. The anchor is written only after an
@@ -571,6 +585,16 @@ anchor_release_list
 case_run "--replace naming a shard the previous list never held: stops" 1 \
   '[ "$(uploads)" -eq 0 ] && grep -q "^--replace $C: the signed list does not hold" "$root/out"' \
   sign --replace "$C"
+
+# Shard names carry the content hash, so a re-sharded file is a withdrawn name
+# and a new one: both flags in one run.
+release "$A" "$B" "$C"
+put_signed_list "$(expected_list "$A" "$B" "$D")
+"
+anchor_release_list
+case_run "--replace of a withdrawn name with --new-count 1 for its successor: signs" 0 \
+  '[ "$(uploads)" -eq 1 ] && grep -q "withdrawn on purpose: $D" "$root/out" && grep -q "^new: $C" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && release_list_verifies && anchor_is_release_list' \
+  sign --replace "$D" --new-count 1
 
 # The release lost its list; the anchor still records it.
 lost_release_list() {

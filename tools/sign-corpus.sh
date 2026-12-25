@@ -50,9 +50,9 @@
 # As soon as a new list is uploaded, sign writes it into tools/corpus and
 # prints the git commands that commit it, and then runs verify. So when that
 # verify fails or the run is cut short, the anchor and the release already
-# hold the same pair, and signing again without --replace finds nothing to
-# upload. When the list is unchanged and nothing is uploaded, tools/corpus is
-# left as it is.
+# hold the same pair, and signing again without --replace or --new-count
+# finds nothing to upload. When the list is unchanged and nothing is uploaded,
+# tools/corpus is left as it is.
 #
 # verify downloads the list and its signature, checks the signature with the
 # key the app checks with (PUBLISHER in crates/tsuburu-update/src/signed.rs,
@@ -552,8 +552,12 @@ sign() {
     if [ -z "$new_count" ] && [ "$added" -gt 0 ]; then
       die "the release holds $added shard name(s) the signed list does not, printed above as new; if each belongs there, run again with --new-count $added, otherwise remove it from the release. Nothing was signed."
     fi
-    [ -z "$new_count" ] || [ "$new_count" -eq "$added" ] \
-      || die "--new-count $new_count, but the release holds $added shard name(s) the signed list does not, printed above as new; find out which one you did not expect. Nothing was signed."
+    if [ -n "$new_count" ] && [ "$new_count" -lt "$added" ]; then
+      die "--new-count $new_count, but the release holds $added shard name(s) the signed list does not, printed above as new; find out which one you did not expect. Nothing was signed."
+    fi
+    if [ -n "$new_count" ] && [ "$new_count" -gt "$added" ]; then
+      die "--new-count $new_count, but the release holds only $added shard name(s) the signed list does not; nothing unexpected is there. Check the count, or whether an earlier run already uploaded and anchored them; then sign again without --new-count. Nothing was signed."
+    fi
   fi
 
   # --- sign, upload, and record the anchor ---
