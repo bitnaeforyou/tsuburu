@@ -175,7 +175,7 @@ jobs:
     env:
       # Temporary, until the app adopts the UIScene life cycle: the iOS SDK
       # in Xcode 27 requires UIScene and refused the 14.0 deployment target
-      # (now 15.5, not tried with Xcode 27), so the build needs Xcode 26. A fixed
+      # (now 16.0, not tried with Xcode 27), so the build needs Xcode 26. A fixed
       # version keeps an image update from changing the toolchain under a
       # tag; the image keeps every 26.x minor, and a patch release replaces
       # its minor behind this same path.

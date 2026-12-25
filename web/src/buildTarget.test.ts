@@ -20,10 +20,10 @@ import { expect, test } from 'vitest'
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..')
 const ROOT = join(WEB, '..')
 const ASSETS = join(WEB, 'dist', 'assets')
-/// The oldest iOS the shell runs on, as `project.yml` and `tauri.conf.json`
-/// state it and the build target names it.
-const IOS_FLOOR = '15.5'
-/// Safari 15.5 parses ES2021, and of ES2022 all but class static blocks
+/// The oldest iOS the shell runs on, as `project.yml`, `tauri.conf.json` and
+/// the Podfile state it and the build target names it.
+const IOS_FLOOR = '16.0'
+/// Safari 16.0 parses ES2021, and of ES2022 all but class static blocks
 /// (16.4). The build lowers to ES2020 while no Android WebView minimum is
 /// named, so the check holds the bundle to ES2021, which both parse.
 const OLDEST_EDITION = 2021
@@ -87,7 +87,7 @@ function* nodesOf(node: unknown): Generator<Record<string, unknown>> {
   for (const value of Object.values(record)) yield* nodesOf(value)
 }
 
-/// What in one file Safari 15.5 would refuse: regular expressions with
+/// What in one file Safari 16.0 would refuse: regular expressions with
 /// lookbehind or a newer flag, literal or built from a string.
 function refusedRegExps(ast: Node): string[] {
   const found: string[] = []
@@ -112,7 +112,7 @@ test('every built script parses as ES2021', () => {
   }
 })
 
-test('no built script holds a regular expression Safari 15.5 refuses', () => {
+test('no built script holds a regular expression Safari 16.0 refuses', () => {
   for (const { name, code } of bundles()) {
     const ast = parse(code, { ecmaVersion: 'latest', sourceType: 'module' })
     expect(refusedRegExps(ast), name).toEqual([])
@@ -155,12 +155,12 @@ function unprefixedUserSelects(css: string): string[] {
     .map((declaration) => declaration[0])
 }
 
-// Safari 15.5 honours only `-webkit-user-select`. The source writes the
+// Safari 16.0 honours only `-webkit-user-select`. The source writes the
 // standard property alone and the build adds the prefix for the Safari
 // target, so this holds the build to that.
-test('every built user-select carries the -webkit- form Safari 15.5 reads', () => {
+test('every built user-select carries the -webkit- form Safari 16.0 reads', () => {
   const sheets = builtAssets('.css')
-  expect(sheets.some(({ code }) => /user-select:/.test(code)), 'the built CSS has a user-select').toBe(true)
+  expect(sheets.some(({ code }) => /(?<![\w-])user-select:/.test(code)), 'the built CSS has a user-select').toBe(true)
   for (const { name, code } of sheets) {
     expect(unprefixedUserSelects(code), name).toEqual([])
   }

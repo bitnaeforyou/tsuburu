@@ -15,11 +15,11 @@ export default defineConfig({
     },
   },
   build: {
-    // The iOS shell runs from iOS 15.5 (`project.yml`, `tauri.conf.json`).
+    // The iOS shell runs from iOS 16.0 (`project.yml`, `tauri.conf.json`).
     // Safari names the stylesheet's floor as well, since `cssTarget` follows
     // this. `es2020` keeps the script at the edition it shipped at while no
     // Android WebView minimum is named.
-    target: ['es2020', 'safari15.5'],
+    target: ['es2020', 'safari16.0'],
     // 자산이 바이너리에 박히므로 파일 수를 줄인다.
     assetsInlineLimit: 8192,
   },

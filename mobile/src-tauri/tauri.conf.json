@@ -28,7 +28,7 @@
       "debugApplicationIdSuffix": ".debug"
     },
     "iOS": {
-      "minimumSystemVersion": "15.5"
+      "minimumSystemVersion": "16.0"
     }
   }
 }

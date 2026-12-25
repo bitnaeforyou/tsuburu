@@ -1,4 +1,4 @@
-/// The iOS shell runs from iOS 15.5, and WebKit has `color-mix()` only from
+/// The iOS shell runs from iOS 16.0, and WebKit has `color-mix()` only from
 /// iOS 16.2. A declaration it cannot parse is dropped and the one before it
 /// for the same property stays, so every `color-mix()` keeps such a
 /// fallback. One that reads a custom property is never dropped at parse
@@ -6,8 +6,11 @@
 /// the fallback, and the property falls back to its initial value. Those
 /// use the role's channel token instead, which gives the same colour. A
 /// custom property is never dropped at parse time either, so none may hold a
-/// `color-mix()`, and a style set in markup or from script has no such
-/// fallback to lean on, so `color-mix()` stays inside stylesheets.
+/// `color-mix()`. Only stylesheets are read declaration by declaration, so
+/// `color-mix()` stays inside them: a `style:` directive or a script sets
+/// one value per property, with no earlier declaration to fall back to, and
+/// a `style=` attribute, whose declarations would cascade the same way, is
+/// often built from interpolated values this scan cannot read.
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
@@ -30,8 +33,8 @@ function stylesheets(folder: string): string[] {
   return sourceFiles(folder, /\.(svelte|css)$/)
 }
 
-/// The CSS of a component's `<style>` blocks, or the whole of a `.css` file,
-/// without comments.
+/// The CSS of the `<style>` blocks of a component or `index.html`, or the
+/// whole of a `.css` file, without comments.
 function cssOf(path: string, source: string): string {
   const css = path.endsWith('.css')
     ? source
@@ -67,12 +70,12 @@ function unguardedMixes(css: string): string[] {
   return found
 }
 
-const sheets = stylesheets(SRC).map((path) => ({
+const sheets = [...stylesheets(SRC), ...(existsSync(INDEX_HTML) ? [INDEX_HTML] : [])].map((path) => ({
   file: relative(SRC, path),
   css: cssOf(path, readFileSync(path, 'utf8')),
 }))
 
-test('every color-mix() in web/src has a fallback WebKit before iOS 16.2 keeps', () => {
+test('every color-mix() in web/src and index.html has a fallback WebKit before iOS 16.2 keeps', () => {
   const mixes = sheets.filter(({ css }) => /color-mix\(/.test(css))
   expect(mixes.length, 'the scan reaches the busy buttons').toBeGreaterThan(0)
   expect(sheets.flatMap(({ file, css }) => unguardedMixes(css).map((problem) => `${file}: ${problem}`))).toEqual([])
@@ -97,7 +100,7 @@ function mixesOutsideStylesheets(source: string): boolean {
   return /color-mix\(/.test(source.replace(STYLE_BLOCK, ''))
 }
 
-test('no color-mix() sits in markup or script, where no fallback holds', () => {
+test('no color-mix() sits in markup or script, where the scan cannot check its fallback', () => {
   const files = [
     ...sourceFiles(SRC, /\.(svelte|ts)$/).filter((path) => !path.endsWith('.test.ts')),
     ...(existsSync(INDEX_HTML) ? [INDEX_HTML] : []),
@@ -107,13 +110,15 @@ test('no color-mix() sits in markup or script, where no fallback holds', () => {
   expect(mixed.map((path) => relative(SRC, path))).toEqual([])
 })
 
-test('the check flags a mix in a custom property, a style attribute or a style directive', () => {
+test('the check flags a mix in a custom property, a style attribute, a style directive or a page style block', () => {
   expect(unguardedMixes(':root { --tint: red; --tint: color-mix(in srgb, red 50%, blue); }')).toHaveLength(1)
   const attribute = '<div style="color: red; color: color-mix(in srgb, red 50%, blue)"></div>'
   expect(mixesOutsideStylesheets(attribute)).toBe(true)
   expect(mixesOutsideStylesheets('<div style:color={`color-mix(in srgb, red ${n}%, blue)`}></div>')).toBe(true)
   const styleBlock = '<div></div>\n<style>\n  a { color: red; color: color-mix(in srgb, red 50%, blue); }\n</style>'
   expect(mixesOutsideStylesheets(styleBlock)).toBe(false)
+  const page = '<head><style>a { color: color-mix(in srgb, red 50%, blue); }</style></head>'
+  expect(unguardedMixes(cssOf('index.html', page))).toHaveLength(1)
 })
 
 const APP_CSS = readFileSync(join(SRC, 'app.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')

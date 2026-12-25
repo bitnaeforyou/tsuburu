@@ -1,7 +1,7 @@
 # Uncomment the next line to define a global platform for your project
 
 target 'tsuburu-mobile_iOS' do
-platform :ios, '15.5'
+platform :ios, '16.0'
   # Pods for tsuburu-mobile_iOS
 end
 
