@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Signs the list of shards on a repository's `corpus` release, and checks it.
 #
-#   tools/sign-corpus.sh sign <owner/repo> [--first-signing] [--replace <shard name>]...
+#   tools/sign-corpus.sh sign <owner/repo> [--first-signing] [--replace <shard name>]... [--new-count <n>]
 #   tools/sign-corpus.sh verify <owner/repo>
 #   tools/sign-corpus.sh check-anchor [--require]
 #
@@ -36,7 +36,9 @@
 #
 # Every later signing must match the anchor: a shard name it lists must keep
 # its digest, and must still be there. A shard changed or withdrawn on purpose
-# is named with --replace, once for each; new shards need nothing. When the
+# is named with --replace, once for each. Shard names the anchor does not hold
+# are printed as "new: <name>", and sign stops unless --new-count gives their
+# number, so a shard nobody meant to add is not signed unseen. When the
 # release carries a list that verifies, it must be the anchor byte for byte,
 # or sign stops before any shard is downloaded. When the release has lost its
 # list, or holds one that does not verify, sign holds the new list to the
@@ -95,7 +97,7 @@ die() {
 }
 
 usage() {
-  die "usage: sign-corpus.sh sign <owner/repo> [--first-signing] [--replace <shard name>]...
+  die "usage: sign-corpus.sh sign <owner/repo> [--first-signing] [--replace <shard name>]... [--new-count <n>]
        sign-corpus.sh verify <owner/repo>
        sign-corpus.sh check-anchor [--require]"
 }
@@ -540,10 +542,18 @@ sign() {
       { [ -n "$digest" ] && [ "$(listed_digest "$work/$SUMS" "$name")" != "$digest" ]; } \
         || die "--replace $name: the signed list does not hold $name with another digest than the release does; if an earlier run already uploaded this change, sign again without --replace."
     done <<< "$replace"
+    local added=0
     while IFS= read -r line; do
       name="${line:66}"
-      [ -n "$(listed_digest "$previous" "$name")" ] || echo "new: $name"
+      [ -z "$(listed_digest "$previous" "$name")" ] || continue
+      echo "new: $name"
+      added=$((added + 1))
     done < "$work/$SUMS"
+    if [ -z "$new_count" ] && [ "$added" -gt 0 ]; then
+      die "the release holds $added shard name(s) the signed list does not, printed above as new; if each belongs there, run again with --new-count $added, otherwise remove it from the release. Nothing was signed."
+    fi
+    [ -z "$new_count" ] || [ "$new_count" -eq "$added" ] \
+      || die "--new-count $new_count, but the release holds $added shard name(s) the signed list does not, printed above as new; find out which one you did not expect. Nothing was signed."
   fi
 
   # --- sign, upload, and record the anchor ---
@@ -603,6 +613,7 @@ main() {
     *) usage ;;
   esac
   replace=
+  new_count=
   first_signing=0
   require_anchor=0
   while [ $# -gt 0 ]; do
@@ -624,11 +635,20 @@ main() {
 }$2"
         shift 2
         ;;
+      --new-count)
+        [ $# -ge 2 ] || usage
+        [ "$action" = sign ] && [ -z "$new_count" ] || usage
+        [[ "$2" =~ ^(0|[1-9][0-9]{0,5})$ ]] || die "--new-count takes the number of new shard names, not $(printf '%q' "$2")."
+        new_count="$2"
+        shift 2
+        ;;
       *) usage ;;
     esac
   done
   [ "$first_signing" -eq 0 ] || [ -z "$replace" ] \
     || die "--replace compares with a signed list, and --first-signing is for a release without one; use one or the other."
+  [ "$first_signing" -eq 0 ] || [ -z "$new_count" ] \
+    || die "--new-count compares with a signed list, and --first-signing is for a release without one; use one or the other."
   keys="${TSUBURU_SIGNING_DIR:-$HOME/.tsuburu-signing}"
   umask 077
   work="$(mktemp -d)"

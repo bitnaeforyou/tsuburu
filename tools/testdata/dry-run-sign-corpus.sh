@@ -412,10 +412,28 @@ case_run "anchor and release list match, shards unchanged: no upload, anchor unt
   '[ "$(uploads)" -eq 0 ] && grep -q "nothing to upload" "$root/out" && anchor_untouched && ! prints_commit_steps' sign
 
 cp "$root/fixtures/$C" "$STUB/assets/$C"
+# A new name is printed and must be counted with --new-count, so a shard
+# nobody meant to add is not signed unseen.
+: > "$STUB/calls.log"
+case_run "new shard added, with an anchor, without --new-count: stops, names it, anchor untouched" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "^new: $C" "$root/out" && grep -q "run again with --new-count 1" "$root/out" && grep -q "Nothing was signed" "$root/out" && anchor_untouched' \
+  sign
+: > "$STUB/calls.log"
+case_run "new shard added, with an anchor, wrong --new-count: stops, names it, anchor untouched" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "^new: $C" "$root/out" && grep -q "^--new-count 2, but the release holds 1 " "$root/out" && anchor_untouched' \
+  sign --new-count 2
+: > "$STUB/calls.log"
+case_run "new shard added, with an anchor, --new-count 0: stops, anchor untouched" 1 \
+  '[ "$(uploads)" -eq 0 ] && grep -q "^new: $C" "$root/out" && grep -q "^--new-count 0, but the release holds 1 " "$root/out" && anchor_untouched' \
+  sign --new-count 0
+: > "$STUB/calls.log"
+case_run "--new-count that is not a number: stops before anything is fetched" 1 \
+  'no_gh_calls && grep -q "^--new-count takes the number of new shard names" "$root/out"' \
+  sign --new-count one
 : > "$STUB/calls.log"
 case_run "new shard added, with an anchor: signs and updates the anchor" 0 \
   '[ "$(uploads)" -eq 1 ] && grep -q "^new: $C" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && anchor_is_release_list && prints_commit_steps' \
-  sign
+  sign --new-count 1
 
 # The upload goes through and the check after it fails: the anchor already
 # records the uploaded pair, so the next signing has nothing to upload.
@@ -427,7 +445,7 @@ cp "$root/fixtures/$C" "$STUB/assets/$C"
 echo 2 > "$STUB/fail-pages-from"
 case_run "upload succeeds, the check after it fails: the anchor records the uploaded list" 1 \
   '[ "$(uploads)" -eq 1 ] && grep -q "the listing broke off" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && anchor_is_release_list && prints_commit_steps' \
-  sign
+  sign --new-count 1
 rm "$STUB/fail-pages-from"
 age_anchor
 : > "$STUB/calls.log"
@@ -463,17 +481,17 @@ for fail in none first; do
   echo "$fail" > "$STUB/fail-upload"
   case_run "later signing, upload fails ($fail uploaded): stops, anchor untouched" 1 \
     '[ "$(uploads)" -eq 1 ] && grep -q "stub gh: the upload failed" "$root/out" && anchor_untouched && [ "$(cat "$anchor/SHA256SUMS")" = "$(expected_list "$A" "$B")" ] && ! grep -q "wrote the signed list" "$root/out"' \
-    sign
+    sign --new-count 1
   rm "$STUB/fail-upload"
   case_run "later signing again after that ($fail uploaded): signs and updates the anchor" 0 \
     '[ "$(uploads)" -eq 2 ] && grep -q "^new: $C" "$root/out" && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && release_list_verifies && anchor_is_release_list && prints_commit_steps' \
-    sign
+    sign --new-count 1
 done
 added_shard
 echo after > "$STUB/fail-upload"
 case_run "upload lands but gh exits 1: stops, anchor untouched" 1 \
   '[ "$(uploads)" -eq 1 ] && grep -q "stub gh: the upload failed" "$root/out" && anchor_untouched && [ "$(cat "$STUB/assets/SHA256SUMS")" = "$(expected_list "$A" "$B" "$C")" ] && release_list_verifies' \
-  sign
+  sign --new-count 1
 rm "$STUB/fail-upload"
 : > "$STUB/calls.log"
 case_run "signing again after that: stops at disagree with the adoption steps" 1 \
@@ -738,6 +756,9 @@ release "$A" "$B"
 case_run "--first-signing with --replace: stops before anything is fetched" 1 \
   '[ ! -s "$STUB/calls.log" ] && grep -q "use one or the other" "$root/out"' \
   sign --first-signing --replace "$A"
+case_run "--first-signing with --new-count: stops before anything is fetched" 1 \
+  '[ ! -s "$STUB/calls.log" ] && grep -q "^--new-count compares with a signed list" "$root/out"' \
+  sign --first-signing --new-count 1
 
 # releases.pub is not the key the app (here: the test key) checks with.
 openssl genpkey -algorithm ed25519 -out "$root/other.key" 2> /dev/null
