@@ -51,14 +51,15 @@ const OTHER_HASH = 'c'.repeat(64)
  * With `writable`, the real probe sits beside the copy: the freshly written
  * check file is writable for its owner and for root, so the refusal runs the
  * real probe on the path the guard passes, whatever the uid. Otherwise a stub
- * answers read-only (root can write a mode-444 file), and throws for any other
- * path, so a guard that probes the wrong file fails here. Contexts must be
+ * answers read-only (root can write a mode-444 file), and throws for anything
+ * but a `URL` of the check file, so a guard that probes the wrong file, or
+ * passes a plain path, fails here. Contexts must be
  * guarded and opened with the same copy.
  */
 const temporaryCheckouts = []
 const READ_ONLY_PROBE = `export function canWrite(file) {
-  const path = typeof file === 'string' ? file : file.pathname
-  if (!path.endsWith('/.agent-data/check-gallery.txt')) throw new Error('probed ' + path)
+  if (!(file instanceof URL)) throw new Error('probed something that is not a URL: ' + file)
+  if (!file.pathname.endsWith('/.agent-data/check-gallery.txt')) throw new Error('probed ' + file.pathname)
   return false
 }
 `
@@ -726,6 +727,21 @@ test('refuses a check file this process can write, without quoting it', async ()
   await checked.guardContext(fakeContext(), { serverUrl: SERVER, allow: ['content'], galleryId: GALLERY })
   // Without the content pass the file is never read, so a writable one does not matter.
   await writable.guardContext(fakeContext(), { serverUrl: SERVER })
+})
+
+test('the read-only stub answers only for the URL the guard passes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tsuburu-stub-'))
+  temporaryCheckouts.push(root)
+  const stub = join(root, 'check-file-access.mjs')
+  writeFileSync(stub, READ_ONLY_PROBE)
+  const { canWrite: stubCanWrite } = await import(pathToFileURL(stub).href)
+  const file = join(root, '.agent-data', 'check-gallery.txt')
+  assert.equal(stubCanWrite(pathToFileURL(file)), false)
+  // A plain path works in a temporary folder but not in a checkout whose path
+  // needs percent-encoding, so the stub refuses it rather than hide that edit.
+  assert.throws(() => stubCanWrite(file), /not a URL/)
+  assert.throws(() => stubCanWrite(pathToFileURL(file).pathname), /not a URL/)
+  assert.throws(() => stubCanWrite(pathToFileURL(join(root, 'check-gallery.txt'))), /probed/)
 })
 
 test('the real writability probe answers what this process can do', () => {

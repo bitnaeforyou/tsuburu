@@ -1,9 +1,10 @@
 /**
  * The writability probe the guard runs on `.agent-data/check-gallery.txt`.
  *
- * A module of its own so `guard.test.mjs` can put a stub beside its temporary
- * copy of `guard.mjs` and test the refusal for any uid; the guard in a real
- * checkout always imports this file.
+ * A module of its own so `guard.test.mjs` can put a read-only stub beside its
+ * temporary copy of `guard.mjs`, so the accepting content tests pass for any
+ * uid; the refusal test uses this file. The guard in a real checkout always
+ * imports this file.
  */
 
 import { accessSync, constants as fsConstants } from 'node:fs'
