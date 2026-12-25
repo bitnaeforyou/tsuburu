@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Writes the tree the public mirror gets: HEAD of this checkout as
-# `git archive` gives it, minus every path .github/mirror-hidden-paths names.
+# `git archive` gives it, minus every path .github/mirror-hidden-paths names
+# and the folders that leaves empty.
 # Tests run on the mirror against that tree, so a test that reads a hidden
 # path passes here and fails only there; run them on this tree once before
 # pushing main.
@@ -28,8 +29,9 @@ if [ -e "$out" ] || [ -L "$out" ]; then
 else
   mkdir -p -- "$out"
 fi
+out="$(CDPATH= cd -- "$out" && pwd)"
 
-git -C "$root" archive --format=tar HEAD | tar -x -C "$out"
+git -C "$root" archive --format=tar HEAD | tar -x -f - -C "$out"
 
 [ -f "$out/$list" ] || { echo "HEAD has no $list" >&2; exit 1; }
 hidden=()
@@ -38,7 +40,8 @@ while IFS= read -r line || [ -n "$line" ]; do
     '' | '#'*) continue ;;
     # The removal below runs inside <out-dir>; a line that could climb out of
     # it, or that the Mirror workflow refuses, stops here.
-    /* | ./* | *//* | *'/./'* | ../* | *'/../'* | */.. | */. | . | .. | *$'\r'* | *[[:space:]] | [[:space:]]*)
+    glob:* | regex:* | literal:* | *'==>'* | /* | ./* | *//* | *'/./'* | ../* | *'/../'* | */.. | */. | . | .. | \
+      *$'\r'* | *[[:space:]] | [[:space:]]*)
       echo "$list: refused line: $(printf '%q' "$line")" >&2
       exit 1
       ;;
@@ -50,4 +53,7 @@ done < "$out/$list"
 for path in "${hidden[@]}"; do
   rm -rf -- "${out:?}/$path"
 done
+# git keeps no empty folders, so a folder whose every path is hidden is not on
+# the mirror either; `git archive` wrote none, so every empty one is such a folder.
+find "$out" -depth -mindepth 1 -type d -empty -delete
 echo "wrote HEAD $(git -C "$root" rev-parse --short HEAD) without ${#hidden[@]} hidden paths to $out"

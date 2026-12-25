@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests tools/mirror-tree.sh: on a scratch repository that holds every kind of
-# hidden path, and on this checkout's HEAD, the listed paths are gone and
-# every other tracked file is there; a target that is not empty is refused.
+# hidden path, and on this checkout's HEAD, the listed paths and the folders
+# they leave empty are gone and every other tracked file is there; a target
+# that is not empty and a line the Mirror workflow refuses are refused.
 #
 #   tools/testdata/test-mirror-tree.sh
 #
@@ -59,24 +60,38 @@ check_tree() {
 
 scratch="$root/scratch"
 mkdir -p "$scratch/tools" "$scratch/.github" "$scratch/.claude" "$scratch/docs/plans" \
-  "$scratch/docs/superpowers/plans" "$scratch/docs/superpowers-kept" "$scratch/docs/images" "$scratch/web/src"
+  "$scratch/docs/superpowers/plans" "$scratch/docs/superpowers-kept" "$scratch/docs/images" \
+  "$scratch/drafts/old" "$scratch/web/src"
 cp "$checkout/tools/mirror-tree.sh" "$scratch/tools/mirror-tree.sh"
 for file in CLAUDE.md CLAUDE.md.kept .claude/settings.json docs/plans/a.md docs/superpowers/plans/b.md \
-  docs/superpowers-kept/c.md docs/images/d.txt paseo.json web/src/e.ts README.md; do
+  docs/superpowers-kept/c.md docs/images/d.txt drafts/old/g.md drafts/h.md paseo.json web/src/e.ts README.md; do
   echo "$file" > "$scratch/$file"
 done
 # A folder listed without its slash goes whole, as in the Mirror workflow.
-printf '# the paths\n\n%s\n' CLAUDE.md .claude/ docs/plans docs/superpowers/ > "$scratch/.github/mirror-hidden-paths"
-printf 'paseo.json' >> "$scratch/.github/mirror-hidden-paths"
+# docs/images/ is not on the real list and paseo.json is left off this one,
+# so a script holding its own copy of the real list fails. Every path under
+# drafts/ is listed, so drafts/ itself must go too. The last line has no
+# newline.
+base_list="$(printf '# the paths\n\n%s\n' CLAUDE.md .claude/ docs/plans docs/superpowers/ drafts/old/ drafts/h.md)"
+printf '%s\n%s' "$base_list" docs/images/ > "$scratch/.github/mirror-hidden-paths"
 scratch_git -c init.defaultBranch=main init -q
 scratch_git add -A
 scratch_git commit -q -m "chore: scratch"
 
 "$scratch/tools/mirror-tree.sh" "$root/scratch-out" > /dev/null
 check_tree "$scratch" "$root/scratch-out" "scratch repository: hidden paths gone, the rest there"
-for kept in CLAUDE.md.kept docs/superpowers-kept/c.md docs/images/d.txt web/src/e.ts README.md .github/mirror-hidden-paths; do
+for kept in CLAUDE.md.kept docs/superpowers-kept/c.md paseo.json web/src/e.ts README.md .github/mirror-hidden-paths; do
   [ -f "$root/scratch-out/$kept" ] || fail "scratch repository: $kept kept"
 done
+if [ ! -e "$root/scratch-out/drafts" ] && [ -z "$(find "$root/scratch-out" -type d -empty)" ]; then
+  pass "a folder left empty is gone"
+else
+  fail "a folder left empty is gone"
+fi
+
+mkdir "$root/elsewhere"
+(cd "$root/elsewhere" && "$scratch/tools/mirror-tree.sh" relative-out > /dev/null)
+check_tree "$scratch" "$root/elsewhere/relative-out" "a relative target from another folder"
 
 # Uncommitted changes are not HEAD and stay out.
 echo uncommitted > "$scratch/web/src/f.ts"
@@ -104,15 +119,20 @@ else
   pass "a file as target is refused"
 fi
 
-printf 'docs/../tools/\n' >> "$scratch/.github/mirror-hidden-paths"
-scratch_git commit -q -am "chore: a climbing line"
-if "$scratch/tools/mirror-tree.sh" "$root/climb" 2> "$root/err"; then
-  fail "a line that climbs out is refused"
-elif grep -q "refused line" "$root/err"; then
-  pass "a line that climbs out is refused"
-else
-  fail "a line that climbs out is refused"
-fi
+# A line that could climb out of the target, and the patterns and renames the
+# Mirror workflow refuses, stop the script.
+for bad in 'docs/../tools/' 'glob:docs/*' 'regex:^docs/' 'literal:docs/plans' 'docs/plans/==>notes/'; do
+  printf '%s\n%s\n' "$base_list" "$bad" > "$scratch/.github/mirror-hidden-paths"
+  scratch_git commit -q -am "chore: a refused line"
+  if "$scratch/tools/mirror-tree.sh" "$root/refused" 2> "$root/err"; then
+    fail "the line $bad is refused"
+  elif grep -q "refused line" "$root/err"; then
+    pass "the line $bad is refused"
+  else
+    fail "the line $bad is refused"
+  fi
+  rm -rf "$root/refused"
+done
 
 "$checkout/tools/mirror-tree.sh" "$root/checkout-out" > /dev/null
 check_tree "$checkout" "$root/checkout-out" "this checkout: hidden paths gone, the rest there"
