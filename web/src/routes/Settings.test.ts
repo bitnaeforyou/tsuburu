@@ -914,7 +914,7 @@ describe('deleting what reading kept', () => {
       expect(screen.getByText(t('dialogue.exportReplaces'))).toBeInTheDocument()
       shardFiles.names = []
       await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
-      await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
       await settle()
       expect(forgettingRead).toHaveBeenCalled()
       expect(screen.queryByRole('link', { name: 'a.tsd' })).toBeNull()
