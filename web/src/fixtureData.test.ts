@@ -55,9 +55,10 @@ function capturedLookingHashes(text: string): string[] {
 
 /// The paths `.github/mirror-hidden-paths` names, read the way the Mirror
 /// workflow reads it: one literal path per line, blank lines and lines
-/// starting with `#` skipped.
+/// starting with `#` skipped. Lines may end in CRLF: a Windows checkout
+/// converts the file, which git holds with LF only.
 function mirrorHiddenPaths(list: string): string[] {
-  return list.split('\n').filter((line) => line !== '' && !line.startsWith('#'))
+  return list.split(/\r?\n/).filter((line) => line !== '' && !line.startsWith('#'))
 }
 
 /// Whether the mirror drops `path` (relative to the root, `/`-separated): a
@@ -153,6 +154,7 @@ test('the hidden-path list is read like the Mirror workflow reads it', () => {
   const list = ['# a comment', '', 'CLAUDE.md', '.claude/', '#docs/plans/', 'docs/superpowers/'].join('\n')
   expect(mirrorHiddenPaths(`${list}\n`)).toEqual(['CLAUDE.md', '.claude/', 'docs/superpowers/'])
   expect(mirrorHiddenPaths(list)).toEqual(['CLAUDE.md', '.claude/', 'docs/superpowers/'])
+  expect(mirrorHiddenPaths(`${list.replaceAll('\n', '\r\n')}\r\n`)).toEqual(['CLAUDE.md', '.claude/', 'docs/superpowers/'])
   expect(mirrorHiddenPaths(readFileSync(MIRROR_HIDDEN_LIST, 'utf8'))).toContain('docs/superpowers/')
 })
 
