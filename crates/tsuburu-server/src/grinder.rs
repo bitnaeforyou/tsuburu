@@ -1127,6 +1127,46 @@ mod tests {
         assert_eq!(grinder.status().await.galleries_this_session, 1);
     }
 
+    /// The sweep's own step that stores what it recognised keeps every mark
+    /// reading left: a read work, a withheld one, and works read before
+    /// anything was stored for them, in either mode. None of them reaches a
+    /// background-only share, the published corpus included.
+    #[tokio::test]
+    async fn the_sweep_storing_a_work_keeps_the_mark_reading_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let grinder = grinder_over(&dir);
+        let store = &grinder.store;
+        let (read, withheld, marked_read, marked_withheld, swept) =
+            (777_000_901, 777_000_902, 777_000_903, 777_000_904, 777_000_905);
+        store.enqueue(&[read, withheld, swept], Priority::Background).unwrap();
+        assert!(store.mark_read(read).unwrap());
+        assert!(store.mark_source_unknown(withheld).unwrap());
+        assert!(store.mark_read(marked_read).unwrap());
+        assert!(store.mark_source_unknown(marked_withheld).unwrap());
+        store.enqueue(&[marked_read, marked_withheld], Priority::Background).unwrap();
+        let pages = [PageText { page: 0, lines: vec!["읽은 줄".into()] }];
+
+        for id in [read, withheld, marked_read, marked_withheld, swept] {
+            assert_eq!(grinder.record_indexed(id, &pages, 1.0).await, Processed::Indexed, "{id}");
+        }
+
+        for id in [read, marked_read] {
+            assert!(store.job(id).unwrap().unwrap().from_reading, "{id}");
+        }
+        for id in [withheld, marked_withheld] {
+            assert!(store.job(id).unwrap().unwrap().is_withheld(), "{id}");
+        }
+        for include_imported in [false, true] {
+            let shared: Vec<i32> = store
+                .export_shards_with(tsuburu_dialogue::SHARD_RANGE, true, include_imported)
+                .unwrap()
+                .iter()
+                .flat_map(|shard| shard.entries.iter().map(|entry| entry.gallery_id))
+                .collect();
+            assert_eq!(shared, [swept], "include_imported={include_imported}");
+        }
+    }
+
     /// A reader paging through a work in a language with no recognition data
     /// hears about it once, not once a page.
     #[test]

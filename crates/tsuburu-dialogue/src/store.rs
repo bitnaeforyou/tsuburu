@@ -55,7 +55,9 @@ const READ_MARK_REPAIRED: &str = "read_mark_repaired";
 
 /// The source a record names for text whose origin no record could say: kept
 /// beside a record that would not parse, or with none at all. It may be an
-/// import or the reader's, so neither share passes it on as this machine's.
+/// import or the reader's, so no share passes it on, the published corpus
+/// included. A work the reader read with read indexing off is withheld the
+/// same way (see [`DialogueStore::mark_source_unknown`]).
 const UNKNOWN_SOURCE: &str = "unknown";
 
 /// 2: LZ4 binary pages. 3: match codes beside the text. 4: codes in their
@@ -160,6 +162,12 @@ pub enum Status {
     Pending,
     Done,
     Failed,
+    /// No text and not queued: the record only carries the mark a page the
+    /// reader read gave a work nothing was stored for yet (read, or withheld
+    /// as [`UNKNOWN_SOURCE`]). Not counted, not listed as stored, never
+    /// exported; a later hunt, a queue from history, the sweep's refill or an
+    /// import takes it up like a work with no record and keeps the mark.
+    Marked,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,6 +192,34 @@ pub struct JobRecord {
     /// text recognised here.
     #[serde(default)]
     pub from_reading: bool,
+}
+
+impl JobRecord {
+    /// Whether the work is withheld from every share as [`UNKNOWN_SOURCE`].
+    pub fn is_withheld(&self) -> bool {
+        self.source.as_deref() == Some(UNKNOWN_SOURCE)
+    }
+
+    /// Whether a background-only share may pass the work on: the sweep's own
+    /// priority, never read, and not withheld. A work the reader chose (a hunt,
+    /// a queue from history) or read says what they read.
+    pub fn is_background_only(&self) -> bool {
+        self.priority == Priority::Background && !self.from_reading && !self.is_withheld()
+    }
+
+    /// Whether an export passes the work on. The one rule every export path
+    /// uses: the Settings share (and so what is handed over or downloaded)
+    /// and the published corpus.
+    ///
+    /// A withheld work is in no share. `include_imported` lets text from
+    /// somebody else's corpus through, for the published corpus only; and
+    /// `background_only` keeps to [`Self::is_background_only`].
+    fn is_shared(&self, background_only: bool, include_imported: bool) -> bool {
+        if self.is_withheld() || (!include_imported && self.source.is_some()) {
+            return false;
+        }
+        !background_only || self.is_background_only()
+    }
 }
 
 /// One gallery's stored text, as the cache screen sees it.
@@ -535,11 +571,55 @@ impl<'tx> WorkTables<'tx> {
     }
 }
 
-/// Every work "delete what I read" takes, with its record when it parses.
+/// The record a work with none is given to carry a mark: see
+/// [`Status::Marked`].
+struct Marker {
+    source: Option<String>,
+    from_reading: bool,
+}
+
+impl Marker {
+    fn record(self, now: u64) -> JobRecord {
+        JobRecord {
+            status: Status::Marked,
+            priority: Priority::Background,
+            added_at: now,
+            finished_at: None,
+            pages: 0,
+            lines: 0,
+            error: None,
+            source: self.source,
+            from_reading: self.from_reading,
+        }
+    }
+}
+
+/// What [`DialogueStore::amend_or_mark`] writes for `id`, if anything: the
+/// parsed record as `change` leaves it when it says it changed, or a marker
+/// when there is neither a record nor text.
+fn amended_record(
+    jobs: &impl ReadableTable<i32, &'static str>,
+    texts: &impl ReadableTable<i32, &'static [u8]>,
+    id: i32,
+    change: &impl Fn(&mut JobRecord) -> bool,
+    marker: &impl Fn() -> Marker,
+) -> Result<Option<JobRecord>, DialogueError> {
+    if let Some(raw) = jobs.get(id).map_err(db_err)? {
+        return Ok(parsed_job(raw.value()).and_then(|mut job| change(&mut job).then_some(job)));
+    }
+    if texts.get(id).map_err(db_err)?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(marker().record(now_millis())))
+}
+
+/// Every work "Kept from reading" lists, with its record when it parses.
 ///
 /// That is every work marked as read, whatever its status (one queued again
 /// still holds the text reading kept), and every work with text whose record
-/// will not parse: nothing says it was not read.
+/// will not parse: nothing says it was not read. A [`Status::Marked`] record
+/// keeps nothing to list; "delete what I read" takes it all the same (see
+/// [`marked_works`]).
 fn read_works(
     jobs: &impl ReadableTable<i32, &'static str>,
     texts: &impl ReadableTable<i32, &'static [u8]>,
@@ -549,10 +629,25 @@ fn read_works(
         let (key, value) = entry.map_err(db_err)?;
         let id = key.value();
         match parsed_job(value.value()) {
-            Some(job) if job.from_reading => works.push((id, Some(job))),
+            Some(job) if job.from_reading && job.status != Status::Marked => {
+                works.push((id, Some(job)));
+            }
             Some(_) => {}
             None if texts.get(id).map_err(db_err)?.is_some() => works.push((id, None)),
             None => {}
+        }
+    }
+    Ok(works)
+}
+
+/// Every [`Status::Marked`] record: a trace of reading with nothing stored,
+/// read-marked or withheld alike, which "delete what I read" removes.
+fn marked_works(jobs: &impl ReadableTable<i32, &'static str>) -> Result<Vec<i32>, DialogueError> {
+    let mut works = Vec::new();
+    for entry in jobs.iter().map_err(db_err)? {
+        let (key, value) = entry.map_err(db_err)?;
+        if parsed_job(value.value()).is_some_and(|job| job.status == Status::Marked) {
+            works.push(key.value());
         }
     }
     Ok(works)
@@ -1025,53 +1120,69 @@ impl DialogueStore {
     /// Whatever its status or whoever queued it, so a work the sweep already
     /// finished leaves the background-only share once it is read, also when
     /// every page is stored and nothing is left to recognise. A work with no
-    /// record has nothing that could be shared, and none is made for it.
+    /// record gets a [`Status::Marked`] one carrying the read mark, so a
+    /// later sweep of it does not share it; it is not queued for that.
     pub fn mark_read(&self, id: i32) -> Result<bool, DialogueError> {
-        self.amend_record(id, |job| {
-            if job.from_reading {
-                return false;
-            }
-            job.from_reading = true;
-            true
-        })
+        self.amend_or_mark(
+            id,
+            |job| {
+                if job.from_reading {
+                    return false;
+                }
+                job.from_reading = true;
+                true
+            },
+            || Marker { source: None, from_reading: true },
+        )
     }
 
-    /// Takes a work the sweep queued or finished out of every share without
-    /// marking it read, and says whether that changed anything.
+    /// Takes a work out of every share without marking it read, and says
+    /// whether that changed anything.
     ///
     /// For a reader who turned read indexing off and so asked for no trace of
     /// what they read: a read mark would list the work as kept from reading.
-    /// Its source becomes [`UNKNOWN_SOURCE`], which no share passes on as
-    /// this machine's, "Delete all of it" leaves alone, and the sweep
-    /// finishing the work keeps. Only the sweep's own records change: one the
-    /// reader chose, read, or that came from an import is already out of the
-    /// background-only share. A work with no record has nothing that could
-    /// be shared, and none is made for it.
+    /// Its source becomes [`UNKNOWN_SOURCE`], which no share passes on, the
+    /// published corpus included; "Delete all of it" leaves a record of it
+    /// with text alone, and every later write keeps it. That replaces a
+    /// corpus name too: an import is otherwise in the published corpus, and
+    /// re-indexing would write it back as this machine's own text. A record
+    /// the reader chose (a higher priority) or read is already out of every
+    /// background-only share and is left alone. A work with no record gets a
+    /// [`Status::Marked`] one with that source; it is not queued for that.
     pub fn mark_source_unknown(&self, id: i32) -> Result<bool, DialogueError> {
-        self.amend_record(id, |job| {
-            if job.from_reading || job.source.is_some() || job.priority != Priority::Background {
-                return false;
-            }
-            job.source = Some(UNKNOWN_SOURCE.to_string());
-            true
-        })
+        self.amend_or_mark(
+            id,
+            |job| {
+                if job.from_reading || job.priority != Priority::Background || job.is_withheld() {
+                    return false;
+                }
+                job.source = Some(UNKNOWN_SOURCE.to_string());
+                true
+            },
+            || Marker { source: Some(UNKNOWN_SOURCE.to_string()), from_reading: false },
+        )
     }
 
     /// Applies `change` to the parsed record of `id` and keeps it when
-    /// `change` says it changed something. Read first and written only then,
-    /// since the reader's page asks each time it rests on a page.
-    fn amend_record(
+    /// `change` says it changed something; with no record and no text, writes
+    /// the [`Status::Marked`] record `marker` describes. Read first and
+    /// written only then, since the reader's page asks each time it rests on
+    /// a page.
+    ///
+    /// A record that will not parse is left alone: every share already leaves
+    /// it out. Text with no record beside it is left alone too, for the same
+    /// reason; a record there would make it shareable.
+    fn amend_or_mark(
         &self,
         id: i32,
         change: impl Fn(&mut JobRecord) -> bool,
+        marker: impl Fn() -> Marker,
     ) -> Result<bool, DialogueError> {
         let would_change = {
             let tx = self.db.begin_read().map_err(db_err)?;
             let jobs = tx.open_table(JOBS).map_err(db_err)?;
-            jobs.get(id)
-                .map_err(db_err)?
-                .and_then(|raw| parsed_job(raw.value()))
-                .is_some_and(|mut job| change(&mut job))
+            let texts = tx.open_table(TEXT).map_err(db_err)?;
+            amended_record(&jobs, &texts, id, &change, &marker)?.is_some()
         };
         if !would_change {
             return Ok(false);
@@ -1079,12 +1190,8 @@ impl DialogueStore {
         let tx = begin_write(&self.db)?;
         let changed = {
             let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
-            let changed_job = jobs
-                .get(id)
-                .map_err(db_err)?
-                .and_then(|raw| parsed_job(raw.value()))
-                .and_then(|mut job| change(&mut job).then_some(job));
-            match changed_job {
+            let texts = tx.open_table(TEXT).map_err(db_err)?;
+            match amended_record(&jobs, &texts, id, &change, &marker)? {
                 Some(job) => {
                     jobs.insert(id, serde_json::to_string(&job)?.as_str()).map_err(db_err)?;
                     true
@@ -1237,6 +1344,7 @@ impl DialogueStore {
                 Status::Pending => counts.pending += 1,
                 Status::Done => counts.done += 1,
                 Status::Failed => counts.failed += 1,
+                Status::Marked => {}
             }
         }
         Ok(counts)
@@ -1422,7 +1530,9 @@ impl DialogueStore {
     }
 
     /// Forgets every gallery whose text was read off pages the user opened,
-    /// as `read_works` counts them, in one commit.
+    /// as `read_works` counts them, and every [`Status::Marked`] record, in
+    /// one commit. Returns how many of the listed works it forgot: a marked
+    /// record is not listed, so it is not counted either.
     ///
     /// After the read-mark repair the list can hold every work swept before
     /// the upgrade; a commit per work made that thousands of durable writes
@@ -1430,17 +1540,21 @@ impl DialogueStore {
     pub fn forget_read(&self) -> Result<usize, DialogueError> {
         let tx = begin_write(&self.db)?;
         let gone = {
-            let ids: Vec<i32> = {
+            let (read, marked): (Vec<i32>, Vec<i32>) = {
                 let jobs = tx.open_table(JOBS).map_err(db_err)?;
                 let texts = tx.open_table(TEXT).map_err(db_err)?;
-                read_works(&jobs, &texts)?.into_iter().map(|(id, _)| id).collect()
+                let read = read_works(&jobs, &texts)?.into_iter().map(|(id, _)| id).collect();
+                (read, marked_works(&jobs)?)
             };
             let mut tables = WorkTables::open(&tx)?;
             let mut gone = 0;
-            for id in ids {
+            for id in read {
                 if tables.remove(id)? {
                     gone += 1;
                 }
+            }
+            for id in marked {
+                tables.remove(id)?;
             }
             gone
         };
@@ -1646,13 +1760,10 @@ impl DialogueStore {
             // Text that came from someone else's corpus is not passed on by
             // a reader sharing their own reading: a shard says "this machine
             // read these pages", and forwarding an import would be handing on
-            // work that is not theirs to hand on.
-            if !include_imported && job.source.is_some() {
-                continue;
-            }
-            // Reading files a work that never had a job, so it carries the
-            // sweep's priority; only `from_reading` tells the two apart.
-            if background_only && (job.priority != Priority::Background || job.from_reading) {
+            // work that is not theirs to hand on. Reading files a work that
+            // never had a job with the sweep's priority, so only the read mark
+            // tells the two apart.
+            if !job.is_shared(background_only, include_imported) {
                 continue;
             }
             let pages = decode_pages(&decompress(value.value())?)?;
@@ -2229,8 +2340,6 @@ mod tests {
         assert_eq!(shared_ids(&store), [1]);
         assert_eq!(store.text(7).unwrap().unwrap(), [page(0, "배경 색인")]);
         assert!(!store.mark_read(7).unwrap(), "already the reader's");
-        assert!(!store.mark_read(9).unwrap(), "no record, nothing to mark");
-        assert!(store.job(9).unwrap().is_none(), "no record is made for it");
     }
 
     #[test]
@@ -2253,11 +2362,131 @@ mod tests {
         assert_eq!(store.forget_read().unwrap(), 0);
         assert!(store.text(7).unwrap().is_some(), "deleting what was read kept it");
         assert!(!store.mark_source_unknown(7).unwrap(), "already out");
-        assert!(!store.mark_source_unknown(9).unwrap(), "no record, nothing to change");
         store.enqueue(&[5], Priority::Hunt).unwrap();
         assert!(!store.mark_source_unknown(5).unwrap(), "the reader's choice stays theirs");
         assert!(store.mark_read(1).unwrap());
         assert!(!store.mark_source_unknown(1).unwrap(), "a read work stays read");
+    }
+
+    /// The published corpus passes on imports, but never a withheld work, a
+    /// read one or one the reader chose when it is background-only.
+    #[test]
+    fn the_published_background_only_corpus_leaves_out_withheld_read_and_chosen_works() {
+        let (store, _dir) = store();
+        for id in [1, 2, 3] {
+            sweep(&store, id, &[page(0, "배경 색인")]).unwrap();
+        }
+        store.enqueue(&[4], Priority::Hunt).unwrap();
+        assert_eq!(store.complete(4, &[page(0, "고른 작품")]).unwrap(), Recorded::Stored);
+        store.import_works(vec![(5, pages(&[&["남의 코퍼스"]]))], "corpus", 10, |_| {}).unwrap();
+
+        assert!(store.mark_source_unknown(2).unwrap());
+        assert!(store.mark_read(3).unwrap());
+
+        let published = |background_only| -> Vec<i32> {
+            let shards = store.export_shards_with(1000, background_only, true).unwrap();
+            shards.iter().flat_map(|s| s.entries.iter().map(|e| e.gallery_id)).collect()
+        };
+        assert_eq!(published(true), [1, 5]);
+        assert_eq!(published(false), [1, 3, 4, 5], "a withheld work leaves the full one too");
+    }
+
+    /// An import read with read indexing off is withheld like a swept work:
+    /// otherwise the published corpus passes it on, and re-indexing writes it
+    /// back as this machine's own text.
+    #[test]
+    fn an_import_read_with_read_indexing_off_is_withheld_through_a_re_index() {
+        let (store, _dir) = store();
+        store.import_works(vec![(5, pages(&[&["남의 코퍼스"]]))], "corpus", 10, |_| {}).unwrap();
+
+        assert!(store.mark_source_unknown(5).unwrap());
+
+        assert!(store.job(5).unwrap().unwrap().is_withheld());
+        assert!(store.locally_indexed_ids().unwrap().contains(&5), "re-indexing passes it by");
+        store.enqueue_with(&[5], Priority::Background, true).unwrap();
+        assert_eq!(store.complete(5, &[page(0, "다시 읽었다")]).unwrap(), Recorded::Stored);
+        let job = store.job(5).unwrap().unwrap();
+        assert!(job.is_withheld(), "{job:?}");
+        assert!(!job.from_reading, "{job:?}");
+        assert!(store.export_shards_with(1000, true, true).unwrap().is_empty());
+        assert!(store.export_shards_with(1000, false, true).unwrap().is_empty());
+        assert!(shared_ids(&store).is_empty());
+        assert!(!store.mark_source_unknown(5).unwrap(), "already withheld");
+    }
+
+    /// A work read before anything was stored for it gets a record that
+    /// carries only the mark: read with read indexing on, withheld with it
+    /// off. It is not queued, counted or listed, and whatever takes it up
+    /// later keeps the mark.
+    #[test]
+    fn a_work_read_with_no_record_gets_a_text_less_marker_that_keeps_its_mark() {
+        let (store, _dir) = store();
+        sweep(&store, 1, &[page(0, "배경 색인")]).unwrap();
+
+        assert!(store.mark_read(8).unwrap());
+        assert!(store.mark_source_unknown(9).unwrap());
+
+        for (id, read) in [(8, true), (9, false)] {
+            let job = store.job(id).unwrap().unwrap();
+            assert_eq!(job.status, Status::Marked, "{job:?}");
+            assert_eq!(job.from_reading, read, "{job:?}");
+            assert_eq!(job.is_withheld(), !read, "{job:?}");
+            assert!(store.text(id).unwrap().is_none());
+        }
+        assert!(!store.mark_read(8).unwrap(), "already marked");
+        assert!(!store.mark_source_unknown(9).unwrap(), "already withheld");
+        assert_eq!(store.next_pending().unwrap(), None, "reading queues nothing");
+        let counts = store.counts().unwrap();
+        assert_eq!((counts.pending, counts.done, counts.failed), (0, 1, 0));
+        assert!(!store.done_ids().unwrap().contains(&8), "a later sweep may take it up");
+        assert!(!store.locally_indexed_ids().unwrap().contains(&8));
+        let listed: Vec<i32> = store.stored(false, 10).unwrap().iter().map(|s| s.id).collect();
+        assert_eq!(listed, [1]);
+        assert!(store.stored(true, 10).unwrap().is_empty());
+
+        store.enqueue(&[8, 9], Priority::Background).unwrap();
+        for id in [8, 9] {
+            assert_eq!(store.complete(id, &[page(0, "나중에 쓸었다")]).unwrap(), Recorded::Stored);
+        }
+        assert!(store.job(8).unwrap().unwrap().from_reading);
+        assert!(store.job(9).unwrap().unwrap().is_withheld());
+        assert_eq!(shared_ids(&store), [1]);
+    }
+
+    /// "Delete all of it" takes the markers too, read or withheld: each is a
+    /// trace of reading. They are not counted, since they are not listed.
+    #[test]
+    fn deleting_what_was_read_removes_the_markers_too() {
+        let (store, _dir) = store();
+        sweep(&store, 1, &[page(0, "배경 색인")]).unwrap();
+        sweep(&store, 2, &[page(0, "배경 색인")]).unwrap();
+        assert!(store.mark_source_unknown(2).unwrap());
+        assert!(store.mark_read(8).unwrap());
+        assert!(store.mark_source_unknown(9).unwrap());
+
+        assert_eq!(store.forget_read().unwrap(), 0);
+
+        assert!(store.job(8).unwrap().is_none());
+        assert!(store.job(9).unwrap().is_none());
+        assert!(store.job(2).unwrap().unwrap().is_withheld(), "withheld text stays");
+        assert!(store.job(1).unwrap().is_some());
+    }
+
+    /// Text with no record beside it is already in no share; a marker there
+    /// would make it shareable, so none is written.
+    #[test]
+    fn no_marker_is_written_beside_text_with_no_record() {
+        let (store, _dir) = store();
+        sweep(&store, 7, &[page(0, "배경 색인")]).unwrap();
+        let tx = store.db.begin_write().unwrap();
+        tx.open_table(JOBS).unwrap().remove(7).unwrap();
+        tx.commit().unwrap();
+
+        assert!(!store.mark_read(7).unwrap());
+        assert!(!store.mark_source_unknown(7).unwrap());
+
+        assert!(store.job(7).unwrap().is_none());
+        assert!(store.export_shards_with(1000, false, true).unwrap().is_empty());
     }
 
     /// A work taken out before the sweep finished it stays out: finishing,

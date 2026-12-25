@@ -388,6 +388,54 @@ fn listed_shards(list: &SignedList) -> Result<Vec<Listed>, Refusal> {
         .collect()
 }
 
+/// What [`export_published`] wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Published {
+    pub shards: usize,
+    pub works: usize,
+    pub bytes: usize,
+}
+
+/// Why [`export_published`] stopped.
+#[derive(Debug, thiserror::Error)]
+pub enum PublishError {
+    #[error(transparent)]
+    Store(#[from] tsuburu_dialogue::DialogueError),
+    #[error(transparent)]
+    Shard(#[from] tsuburu_dialogue::ShardError),
+    #[error("could not write {name}: {source}")]
+    Write { name: String, source: std::io::Error },
+}
+
+/// Writes the corpus this project publishes into `dir` as shard files: what
+/// `tsuburu export-corpus` runs.
+///
+/// Imported text goes in, unlike the Settings share; which works go in is
+/// otherwise the same rule every export uses, so `background_only` leaves out
+/// whatever the reader chose, read or had withheld.
+///
+/// # Errors
+///
+/// [`PublishError`] when the store cannot be read, a shard cannot be packed or
+/// a file cannot be written; files written before that stay.
+pub fn export_published(
+    store: &DialogueStore,
+    dir: &std::path::Path,
+    background_only: bool,
+) -> Result<Published, PublishError> {
+    let shards = store.export_shards_with(tsuburu_dialogue::SHARD_RANGE, background_only, true)?;
+    let mut published = Published { shards: shards.len(), works: 0, bytes: 0 };
+    for shard in &shards {
+        let encoded = shard.encode()?;
+        let name = shard.file_name(&encoded);
+        std::fs::write(dir.join(&name), &encoded)
+            .map_err(|source| PublishError::Write { name, source })?;
+        published.works += shard.entries.len();
+        published.bytes += encoded.len();
+    }
+    Ok(published)
+}
+
 pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }

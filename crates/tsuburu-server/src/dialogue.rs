@@ -364,24 +364,49 @@ pub async fn export(
         // in between and have this write what it deleted back.
         let held = exported::exclusive();
         let shards = store.export_shards(tsuburu_dialogue::SHARD_RANGE, body.background_only)?;
-        let mut files = Vec::with_capacity(shards.len());
-        let mut listed = Vec::with_capacity(shards.len());
-        for shard in &shards {
-            let encoded = shard.encode().map_err(|e| storage_error(&e))?;
-            let name = shard.file_name(&encoded);
-            listed.push(ShardFile {
-                name: name.clone(),
-                bytes: encoded.len() as u64,
-                galleries: shard.entries.len(),
-            });
-            files.push((name, encoded));
-        }
-        exported::replace(&held, &store, &into, &files).map_err(|e| storage_error(&e))?;
-        Ok(listed)
+        write_export(&held, &store, &into, &shards, Shard::encode)
     })
     .await
     .map_err(|e| storage_error(&e))??;
     Ok(Json(ExportResponse { directory: dir.display().to_string(), files }))
+}
+
+/// Packs `shards` with `encode` and puts them in `dir` in place of what
+/// earlier exports wrote.
+///
+/// A shard that cannot be packed stops the export before anything is written,
+/// and the earlier exports are removed all the same: one of them may hold
+/// works the reader has read since, and a failed background-only export must
+/// not leave it offered.
+fn write_export(
+    held: &exported::Exclusive,
+    store: &DialogueStore,
+    dir: &std::path::Path,
+    shards: &[Shard],
+    encode: impl Fn(&Shard) -> Result<Vec<u8>, tsuburu_dialogue::ShardError>,
+) -> Result<Vec<ShardFile>, ApiError> {
+    let mut files = Vec::with_capacity(shards.len());
+    let mut listed = Vec::with_capacity(shards.len());
+    for shard in shards {
+        let encoded = match encode(shard) {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                if let Err(left) = exported::remove_all(held, store, dir) {
+                    tracing::warn!(%left, "an export that failed left earlier exports in place");
+                }
+                return Err(storage_error(&err));
+            }
+        };
+        let name = shard.file_name(&encoded);
+        listed.push(ShardFile {
+            name: name.clone(),
+            bytes: encoded.len() as u64,
+            galleries: shard.entries.len(),
+        });
+        files.push((name, encoded));
+    }
+    exported::replace(held, store, dir, &files).map_err(|e| storage_error(&e))?;
+    Ok(listed)
 }
 
 /// The shard files the last exports wrote that are still as written.
@@ -1180,8 +1205,8 @@ pub async fn check_pack(State(state): State<Arc<AppState>>) -> Result<Json<PackC
 #[cfg(test)]
 mod tests {
     use super::{
-        DialogueStore, EmbedderSettings, ExportBody, HandOverBody, embed, embedder_settings,
-        export, exported, forget_read, hand_over_shards,
+        DialogueStore, EmbedderSettings, ExportBody, HandOverBody, download_shard, embed,
+        embedder_settings, export, exported, forget_read, hand_over_shards, write_export,
     };
     use crate::state::AppState;
     use axum::Json;
@@ -1306,6 +1331,147 @@ mod tests {
         let Json(written) = exporting.await.unwrap().unwrap();
         let galleries: usize = written.files.iter().map(|file| file.galleries).sum();
         assert_eq!(galleries, 2);
+    }
+
+    /// A shard that cannot be packed stops the export, and the full export
+    /// made earlier is not left offered beside nothing.
+    #[tokio::test]
+    async fn an_export_whose_shard_cannot_be_packed_still_removes_the_earlier_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = exchanging(&dir);
+        let Json(written) =
+            export(State(Arc::clone(&state)), Json(ExportBody { background_only: false }))
+                .await
+                .unwrap();
+        assert_eq!(written.files.len(), 1);
+        let shards = dir.path().join("shards");
+        let again = store.export_shards(tsuburu_dialogue::SHARD_RANGE, false).unwrap();
+
+        let failed = write_export(&exported::exclusive(), &store, &shards, &again, |_| {
+            Err(tsuburu_dialogue::ShardError::Corrupt("too big to pack".into()))
+        });
+
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read_dir(&shards).unwrap().count(), 0, "the earlier file stayed");
+        assert!(exported::offered(&store, &shards).unwrap().is_empty());
+    }
+
+    /// Swept works the sweep alone put here.
+    const SWEPT: [i32; 2] = [777_000_401, 777_000_402];
+    /// Swept, then read with read indexing on.
+    const READ: i32 = 777_000_403;
+    /// Swept, then read with read indexing off.
+    const WITHHELD: i32 = 777_000_404;
+    /// From a corpus, then read with read indexing off.
+    const IMPORT_WITHHELD: i32 = 777_000_405;
+    /// From a corpus, never read.
+    const IMPORT: i32 = 777_000_406;
+    /// Read before anything was stored, read indexing on, then off.
+    const MARKED_READ: i32 = 777_000_407;
+    const MARKED_WITHHELD: i32 = 777_000_408;
+    /// Hunted, then swept.
+    const HUNTED: i32 = 777_000_409;
+
+    /// A store holding one work of every kind an export has to tell apart,
+    /// each put there by the store call its real path makes (the history
+    /// route marks read or withholds; the sweep completes; an import imports).
+    fn every_kind_of_work(store: &DialogueStore) {
+        let line =
+            |id: i32| vec![tsuburu_dialogue::PageText { page: 0, lines: vec![format!("{id}")] }];
+        store
+            .enqueue(&[SWEPT[0], SWEPT[1], READ, WITHHELD], tsuburu_dialogue::Priority::Background)
+            .unwrap();
+        store.enqueue(&[HUNTED], tsuburu_dialogue::Priority::Hunt).unwrap();
+        for id in [SWEPT[0], SWEPT[1], READ, WITHHELD, HUNTED] {
+            assert_eq!(store.complete(id, &line(id)).unwrap(), tsuburu_dialogue::Recorded::Stored);
+        }
+        let imported = [IMPORT_WITHHELD, IMPORT].map(|id| (id, line(id)));
+        store.import_works(imported, "corpus", 10, |_| {}).unwrap();
+        assert!(store.mark_read(READ).unwrap());
+        assert!(store.mark_read(MARKED_READ).unwrap());
+        for id in [WITHHELD, IMPORT_WITHHELD, MARKED_WITHHELD] {
+            assert!(store.mark_source_unknown(id).unwrap(), "{id}");
+        }
+    }
+
+    fn ids_in(files: impl IntoIterator<Item = Vec<u8>>) -> Vec<i32> {
+        let mut ids: Vec<i32> = files
+            .into_iter()
+            .flat_map(|bytes| tsuburu_dialogue::Shard::decode(&bytes).unwrap().entries)
+            .map(|entry| entry.gallery_id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Every way a work leaves this machine, over the same store, with what
+    /// each must pass on written out. A new export path that skips the shared
+    /// rule, or a change to the rule, shows up here.
+    #[tokio::test]
+    async fn every_export_path_passes_on_exactly_the_works_its_share_allows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+        every_kind_of_work(&store);
+        let shards = dir.path().join("shards");
+        let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+        let state = Arc::new(
+            AppState::new(fetcher, Config::default())
+                .with_dialogue(Arc::clone(&store))
+                .with_shards_dir(shards.clone()),
+        );
+
+        let mut settings = Vec::new();
+        for background_only in [false, true] {
+            let Json(written) =
+                export(State(Arc::clone(&state)), Json(ExportBody { background_only }))
+                    .await
+                    .unwrap();
+            let names: Vec<String> = written.files.into_iter().map(|file| file.name).collect();
+            let on_disk = names.iter().map(|name| std::fs::read(shards.join(name)).unwrap());
+            let exported = ids_in(on_disk);
+
+            let mut downloaded = Vec::new();
+            for name in &names {
+                let response =
+                    download_shard(State(Arc::clone(&state)), axum::extract::Path(name.clone()))
+                        .await
+                        .unwrap();
+                let body = http_body_util::BodyExt::collect(response.into_body()).await.unwrap();
+                downloaded.push(body.to_bytes().to_vec());
+            }
+
+            let handed = {
+                crate::handoff::HANDED_OVER.lock().unwrap().clear();
+                let Json(_handed) =
+                    hand_over_shards(State(Arc::clone(&state)), Json(HandOverBody { names }))
+                        .await
+                        .unwrap();
+                let paths = std::mem::take(&mut *crate::handoff::HANDED_OVER.lock().unwrap());
+                ids_in(paths.iter().map(|path| std::fs::read(path).unwrap()))
+            };
+            settings.push((exported, ids_in(downloaded), handed));
+        }
+        let full = [SWEPT[0], SWEPT[1], READ, HUNTED].to_vec();
+        let background_only = SWEPT.to_vec();
+        assert_eq!(settings[0], (full.clone(), full.clone(), full), "Settings, full");
+        assert_eq!(
+            settings[1],
+            (background_only.clone(), background_only.clone(), background_only),
+            "Settings, background only"
+        );
+
+        let mut published = Vec::new();
+        for background_only in [false, true] {
+            let out = dir.path().join(format!("published-{background_only}"));
+            std::fs::create_dir_all(&out).unwrap();
+            crate::corpus::export_published(&store, &out, background_only).unwrap();
+            let files = std::fs::read_dir(&out)
+                .unwrap()
+                .map(|entry| std::fs::read(entry.unwrap().path()).unwrap());
+            published.push(ids_in(files));
+        }
+        assert_eq!(published[0], [SWEPT[0], SWEPT[1], READ, IMPORT, HUNTED], "export-corpus");
+        assert_eq!(published[1], [SWEPT[0], SWEPT[1], IMPORT], "export-corpus --background-only");
     }
 
     #[test]

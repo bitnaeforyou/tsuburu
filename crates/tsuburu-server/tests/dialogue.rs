@@ -2339,3 +2339,246 @@ async fn a_page_read_where_there_is_no_recognition_leaves_no_read_mark() {
     assert_eq!(job.source.as_deref(), Some("unknown"), "{job:?}");
     assert_eq!(background_only_share(&store), [SWEPT]);
 }
+
+/// The ids in the files `POST /api/dialogue/export` writes, read back off the
+/// disk.
+async fn exported_ids(
+    grinder: &Arc<Grinder>,
+    shards: &std::path::Path,
+    background_only: bool,
+) -> Vec<i32> {
+    let names = export_into(grinder, shards, background_only).await;
+    let mut ids: Vec<i32> = names
+        .iter()
+        .flat_map(|name| {
+            let bytes = std::fs::read(shards.join(name)).unwrap();
+            tsuburu_dialogue::Shard::decode(&bytes).unwrap().entries
+        })
+        .map(|entry| entry.gallery_id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The ids `tsuburu export-corpus` would publish.
+fn published_ids(store: &DialogueStore, out: &std::path::Path, background_only: bool) -> Vec<i32> {
+    std::fs::create_dir_all(out).unwrap();
+    tsuburu_server::corpus::export_published(store, out, background_only).unwrap();
+    let mut ids: Vec<i32> = std::fs::read_dir(out)
+        .unwrap()
+        .flat_map(|entry| {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            tsuburu_dialogue::Shard::decode(&bytes).unwrap().entries
+        })
+        .map(|entry| entry.gallery_id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// An imported work read with read indexing off is withheld, and stays so
+/// through "Re-read imported galleries": the refill passes it by, and a
+/// local pass over it, were one made, keeps it withheld. Neither the Settings
+/// share nor the published corpus passes it on.
+#[tokio::test]
+async fn an_import_read_with_read_indexing_off_stays_out_of_every_share_through_a_re_index() {
+    const READ: i32 = 777_000_501;
+    const UNREAD: i32 = 777_000_502;
+    let hitomi = wiremock::MockServer::start().await;
+    let listed: Vec<u8> = [READ, UNREAD].iter().flat_map(|id| id.to_be_bytes()).collect();
+    for list in [
+        "/popular/year-korean.nozomi",
+        "/type/doujinshi-korean.nozomi",
+        "/type/manga-korean.nozomi",
+    ] {
+        wiremock::Mock::given(wiremock::matchers::path(list))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(listed.clone()))
+            .mount(&hitomi)
+            .await;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    let cfg = Config {
+        scheme: "http".into(),
+        ltn_domain: hitomi.uri().trim_start_matches("http://").into(),
+        ..Config::default()
+    };
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let grinder =
+        Arc::new(Grinder::new(fetcher, cfg, Arc::clone(&store), Arc::new(MockOcr::default())));
+    let off = tsuburu_server::grinder::GrinderSettings {
+        read_indexing: false,
+        ..grinder.settings().await
+    };
+    grinder.update_settings(off.clone()).await.unwrap();
+
+    let shard = tsuburu_dialogue::Shard {
+        first_id: 777_000_000,
+        last_id: 777_099_999,
+        entries: [READ, UNREAD]
+            .map(|id| tsuburu_dialogue::ShardEntry {
+                gallery_id: id,
+                pages: vec![tsuburu_dialogue::PageText { page: 0, lines: vec![format!("{id}")] }],
+            })
+            .to_vec(),
+    };
+    let encoded = shard.encode().unwrap();
+    let name = shard.file_name(&encoded);
+    let response = app(Some(Arc::clone(&grinder)))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/dialogue/import?name={name}"))
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(encoded))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let (status, saved) = call(
+        reading_app(&dir, Arc::clone(&grinder)),
+        "PUT",
+        &format!("/api/history/{READ}"),
+        Some(reader_progress(0)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let job = store.job(READ).unwrap().unwrap();
+    assert_eq!(job.source.as_deref(), Some("unknown"), "{job:?}");
+    assert!(!job.from_reading, "{job:?}");
+
+    // The refill with re-indexing on takes the unread import and passes the
+    // read one by.
+    let reindex =
+        tsuburu_server::grinder::GrinderSettings { enabled: true, reindex_imported: true, ..off };
+    grinder.update_settings(reindex).await.unwrap();
+    let sweep = tokio::spawn(Arc::clone(&grinder).run());
+    let real = std::time::Instant::now();
+    while store.job(UNREAD).unwrap().unwrap().status == tsuburu_dialogue::Status::Done {
+        assert!(real.elapsed().as_secs() < 20, "the refill never took the unread import");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    grinder.shutdown();
+    sweep.abort();
+    let job = store.job(READ).unwrap().unwrap();
+    assert_eq!(job.status, tsuburu_dialogue::Status::Done, "taken up again: {job:?}");
+    assert_eq!(job.source.as_deref(), Some("unknown"), "{job:?}");
+
+    // A local pass over it, forced, writes this machine's text and keeps it
+    // withheld.
+    store.enqueue_with(&[READ], Priority::Background, true).unwrap();
+    finish_sweeping(&store, READ);
+    let job = store.job(READ).unwrap().unwrap();
+    assert_eq!(job.source.as_deref(), Some("unknown"), "{job:?}");
+
+    let shards = dir.path().join("shards");
+    assert!(exported_ids(&grinder, &shards, true).await.is_empty());
+    assert!(exported_ids(&grinder, &shards, false).await.is_empty());
+    let published = dir.path().join("published");
+    assert_eq!(published_ids(&store, &published.join("bg"), true), [UNREAD]);
+    assert_eq!(published_ids(&store, &published.join("full"), false), [UNREAD]);
+}
+
+/// A work read before the sweep or an import stored anything gets a record
+/// that carries only the mark: read with read indexing on, withheld with it
+/// off. Reading queues nothing; when the sweep later takes the work from the
+/// popular list on its own and finishes it, the mark keeps it out of the
+/// background-only share, as the files the export writes show.
+#[tokio::test]
+async fn a_work_read_with_no_record_is_kept_out_once_the_sweep_takes_it_up() {
+    for (read_indexing, id) in [(true, 777_000_601), (false, 777_000_602)] {
+        const SWEPT: i32 = 777_000_603;
+        let dir = tempfile::tempdir().unwrap();
+        let (grinder, store) = grinder_reading_as(&dir, read_indexing).await;
+        store.enqueue(&[SWEPT], Priority::Background).unwrap();
+        finish_sweeping(&store, SWEPT);
+        let app = reading_app(&dir, Arc::clone(&grinder));
+
+        let (status, saved) =
+            call(app.clone(), "PUT", &format!("/api/history/{id}"), Some(reader_progress(0))).await;
+
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let job = store.job(id).unwrap().expect("a marker is written");
+        assert_eq!(job.status, tsuburu_dialogue::Status::Marked, "{job:?}");
+        assert_eq!(job.from_reading, read_indexing, "{job:?}");
+        assert_eq!(job.source.as_deref() == Some("unknown"), !read_indexing, "{job:?}");
+        assert_eq!(store.next_pending().unwrap(), None, "reading queued it");
+        assert_eq!(store.counts().unwrap().done, 1, "counted as done");
+        assert!(kept_from_reading(app.clone()).await.is_empty(), "listed with nothing stored");
+
+        store.enqueue(&[id], Priority::Background).unwrap();
+        finish_sweeping(&store, id);
+
+        let shards = dir.path().join("shards");
+        assert_eq!(exported_ids(&grinder, &shards, true).await, [SWEPT], "{read_indexing}");
+        let listed = kept_from_reading(app).await;
+        if read_indexing {
+            assert_eq!(listed, [i64::from(id)]);
+        } else {
+            assert!(listed.is_empty());
+        }
+    }
+}
+
+/// Restoring a backup sends the history request for every work in its
+/// history, as `restore` in `web/src/lib/backup.ts` does, so each one is
+/// marked as read: history means read. A swept work, an imported one and one
+/// with no record, with read indexing on and off.
+#[tokio::test]
+async fn restoring_a_backup_keeps_every_work_in_its_history_out_of_the_share() {
+    for read_indexing in [true, false] {
+        const SWEPT: i32 = 777_000_701;
+        const IMPORTED: i32 = 777_000_702;
+        const UNKNOWN: i32 = 777_000_703;
+        const NOT_IN_HISTORY: i32 = 777_000_704;
+        let dir = tempfile::tempdir().unwrap();
+        let (grinder, store) = grinder_reading_as(&dir, read_indexing).await;
+        store.enqueue(&[SWEPT, NOT_IN_HISTORY], Priority::Background).unwrap();
+        finish_sweeping(&store, SWEPT);
+        finish_sweeping(&store, NOT_IN_HISTORY);
+        let pages =
+            vec![tsuburu_dialogue::PageText { page: 0, lines: vec!["가져온 줄".into()] }];
+        store.import_works(vec![(IMPORTED, pages)], "corpus", 10, |_| {}).unwrap();
+        let app = reading_app(&dir, Arc::clone(&grinder));
+
+        for id in [SWEPT, IMPORTED, UNKNOWN] {
+            let (status, saved) =
+                call(app.clone(), "PUT", &format!("/api/history/{id}"), Some(reader_progress(0)))
+                    .await;
+            assert_eq!(status, StatusCode::OK, "{saved}");
+        }
+
+        for id in [SWEPT, IMPORTED, UNKNOWN] {
+            let job = store.job(id).unwrap().unwrap();
+            let marked = if read_indexing { job.from_reading } else { job.is_withheld() };
+            assert!(marked, "read_indexing={read_indexing}: {job:?}");
+        }
+        assert_eq!(background_only_share(&store), [NOT_IN_HISTORY]);
+        let published = dir.path().join("published");
+        assert_eq!(published_ids(&store, &published, true), [NOT_IN_HISTORY], "{read_indexing}");
+    }
+}
+
+/// A work queued from history after the sweep finished it is the reader's,
+/// through the route the history import calls.
+#[tokio::test]
+async fn a_work_queued_from_history_after_the_sweep_leaves_the_background_only_share() {
+    const QUEUED: i32 = 777_000_801;
+    const SWEPT: i32 = 777_000_802;
+    let dir = tempfile::tempdir().unwrap();
+    let g = grinder(&dir, MockOcr::default());
+    g.store().enqueue(&[QUEUED, SWEPT], Priority::Background).unwrap();
+    finish_sweeping(g.store(), QUEUED);
+    finish_sweeping(g.store(), SWEPT);
+
+    let body = serde_json::json!({ "text": format!("{QUEUED}") });
+    let (status, response) =
+        call(app(Some(Arc::clone(&g))), "POST", "/api/dialogue/enqueue", Some(body)).await;
+
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(background_only_share(g.store()), [SWEPT]);
+    let shards = dir.path().join("shards");
+    assert_eq!(exported_ids(&g, &shards, true).await, [SWEPT]);
+}

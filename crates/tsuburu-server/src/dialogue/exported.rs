@@ -97,11 +97,14 @@ pub enum ExportedError {
 /// the record only once it is in place. A name already taken by anything
 /// but a plain file holding the same bytes (a link, a folder, a file of the
 /// reader's) stops the export before anything is written. The earlier files
-/// this export replaces are removed even when one of its writes failed.
+/// this export replaces are removed even then, and when one of its writes
+/// failed.
 ///
 /// # Errors
 ///
-/// [`ExportedError::Occupied`] for a taken name, [`ExportedError::Write`]
+/// [`ExportedError::Occupied`] for a taken name (the earlier files are
+/// removed by then; one that could not be is logged and stays recorded),
+/// [`ExportedError::Write`]
 /// when a file could not be written (the earlier files are removed by then),
 /// [`ExportedError::Remove`] when an earlier file could not be removed (the
 /// new files are written by then), and [`ExportedError::Store`] when the
@@ -121,22 +124,30 @@ fn replace_with(
     files: &[(String, Vec<u8>)],
     write: impl Fn(&mut File, &[u8]) -> std::io::Result<()>,
 ) -> Result<(), ExportedError> {
-    for (name, bytes) in files {
-        if !free_for(&dir.join(name), bytes) {
-            return Err(ExportedError::Occupied { name: name.clone() });
-        }
+    let new_names: HashSet<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    if let Some((name, _)) = files.iter().find(|(name, bytes)| !free_for(&dir.join(name), bytes)) {
+        // Nothing new is written, but the earlier export this one replaces
+        // must not stay offered: it may hold works the reader read since.
+        let earlier = record_for_writing(store)?;
+        let (stale, current): (Vec<Written>, Vec<Written>) =
+            earlier.into_iter().partition(|written| !new_names.contains(written.name.as_str()));
+        let (kept, _logged) = remove(dir, stale);
+        record(store, &[current, kept].concat())?;
+        return Err(ExportedError::Occupied { name: name.clone() });
     }
     let earlier = record_for_writing(store)?;
-    let new_names: HashSet<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
     let left_pending = pending(store)?;
-    set_pending(store, files.iter().map(|(name, _)| name.as_str()))?;
-    let earlier_names = earlier.iter().map(|written| written.name.as_str());
+    // Only names a record or an earlier export's pending set proves: a
+    // temporary file under one of this export's new names that neither
+    // proves is not this program's, and its `create_new` refuses it.
     remove_temporaries(
         dir,
-        earlier_names
-            .chain(left_pending.iter().map(String::as_str))
-            .chain(new_names.iter().copied()),
+        earlier
+            .iter()
+            .map(|written| written.name.as_str())
+            .chain(left_pending.iter().map(String::as_str)),
     );
+    set_pending(store, files.iter().map(|(name, _)| name.as_str()))?;
 
     let mut recorded = earlier;
     let mut cut_short = None;
@@ -364,9 +375,9 @@ fn sync_folder(dir: &Path) {
 }
 
 /// Removes the temporary file of every name in `names`. Each is a name the
-/// record holds or one an export set down as about to write before it
-/// created that file, so the exact temporary name under it is this
-/// program's own leftover. Only plain files; anything else stays.
+/// record holds, or one an earlier export set down as about to write before
+/// it created that file and did not clear, so the exact temporary name under
+/// it is this program's own leftover. Only plain files; anything else stays.
 fn remove_temporaries<'a>(dir: &Path, names: impl IntoIterator<Item = &'a str>) {
     for name in names {
         let path = dir.join(temporary_name(name));
@@ -974,6 +985,43 @@ mod tests {
 
         assert_eq!(names_in(&shards), [files[0].0.clone()]);
         assert!(pending(&store).unwrap().is_empty(), "cleared once done");
+    }
+
+    /// An export stopped by a taken name writes nothing, yet the earlier
+    /// export it would have replaced is not left offered.
+    #[test]
+    fn an_export_stopped_by_a_taken_name_still_removes_the_earlier_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, earlier) = exported(dir.path(), &[777_000_001]);
+        let shards = folder(dir.path());
+        replace(&exclusive(), &store, &shards, &earlier).unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let (_, later) = exported(elsewhere.path(), &[777_000_002]);
+        std::fs::write(shards.join(&later[0].0), b"the reader's own file").unwrap();
+
+        let stopped = replace(&exclusive(), &store, &shards, &later);
+
+        assert!(matches!(stopped, Err(ExportedError::Occupied { .. })), "{stopped:?}");
+        assert_eq!(names_in(&shards), [later[0].0.clone()], "only the reader's file is left");
+        assert!(recorded_names_of(&store).is_empty());
+    }
+
+    /// A temporary file under a name this export is about to write, which no
+    /// record or earlier pending set names, is not this program's: it is left,
+    /// and the write under that name fails rather than removing it.
+    #[test]
+    fn a_temporary_file_nothing_proves_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, files) = exported(dir.path(), &[777_000_001]);
+        let shards = folder(dir.path());
+        let stray = shards.join(temporary_name(&files[0].0));
+        std::fs::write(&stray, b"somebody else's").unwrap();
+
+        let failed = replace(&exclusive(), &store, &shards, &files);
+
+        assert!(matches!(failed, Err(ExportedError::Write { .. })), "{failed:?}");
+        assert_eq!(std::fs::read(&stray).unwrap(), b"somebody else's");
+        assert!(recorded_names_of(&store).is_empty());
     }
 
     #[test]

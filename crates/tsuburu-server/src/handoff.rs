@@ -80,12 +80,25 @@ fn is_raw_bytes(headers: &HeaderMap) -> bool {
 const RAW_BYTES: &str = "application/octet-stream";
 
 /// Hands paths to the platform, said in terms a reader can act on.
+#[cfg(not(test))]
 pub fn hand_over(paths: &[PathBuf]) -> Result<(), ApiError> {
     tsuburu_host::hand_over(paths).map_err(|message| ApiError {
         error: ErrorKind::Unsupported,
         message,
         code: Some("no_handoff"),
     })
+}
+
+/// What unit tests handed over, in order. On a computer the platform opens
+/// the file manager, which a test must never do, so a test build keeps the
+/// paths here instead and the routes are tested up to the platform call.
+#[cfg(test)]
+pub(crate) static HANDED_OVER: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub fn hand_over(paths: &[PathBuf]) -> Result<(), ApiError> {
+    HANDED_OVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend_from_slice(paths);
+    Ok(())
 }
 
 /// A file name and nothing else.

@@ -151,10 +151,11 @@ pub async fn record_progress(
     Path(id): Path<i32>,
     Json(body): Json<ProgressBody>,
 ) -> Result<Json<HistoryEntry>, ApiError> {
-    // The reader saves progress only while a page of the work is on screen,
-    // never for its cover, a search result or a page decoded ahead. That
-    // makes this the one request that says the work was read, so it leaves
-    // the share here whether or not the history can be kept.
+    // Sent by the reader's page for the page on screen (once it rests there,
+    // and when the reader leaves), never for a cover, a search result or a
+    // page decoded ahead, and by a backup restore for every work in the
+    // restored history. Either way the work was read, so it leaves every
+    // background-only share here whether or not the history can be kept.
     let kept_out = keep_out_of_share(&state, id).await;
     let page = body.page;
     let entry = store(&state)?.record_progress(body.summary.into_summary(id)?, page)?;
@@ -166,8 +167,10 @@ pub async fn record_progress(
 ///
 /// With read indexing on it is marked read, as recognising its pages would
 /// have marked it. With read indexing off, or with no recognition at all,
-/// the reader asked for no trace of reading, so only its source is set to
-/// unknown. Nothing to do where there is no dialogue index.
+/// the reader asked for no trace of reading, so it is only withheld, as an
+/// unknown source. A work with no record gets a text-less one carrying that
+/// mark, so a later sweep of it does not share it either. Nothing to do
+/// where there is no dialogue index.
 async fn keep_out_of_share(state: &AppState, id: i32) -> Result<(), ApiError> {
     let Some(dialogue) = state.dialogue.as_ref().map(Arc::clone) else { return Ok(()) };
     let read_indexing = match state.grinder.as_ref() {

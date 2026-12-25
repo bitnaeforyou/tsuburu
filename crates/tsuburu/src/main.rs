@@ -164,24 +164,13 @@ async fn main() -> Result<()> {
                 .with_context(|| format!("could not make {}", dir.display()))?;
 
             let started = Instant::now();
-            let shards = store
-                .export_shards_with(tsuburu_dialogue::SHARD_RANGE, background_only, true)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-            let mut works = 0usize;
-            let mut bytes = 0usize;
-            for shard in &shards {
-                let encoded = shard.encode().map_err(|e| anyhow::anyhow!("{e}"))?;
-                let name = shard.file_name(&encoded);
-                std::fs::write(dir.join(&name), &encoded)
-                    .with_context(|| format!("could not write {name}"))?;
-                works += shard.entries.len();
-                bytes += encoded.len();
-            }
+            let published =
+                tsuburu_server::corpus::export_published(&store, &dir, background_only)?;
             println!(
-                "{} shards, {works} works, {:.0} MB in {:.1}s",
-                shards.len(),
-                bytes as f64 / 1_048_576.0,
+                "{} shards, {} works, {:.0} MB in {:.1}s",
+                published.shards,
+                published.works,
+                published.bytes as f64 / 1_048_576.0,
                 started.elapsed().as_secs_f64()
             );
             println!("{}", dir.display());
