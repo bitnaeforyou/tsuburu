@@ -342,33 +342,64 @@ async fn phrase_search_says_when_meaning_search_is_not_offered() {
     .await;
 }
 
+/// Only a file an export recorded is listed and served; a file named like a
+/// shard that no export wrote, and anything else in the folder, is neither.
 #[tokio::test]
-async fn the_shard_directory_lists_and_serves_shard_files_only() {
+async fn the_shard_directory_lists_and_serves_only_what_an_export_wrote() {
     let fixture = Fixture::new().await;
+    let dialogue = fixture.dialogue();
+    dialogue.enqueue(&[777_000_401], Priority::Background).unwrap();
+    let page = PageText { page: 0, lines: vec!["내보낸 줄".into()] };
+    assert_eq!(
+        dialogue.complete(777_000_401, &[page]).unwrap(),
+        tsuburu_dialogue::Recorded::Stored
+    );
     let shards = fixture.shards_dir();
     std::fs::create_dir(&shards).unwrap();
     std::fs::write(shards.join(SHARD), b"abc").unwrap();
     std::fs::write(shards.join("notes.txt"), b"not a shard").unwrap();
-    let app = app(fixture.bare().with_shards_dir(shards.clone()));
+    let app = app(fixture.bare().with_dialogue(dialogue).with_shards_dir(shards.clone()));
+    let directory = shards.display().to_string();
 
     assert_get(
         &app,
         "/api/dialogue/shards",
         StatusCode::OK,
-        json!({
-            "directory": shards.display().to_string(),
-            "files": [{ "name": SHARD, "bytes": 3, "galleries": 0 }],
-        }),
+        json!({ "directory": directory, "files": [] }),
     )
     .await;
-
     let reply = send(&app, Method::GET, &format!("/api/dialogue/shards/{SHARD}")).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_get(&app, "/api/dialogue/old-shards", StatusCode::OK, json!({ "names": [SHARD] })).await;
+
+    let request = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri("/api/dialogue/export")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(r#"{"background_only":false}"#))
+        .unwrap();
+    let exported = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
+    assert_eq!(exported.status(), StatusCode::OK);
+    let (status, listed) = get(&app, "/api/dialogue/shards").await;
+    assert_eq!(status, StatusCode::OK);
+    let file = &listed["files"][0];
+    let name = file["name"].as_str().unwrap().to_string();
+    let bytes = std::fs::read(shards.join(&name)).unwrap();
+    assert_eq!(
+        listed,
+        json!({
+            "directory": directory,
+            "files": [{ "name": name, "bytes": bytes.len(), "galleries": 0 }],
+        })
+    );
+
+    let reply = send(&app, Method::GET, &format!("/api/dialogue/shards/{name}")).await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(&reply.body[..], b"abc");
+    assert_eq!(&reply.body[..], &bytes[..]);
     assert_eq!(reply.headers[header::CONTENT_TYPE], "application/octet-stream");
     assert_eq!(
         reply.headers[header::CONTENT_DISPOSITION],
-        format!("attachment; filename=\"{SHARD}\"").as_str()
+        format!("attachment; filename=\"{name}\"").as_str()
     );
 }
 

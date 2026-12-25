@@ -388,7 +388,7 @@ fn listed_shards(list: &SignedList) -> Result<Vec<Listed>, Refusal> {
         .collect()
 }
 
-fn hex_sha256(bytes: &[u8]) -> String {
+pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 

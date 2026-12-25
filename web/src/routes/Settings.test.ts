@@ -55,6 +55,11 @@ const modelSwitch = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise((
 const packSave = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
 const handingOver = vi.hoisted(() => vi.fn((_names: string[]): Promise<unknown> => new Promise(() => {})))
 const shardFiles = vi.hoisted(() => ({ names: [] as string[] }))
+/// Stands in for `GET /api/dialogue/old-shards`.
+const oldFiles = vi.hoisted(() => ({ names: [] as string[] }))
+/// Stand in for `POST /api/dialogue/old-shards/remove` and `POST /api/dialogue/export`.
+const removingOld = vi.hoisted(() => vi.fn((_names: string[]): Promise<unknown> => new Promise(() => {})))
+const exporting = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
 /// Stands in for `GET /api/dialogue/status`; `null` leaves it unanswered.
 const indexing = vi.hoisted(() => ({ status: null as Record<string, unknown> | null }))
 /// Stand in for `DELETE /api/dialogue/stored/{id}` and `DELETE /api/dialogue/stored`.
@@ -120,6 +125,9 @@ vi.mock('../lib/api', async (original) => {
           })
         : new Promise(() => {}),
     handOverShards: (names: string[]) => handingOver(names),
+    oldShards: async () => ({ names: [...oldFiles.names] }),
+    removeOldShards: (names: string[]) => removingOld(names),
+    exportShards: () => exporting(),
     dialogueStatus: () => (indexing.status ? Promise.resolve(indexing.status) : new Promise(() => {})),
     updateGrinder: (settings: unknown) => grinding(settings),
     forget: (id: number) => forgettingOne(id),
@@ -1427,5 +1435,101 @@ describe('deleting what reading kept', () => {
     } finally {
       kept.refusal = null
     }
+  })
+})
+
+describe('shard files tsuburu did not export', () => {
+  const OLD = ['dialogue-1-2-0123456789abcdef.tsd', 'dialogue-3-4-0123456789abcdef.tsd']
+
+  afterEach(() => {
+    oldFiles.names = []
+    shardFiles.names = []
+    kept.works = null
+    removingOld.mockReset()
+    removingOld.mockImplementation(() => new Promise(() => {}))
+    exporting.mockReset()
+    exporting.mockImplementation(() => new Promise(() => {}))
+  })
+
+  const removeButton = (n: number) => ({ name: t('dialogue.removeOldExports', { n: number(n) }) })
+  const question = (n: number) => ({ name: t('dialogue.removeOldConfirm', { n: number(n) }) })
+
+  test('nothing is said about them when there are none', async () => {
+    const screen = render(Settings)
+    await settle()
+    expect(screen.queryByText(t('dialogue.oldExports', { n: number(0) }))).toBeNull()
+    expect(screen.queryByRole('button', removeButton(0))).toBeNull()
+  })
+
+  test('they are counted, and the answer removes exactly the files counted when it was asked', async () => {
+    oldFiles.names = [...OLD]
+    removingOld.mockImplementationOnce(async (names: string[]) => {
+      oldFiles.names = oldFiles.names.filter((name) => !names.includes(name))
+      return { removed: names.length }
+    })
+    const screen = render(Settings)
+    await settle()
+    expect(screen.getByText(t('dialogue.oldExports', { n: number(2) }))).toBeInTheDocument()
+
+    await fireEvent.click(screen.getByRole('button', removeButton(2)))
+    await settle()
+    expect(screen.getByRole('group', question(2))).toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: t('common.cancel') }))
+
+    // A file that turns up after the question opened is not part of the answer.
+    oldFiles.names = [...OLD, 'dialogue-5-6-0123456789abcdef.tsd']
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.removeOldYes') }))
+    await settle()
+
+    expect(removingOld).toHaveBeenCalledWith(OLD)
+    expect(screen.queryByRole('group', question(2))).toBeNull()
+    expect(screen.getByRole('button', removeButton(1))).toBeInTheDocument()
+  })
+
+  test('Escape takes the question back, but not while the removal runs', async () => {
+    oldFiles.names = [...OLD]
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', removeButton(2)))
+    await settle()
+    const cancel = screen.getByRole('button', { name: t('common.cancel') })
+    await fireEvent.keyDown(cancel, { key: 'Escape' })
+    await settle()
+    expect(screen.queryByRole('group', question(2))).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', removeButton(2)))
+
+    await fireEvent.click(screen.getByRole('button', removeButton(2)))
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.removeOldYes') }))
+    await settle()
+    const busyCancel = screen.getByRole('button', { name: t('common.cancel') })
+    expect(busyCancel.getAttribute('aria-disabled')).toBe('true')
+    await fireEvent.keyDown(busyCancel, { key: 'Escape' })
+    await fireEvent.click(busyCancel)
+    await settle()
+    expect(screen.getByRole('group', question(2))).toBeInTheDocument()
+  })
+
+  // The new files may be written while an earlier one could not be removed,
+  // so the list is read again whatever the export answered.
+  test('a failed export reads the list of exported files again', async () => {
+    exporting.mockImplementationOnce(async () => {
+      shardFiles.names = ['b.tsd']
+      throw new ApiError('storage', '1 shard files could not be removed and are still there')
+    })
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.export') }))
+    await settle()
+    expect(screen.getByRole('link', { name: 'b.tsd' })).toBeInTheDocument()
+  })
+
+  test('the delete is still offered while exported files remain and nothing read is kept', async () => {
+    kept.works = { items: [], total: 0, bytes: 0, vectors: 0 }
+    shardFiles.names = ['a.tsd']
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+    expect(screen.getByText(t('dialogue.forgetExportsConfirm'))).toBeInTheDocument()
   })
 })

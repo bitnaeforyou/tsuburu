@@ -509,6 +509,17 @@ export function handOverShards(names: string[]): Promise<HandoffState> {
   return send('POST', '/api/dialogue/shards/hand-over', { names })
 }
 
+/// Shard-named files in the shard folder that no export of this program
+/// recorded: left by an earlier version, or put there by someone.
+export function oldShards(): Promise<{ names: string[] }> {
+  return request('/api/dialogue/old-shards')
+}
+
+/// Removes those of `names` that are still old shard files, and nothing else.
+export function removeOldShards(names: string[]): Promise<{ removed: number }> {
+  return send('POST', '/api/dialogue/old-shards/remove', { names })
+}
+
 export async function importShard(file: File): Promise<ImportSummary> {
   return request(`/api/dialogue/import?name=${encodeURIComponent(file.name)}`, {
     method: 'POST',

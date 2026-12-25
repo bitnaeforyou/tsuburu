@@ -366,6 +366,18 @@ export const SERVER_ROUTES = Object.freeze(
       why: 'hands shard files over',
     },
     {
+      path: '/api/dialogue/old-shards',
+      methods: { GET: LOCAL },
+      handlers: { GET: 'dialogue::old_shards' },
+      why: 'names of shard files no export recorded',
+    },
+    {
+      path: '/api/dialogue/old-shards/remove',
+      methods: { POST: LOCAL },
+      handlers: { POST: 'dialogue::remove_old_shards' },
+      why: 'removes the confirmed old shard files from the data dir; never reaches hitomi',
+    },
+    {
       path: '/api/handoff',
       methods: { GET: LOCAL, POST: 'backup.handover' },
       handlers: { GET: 'handoff::state', POST: 'handoff::take' },

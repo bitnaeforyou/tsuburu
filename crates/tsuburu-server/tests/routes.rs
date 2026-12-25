@@ -74,6 +74,8 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/dialogue/shards", &["GET"]),
     ("/api/dialogue/shards/some-file", &["GET"]),
     ("/api/dialogue/shards/hand-over", &["POST"]),
+    ("/api/dialogue/old-shards", &["GET"]),
+    ("/api/dialogue/old-shards/remove", &["POST"]),
     ("/api/handoff", &["GET", "POST"]),
     ("/api/dialogue/import", &["POST"]),
     ("/api/downloads", &["GET"]),
@@ -101,7 +103,7 @@ fn allowed(methods: &[&str]) -> BTreeSet<String> {
 async fn every_route_refuses_patch_and_names_the_methods_it_takes() {
     let fixture = Fixture::new().await;
     let app = app(fixture.bare());
-    assert_eq!(ROUTES.len(), 62);
+    assert_eq!(ROUTES.len(), 64);
     for (path, methods) in ROUTES {
         let reply = send(&app, PROBE, path).await;
         assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED, "{path}");

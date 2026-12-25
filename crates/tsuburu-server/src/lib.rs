@@ -117,6 +117,8 @@ pub fn router_with_allowed_hosts(
         .route("/api/dialogue/shards", get(dialogue::stored_shards))
         .route("/api/dialogue/shards/{name}", get(dialogue::download_shard))
         .route("/api/dialogue/shards/hand-over", post(dialogue::hand_over_shards))
+        .route("/api/dialogue/old-shards", get(dialogue::old_shards))
+        .route("/api/dialogue/old-shards/remove", post(dialogue::remove_old_shards))
         .route("/api/handoff", get(handoff::state).post(handoff::take))
         .route(
             "/api/dialogue/import",

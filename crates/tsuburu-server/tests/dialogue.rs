@@ -502,31 +502,125 @@ async fn nothing_but_what_tsuburu_exported_is_removed_from_the_shard_folder() {
     assert_eq!(names_in(&shards).len(), before.len(), "{:?}", names_in(&shards));
 }
 
-/// Earlier versions exported without keeping a record, so the first export
-/// after the upgrade takes every file there that reads as a shard under its
-/// own name as theirs, and still leaves everything else.
+/// Copies a real shard another machine exported into `shards`, with no record
+/// of it here, as an earlier version or a reader would have left it. That
+/// machine read something this one did not, so the file is no export of
+/// this one's under the same name.
+async fn an_unrecorded_shard_in(shards: &std::path::Path) -> String {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = grinder(&elsewhere, MockOcr::default());
+    other.store().enqueue(&[777_000_301], Priority::Background).unwrap();
+    let page = tsuburu_dialogue::PageText { page: 0, lines: vec!["남의 것".into()] };
+    assert_eq!(
+        other.store().complete(777_000_301, &[page]).unwrap(),
+        tsuburu_dialogue::Recorded::Stored
+    );
+    let old = export_into(&other, &elsewhere.path().join("shards"), false).await.remove(0);
+    std::fs::create_dir_all(shards).unwrap();
+    std::fs::copy(elsewhere.path().join("shards").join(&old), shards.join(&old)).unwrap();
+    old
+}
+
+/// A real shard proves only that some tsuburu wrote it, not this one: with no
+/// record, an export and "Delete all of it" remove nothing they did not
+/// write, a real shard included.
 #[tokio::test]
-async fn the_first_export_removes_what_earlier_versions_exported_and_nothing_else() {
+async fn with_no_record_an_export_and_the_delete_leave_every_file_they_did_not_write() {
     let dir = tempfile::tempdir().unwrap();
     let (g, shards) = exporting(&dir);
-    // Written by another store, so this one holds no record of it.
-    let earlier = tempfile::tempdir().unwrap();
-    let (before, _) = exporting(&earlier);
-    let old = export_into(&before, &earlier.path().join("shards"), false).await.remove(0);
-    std::fs::create_dir_all(&shards).unwrap();
-    std::fs::copy(earlier.path().join("shards").join(&old), shards.join(&old)).unwrap();
+    let old = an_unrecorded_shard_in(&shards).await;
     let look_alike = "dialogue-0-99999-0123456789abcdef.tsd";
     std::fs::write(shards.join("notes.txt"), b"mine").unwrap();
     std::fs::write(shards.join(look_alike), b"not a shard").unwrap();
+    let mut before = vec![old.clone(), look_alike.to_string(), "notes.txt".to_string()];
+    before.sort_unstable();
+    let bytes = std::fs::read(shards.join(&old)).unwrap();
+
+    let (status, _) = call(
+        app_with_shards(Some(Arc::clone(&g)), Some(shards.clone())),
+        "DELETE",
+        "/api/dialogue/stored",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names_in(&shards), before, "the first delete removed a file");
 
     let swept = export_into(&g, &shards, true).await;
-
-    let mut expected = vec![look_alike.to_string(), "notes.txt".to_string()];
+    let mut expected = before.clone();
     expected.extend(swept);
     expected.sort_unstable();
-    assert_eq!(names_in(&shards), expected);
-    assert_eq!(std::fs::read(shards.join("notes.txt")).unwrap(), b"mine");
-    assert_eq!(std::fs::read(shards.join(look_alike)).unwrap(), b"not a shard");
+    assert_eq!(names_in(&shards), expected, "the first export removed a file");
+    assert_eq!(std::fs::read(shards.join(&old)).unwrap(), bytes);
+}
+
+/// What tsuburu offers is what its exports wrote and nothing else: a shard
+/// copied in is neither listed nor downloaded nor handed over, and a recorded
+/// file the reader changed is no longer offered.
+#[tokio::test]
+async fn only_files_an_export_recorded_and_still_as_written_are_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (g, shards) = exporting(&dir);
+    let written = export_into(&g, &shards, false).await;
+    let copied = an_unrecorded_shard_in(&shards).await;
+    let changed = written[0].clone();
+    std::fs::write(shards.join(&changed), b"the reader's own bytes").unwrap();
+
+    let offered: Vec<String> = written.iter().filter(|name| **name != changed).cloned().collect();
+    assert_eq!(listed_shards(&g, &shards).await, offered);
+    for name in [&copied, &changed] {
+        let (status, body) = call(
+            app_with_shards(Some(Arc::clone(&g)), Some(shards.clone())),
+            "GET",
+            &format!("/api/dialogue/shards/{name}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
+        let (status, body) = call(
+            app_with_shards(Some(Arc::clone(&g)), Some(shards.clone())),
+            "POST",
+            "/api/dialogue/shards/hand-over",
+            Some(serde_json::json!({ "names": [name] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
+    }
+}
+
+/// The old files are counted, and removing them takes exactly the ones the
+/// reader confirmed and still qualify.
+#[tokio::test]
+async fn old_shard_files_are_listed_and_only_the_confirmed_ones_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (g, shards) = exporting(&dir);
+    let written = export_into(&g, &shards, false).await;
+    let old = an_unrecorded_shard_in(&shards).await;
+    let later = "dialogue-5-6-0123456789abcdef.tsd";
+    std::fs::write(shards.join("notes.txt"), b"mine").unwrap();
+    let app = || app_with_shards(Some(Arc::clone(&g)), Some(shards.clone()));
+
+    let (status, body) = call(app(), "GET", "/api/dialogue/old-shards", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["names"], serde_json::json!([old]));
+
+    std::fs::write(shards.join(later), b"arrived after the question").unwrap();
+    let mut asked = vec![old.clone(), "notes.txt".to_string()];
+    asked.extend(written.iter().cloned());
+    let (status, body) = call(
+        app(),
+        "POST",
+        "/api/dialogue/old-shards/remove",
+        Some(serde_json::json!({ "names": asked })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["removed"], 1);
+
+    let mut left = vec![later.to_string(), "notes.txt".to_string()];
+    left.extend(written);
+    left.sort_unstable();
+    assert_eq!(names_in(&shards), left);
 }
 
 #[tokio::test]

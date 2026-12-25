@@ -501,6 +501,8 @@ test('passes the app shell and local routes', async () => {
     ['/api/dialogue/corpus', 'GET'],
     ['/api/dialogue/pack', 'GET'],
     ['/api/dialogue/stored?limit=20', 'GET'],
+    ['/api/dialogue/old-shards', 'GET'],
+    ['/api/dialogue/old-shards/remove', 'POST'],
     ['/api/update', 'GET'],
     ['/api/quit', 'GET'],
     ['/api/model/disable', 'POST'],
@@ -1194,6 +1196,8 @@ test('an idle Settings page aborts only the expected background requests', async
   for (const [path, method] of [
     ['/api/dialogue/status', 'GET'],
     ['/api/dialogue/stored?limit=20', 'GET'],
+    ['/api/dialogue/old-shards', 'GET'],
+    ['/api/dialogue/old-shards/remove', 'POST'],
     ['/api/dialogue/status', 'GET'],
     ['/api/model', 'GET'],
     ['/api/update', 'GET'],

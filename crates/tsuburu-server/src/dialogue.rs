@@ -371,6 +371,9 @@ pub async fn export(
 
     let into = dir.clone();
     let files = tokio::task::spawn_blocking(move || -> Result<Vec<ShardFile>, ApiError> {
+        // From the snapshot to the record, so "Delete all of it" cannot run
+        // in between and have this write what it deleted back.
+        let held = exported::exclusive();
         let shards = store.export_shards(tsuburu_dialogue::SHARD_RANGE, body.background_only)?;
         let mut files = Vec::with_capacity(shards.len());
         let mut listed = Vec::with_capacity(shards.len());
@@ -384,7 +387,7 @@ pub async fn export(
             });
             files.push((name, encoded));
         }
-        exported::replace(&store, &into, &files).map_err(|e| storage_error(&e))?;
+        exported::replace(&held, &store, &into, &files).map_err(|e| storage_error(&e))?;
         Ok(listed)
     })
     .await
@@ -392,31 +395,70 @@ pub async fn export(
     Ok(Json(ExportResponse { directory: dir.display().to_string(), files }))
 }
 
-/// What is already in the shard directory.
+/// The shard files the last exports wrote that are still as written.
 ///
 /// The export says what it just wrote, but a reader who restarts tsuburu
 /// still has the files and had no way to see them: the list only existed in
-/// the page that made it.
+/// the page that made it. Any other file in the folder, a shard copied in or
+/// one an earlier version exported included, is not offered.
 pub async fn stored_shards(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ExportResponse>, ApiError> {
     let dir = shards_dir(&state)?.clone();
-    let mut files = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !is_shard_name(&name) {
-                continue;
-            }
-            let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            // Not read: how many works are in one is in the file, and
-            // decoding every shard to draw a list is a second of waiting for
-            // a number beside a name.
-            files.push(ShardFile { name, bytes, galleries: 0 });
-        }
-    }
-    files.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(Json(ExportResponse { directory: dir.display().to_string(), files }))
+    let directory = dir.display().to_string();
+    let Some(store) = state.dialogue.as_ref().map(Arc::clone) else {
+        return Ok(Json(ExportResponse { directory, files: Vec::new() }));
+    };
+    let offered = tokio::task::spawn_blocking(move || exported::offered(&store, &dir))
+        .await
+        .map_err(|e| storage_error(&e))??;
+    // How many works are in one is in the file, and decoding every shard to
+    // draw a list is a second of waiting for a number beside a name.
+    let files =
+        offered.into_iter().map(|(name, bytes)| ShardFile { name, bytes, galleries: 0 }).collect();
+    Ok(Json(ExportResponse { directory, files }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct OldShards {
+    /// Plain files named like shards that no export of this program
+    /// recorded: written by an earlier version, or put there by someone.
+    pub names: Vec<String>,
+}
+
+/// The shard-named files in the folder that tsuburu did not record writing.
+pub async fn old_shards(State(state): State<Arc<AppState>>) -> Result<Json<OldShards>, ApiError> {
+    let dir = shards_dir(&state)?.clone();
+    let store = Arc::clone(dialogue(&state)?);
+    let names = tokio::task::spawn_blocking(move || exported::unrecorded(&store, &dir))
+        .await
+        .map_err(|e| storage_error(&e))??;
+    Ok(Json(OldShards { names }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RemoveOldShardsBody {
+    /// The files the reader was shown when they confirmed; nothing else is
+    /// removed, a file that turned up since included.
+    pub names: Vec<String>,
+}
+
+/// Removes the old shard files the reader confirmed, of those that still
+/// qualify.
+pub async fn remove_old_shards(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<RemoveOldShardsBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let dir = shards_dir(&state)?.clone();
+    let store = Arc::clone(dialogue(&state)?);
+    let removed = tokio::task::spawn_blocking(move || {
+        let held = exported::exclusive();
+        exported::remove_unrecorded(&held, &store, &dir, &body.names)
+    })
+    .await
+    .map_err(|e| storage_error(&e))?
+    .map_err(|e| storage_error(&e))?;
+    Ok(Json(serde_json::json!({ "removed": removed })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -441,14 +483,26 @@ pub async fn hand_over_shards(
     if body.names.is_empty() {
         return Err(ApiError::bad_request("no shard was named"));
     }
-    let dir = shards_dir(&state)?;
-    let mut paths = Vec::with_capacity(body.names.len());
     for name in &body.names {
         if !is_shard_name(name) {
             return Err(ApiError::bad_request("not a shard file name"));
         }
-        paths.push(dir.join(name));
     }
+    let dir = shards_dir(&state)?.clone();
+    let store = Arc::clone(dialogue(&state)?);
+    let names = body.names;
+    let paths = tokio::task::spawn_blocking(move || -> Result<Vec<PathBuf>, ApiError> {
+        let mut paths = Vec::with_capacity(names.len());
+        for name in &names {
+            if exported::read_offered(&store, &dir, name)?.is_none() {
+                return Err(ApiError::bad_request("not a shard tsuburu exported"));
+            }
+            paths.push(dir.join(name));
+        }
+        Ok(paths)
+    })
+    .await
+    .map_err(|e| storage_error(&e))??;
     crate::handoff::hand_over(&paths)?;
     Ok(Json(crate::handoff::HandoffState { handoff: tsuburu_host::handoff() }))
 }
@@ -460,8 +514,13 @@ pub async fn download_shard(
     if !is_shard_name(&name) {
         return Err(ApiError::bad_request("not a shard file name"));
     }
-    let path = shards_dir(&state)?.join(&name);
-    let bytes = tokio::fs::read(&path).await.map_err(|_| ApiError::bad_request("no such shard"))?;
+    let dir = shards_dir(&state)?.clone();
+    let store = Arc::clone(dialogue(&state)?);
+    let wanted = name.clone();
+    let bytes = tokio::task::spawn_blocking(move || exported::read_offered(&store, &dir, &wanted))
+        .await
+        .map_err(|e| storage_error(&e))??
+        .ok_or_else(|| ApiError::bad_request("no such shard"))?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
@@ -1005,16 +1064,19 @@ pub async fn forget(
 }
 
 /// Forgets everything reading produced, and removes every shard file an
-/// export wrote, since any of them may hold it.
+/// export recorded writing, since any of them may hold it.
 pub async fn forget_read(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let store = Arc::clone(dialogue(&state)?);
     let dir = state.shards_dir.clone();
     let removed = tokio::task::spawn_blocking(move || -> Result<usize, ApiError> {
+        // Held across both, so an export cannot take its snapshot before the
+        // works are forgotten and write its files after they are removed.
+        let held = exported::exclusive();
         let removed = store.forget_read()?;
         if let Some(dir) = dir {
-            exported::remove_all(&store, &dir).map_err(|e| storage_error(&e))?;
+            exported::remove_all(&held, &store, &dir).map_err(|e| storage_error(&e))?;
         }
         Ok(removed)
     })
@@ -1110,8 +1172,13 @@ pub async fn check_pack(State(state): State<Arc<AppState>>) -> Result<Json<PackC
 
 #[cfg(test)]
 mod tests {
-    use super::{DialogueStore, EmbedderSettings, embed, embedder_settings};
+    use super::{
+        DialogueStore, EmbedderSettings, ExportBody, embed, embedder_settings, export, exported,
+        forget_read,
+    };
     use crate::state::AppState;
+    use axum::Json;
+    use axum::extract::State;
     use std::sync::Arc;
     use tsuburu_embed::runner::Runner;
     use tsuburu_fetch::{FetchConfig, HttpFetcher};
@@ -1122,6 +1189,64 @@ mod tests {
 
     fn saved() -> EmbedderSettings {
         EmbedderSettings { url: "http://127.0.0.1:8080".into(), model: "Qwen3-Embedding-4B".into() }
+    }
+
+    /// A machine holding one work the reader read, exporting into a
+    /// folder of its own.
+    fn exchanging(dir: &tempfile::TempDir) -> (Arc<AppState>, Arc<DialogueStore>) {
+        let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+        read(&store, 777_000_201);
+        let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+        let state = AppState::new(fetcher, Config::default())
+            .with_dialogue(Arc::clone(&store))
+            .with_shards_dir(dir.path().join("shards"));
+        (Arc::new(state), store)
+    }
+
+    /// A work the reader read, as reading files it.
+    fn read(store: &DialogueStore, id: i32) {
+        let page = tsuburu_dialogue::PageText { page: 0, lines: vec![format!("{id}")] };
+        assert_eq!(store.merge_pages(id, &[page], true).unwrap(), 1);
+    }
+
+    /// Long enough for a request that does not wait for the lock to finish.
+    const UNLOCKED_REQUEST: std::time::Duration = std::time::Duration::from_millis(300);
+
+    #[tokio::test]
+    async fn delete_all_forgets_nothing_while_an_export_holds_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = exchanging(&dir);
+        let held = exported::exclusive();
+
+        let deleting = tokio::spawn(forget_read(State(Arc::clone(&state))));
+        tokio::time::sleep(UNLOCKED_REQUEST).await;
+
+        assert!(store.text(777_000_201).unwrap().is_some(), "forgot while an export ran");
+        drop(held);
+        let Json(answer) = deleting.await.unwrap().unwrap();
+        assert_eq!(answer["removed"], 1);
+        assert!(store.text(777_000_201).unwrap().is_none());
+    }
+
+    /// The export reads the store only once it holds the lock, so it writes
+    /// what the store holds then, not what it held when it was asked.
+    #[tokio::test]
+    async fn an_export_reads_the_store_only_once_it_holds_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = exchanging(&dir);
+        let held = exported::exclusive();
+
+        let exporting = tokio::spawn(export(
+            State(Arc::clone(&state)),
+            Json(ExportBody { background_only: false }),
+        ));
+        tokio::time::sleep(UNLOCKED_REQUEST).await;
+        read(&store, 777_000_202);
+        drop(held);
+
+        let Json(written) = exporting.await.unwrap().unwrap();
+        let galleries: usize = written.files.iter().map(|file| file.galleries).sum();
+        assert_eq!(galleries, 2);
     }
 
     #[test]

@@ -27,6 +27,18 @@ fn app(shards: Option<std::path::PathBuf>) -> axum::Router {
     router(Arc::new(state), Reach::ThisMachine)
 }
 
+/// As [`app`], with a dialogue index kept beside the shard folder.
+fn app_with_index(shards: &std::path::Path) -> axum::Router {
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let cfg =
+        Config { scheme: "http".into(), ltn_domain: "127.0.0.1:9".into(), ..Config::default() };
+    let store = tsuburu_dialogue::DialogueStore::open(shards.join("dialogue.redb")).unwrap();
+    let state = AppState::full(fetcher, cfg, None, None)
+        .with_dialogue(Arc::new(store))
+        .with_shards_dir(shards.to_path_buf());
+    router(Arc::new(state), Reach::ThisMachine)
+}
+
 async fn call(
     app: axum::Router,
     method: &str,
@@ -102,41 +114,45 @@ async fn only_a_shard_name_names_a_shard() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
-/// A well-formed name for a file that is not there stops before the platform
-/// is asked, which is why handing over can be tested at all.
+/// A well-formed name of a file no export recorded stops before the platform
+/// is asked, whether the file is there or not, which is why handing over can
+/// be tested at all.
 #[tokio::test]
-async fn a_shard_that_is_not_there_is_said_to_be_missing() {
+async fn a_shard_tsuburu_did_not_export_is_not_handed_over() {
     let dir = tempfile::tempdir().unwrap();
-    let body = serde_json::json!({ "names": ["dialogue-1-2-0123456789abcdef.tsd"] }).to_string();
-    let request = Request::builder()
-        .method("POST")
-        .uri("/api/dialogue/shards/hand-over")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body))
-        .unwrap();
-    let response = app(Some(dir.path().into())).oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["code"], "no_handoff");
-    assert!(json["message"].as_str().unwrap().contains("not there"));
+    let present = "dialogue-1-2-0123456789abcdef.tsd";
+    std::fs::write(dir.path().join(present), b"copied in").unwrap();
+    for name in [present, "dialogue-3-4-0123456789abcdef.tsd"] {
+        let body = serde_json::json!({ "names": [name] }).to_string();
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/dialogue/shards/hand-over")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app_with_index(dir.path()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            json["message"].as_str().unwrap().contains("not a shard tsuburu exported"),
+            "{json}"
+        );
+    }
 }
 
+/// Only what an export recorded is offered: a file named like a shard that
+/// no export wrote, and everything else in the folder, are not listed.
 #[tokio::test]
-async fn shards_already_written_are_listed_without_an_export() {
+async fn a_shard_named_file_no_export_wrote_is_not_listed() {
     let dir = tempfile::tempdir().unwrap();
-    let shard = "dialogue-100-199-fedcba9876543210.tsd";
-    std::fs::write(dir.path().join(shard), b"not really a shard").unwrap();
-    // Everything else in the directory is somebody else's business.
+    std::fs::write(dir.path().join("dialogue-100-199-fedcba9876543210.tsd"), b"not ours").unwrap();
     std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
 
     let (status, body) =
-        call(app(Some(dir.path().into())), "GET", "/api/dialogue/shards", Body::empty()).await;
+        call(app_with_index(dir.path()), "GET", "/api/dialogue/shards", Body::empty()).await;
     assert_eq!(status, StatusCode::OK);
-    let files = body["files"].as_array().unwrap();
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0]["name"], shard);
-    assert_eq!(files[0]["bytes"], 18);
+    assert_eq!(body["files"], serde_json::json!([]));
 }
 
 fn urlencoding(value: &str) -> String {

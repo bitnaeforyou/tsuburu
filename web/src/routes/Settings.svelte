@@ -67,6 +67,19 @@
   let artifactResult = $state<string | null>(null)
   let backgroundOnly = $state(true)
   let shards = $state<api.ShardListing | null>(null)
+  // Exported files the delete would still remove, so it is offered even once
+  // nothing read is kept, and can be tried again after a removal failed.
+  const exportsLeft = $derived(!!shards && shards.files.length > 0)
+  // Shard-named files no export recorded, which tsuburu neither offers nor
+  // removes unless the reader confirms. `confirmedOld` is the set counted
+  // when the question opened, and the only one the answer removes.
+  let oldShards = $state<string[]>([])
+  let removingOld = $state(false)
+  let confirmedOld = $state<string[]>([])
+  let oldBusy = $state(false)
+  let oldError = $state<unknown>(null)
+  let removeOldButton = $state<HTMLButtonElement | null>(null)
+  let removeOldCancelButton = $state<HTMLButtonElement | null>(null)
   let exchangeResult = $state<string | null>(null)
   let exchanging = $state(false)
   // What this machine can do with an exported file: shown where it is on a
@@ -343,6 +356,7 @@
     } finally {
       await loadCache()
       void reloadShards()
+      void reloadOldShards()
       cacheBusy = false
       await settleForgetAll()
     }
@@ -355,6 +369,64 @@
     await tick()
     if (document.activeElement && document.activeElement !== document.body) return
     ;(forgetCancelButton ?? forgetAllButton ?? cacheHeading)?.focus()
+  }
+
+  async function reloadOldShards() {
+    try {
+      oldShards = (await api.oldShards()).names
+    } catch {
+      // Nothing is offered for removal that may not be there.
+      oldShards = []
+    }
+  }
+
+  // Counted again as the question opens, so what the reader confirms is
+  // exactly what they were told.
+  async function askRemoveOld() {
+    oldError = null
+    try {
+      confirmedOld = (await api.oldShards()).names
+    } catch (cause) {
+      oldError = cause
+      return
+    }
+    oldShards = confirmedOld
+    if (confirmedOld.length === 0) return
+    removingOld = true
+    await tick()
+    removeOldCancelButton?.focus()
+  }
+
+  // Taking the question back while the removal runs would not stop it.
+  async function cancelRemoveOld() {
+    if (oldBusy) return
+    removingOld = false
+    await tick()
+    removeOldButton?.focus()
+  }
+
+  function onRemoveOldKey(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    void cancelRemoveOld()
+  }
+
+  async function removeOld() {
+    oldBusy = true
+    oldError = null
+    try {
+      await api.removeOldShards(confirmedOld)
+      removingOld = false
+    } catch (cause) {
+      oldError = cause
+    } finally {
+      await reloadOldShards()
+      oldBusy = false
+      await tick()
+      if (!document.activeElement || document.activeElement === document.body) {
+        ;(removeOldCancelButton ?? removeOldButton)?.focus()
+      }
+    }
   }
 
   async function reloadShards() {
@@ -485,6 +557,10 @@
       exchangeResult = cause instanceof Error ? cause.message : String(cause)
     } finally {
       exchanging = false
+      // Also after a failure: the new files may be written while an earlier
+      // one could not be removed, and the list has to say so.
+      void reloadShards()
+      void reloadOldShards()
     }
   }
 
@@ -514,6 +590,7 @@
         if (!shards && listing.files.length) shards = listing
       })
       .catch(() => {})
+    void reloadOldShards()
   })
 
   async function importFiles(event: Event) {
@@ -1034,25 +1111,30 @@
       <div class="exchange">
         <h2 bind:this={cacheHeading} tabindex="-1">{t('dialogue.cache')}</h2>
         <p class="muted small">{t('dialogue.cacheNote')}</p>
-        {#if cache && cache.total > 0}
+        {#if cache && (cache.total > 0 || exportsLeft)}
+          {#if cache.total === 0}<p class="muted small">{t('dialogue.cacheEmpty')}</p>{/if}
           <div class="row">
-            <span class="muted small">
-              {t('dialogue.cacheSummary', {
-                works: number(cache.total),
-                size: formatBytes(cache.bytes),
-              })}{meaningSearchOffered && cache.vectors > 0
-                ? ` · ${t('dialogue.cacheVectors', { n: number(cache.vectors) })}`
-                : ''}
-            </span>
+            {#if cache.total > 0}
+              <span class="muted small">
+                {t('dialogue.cacheSummary', {
+                  works: number(cache.total),
+                  size: formatBytes(cache.bytes),
+                })}{meaningSearchOffered && cache.vectors > 0
+                  ? ` · ${t('dialogue.cacheVectors', { n: number(cache.vectors) })}`
+                  : ''}
+              </span>
+            {/if}
             {#if forgetting}
               <!-- A group named by the question, so the answer that takes
                    focus is announced with what it answers. -->
               <span class="forget-confirm" role="group" aria-labelledby="forget-all-question">
                 <span class="muted small" id="forget-all-question">
-                  {t('dialogue.forgetConfirm', {
-                    works: number(cache.total),
-                    size: formatBytes(cache.bytes),
-                  })}
+                  {cache.total > 0
+                    ? t('dialogue.forgetConfirm', {
+                        works: number(cache.total),
+                        size: formatBytes(cache.bytes),
+                      })
+                    : t('dialogue.forgetExportsConfirm')}
                 </span>
                 <button onclick={forgetEverything} onkeydown={onForgetConfirmKey} disabled={cacheBusy}>
                   {t('dialogue.forgetYes')}
@@ -1072,7 +1154,9 @@
               </button>
             {/if}
           </div>
-          <p class="muted small">{t('dialogue.forgetTakesExports')}</p>
+          <p class="muted small">
+            {t(handoff === 'share' ? 'dialogue.forgetTakesExportsHere' : 'dialogue.forgetTakesExports')}
+          </p>
           <ul class="kept">
             {#each cache.items as item (item.id)}
               <li>
@@ -1132,7 +1216,49 @@
             {t('dialogue.importShards')}
           </label>
         </div>
-        <p class="muted small">{t('dialogue.exportReplaces')}</p>
+        <p class="muted small">
+          {t(handoff === 'share' ? 'dialogue.exportReplacesHere' : 'dialogue.exportReplaces')}
+        </p>
+        {#if oldShards.length > 0 || removingOld}
+          <p class="muted small">
+            {t(handoff === 'share' ? 'dialogue.oldExportsHere' : 'dialogue.oldExports', {
+              n: number(removingOld ? confirmedOld.length : oldShards.length),
+            })}
+          </p>
+          <div class="row">
+            {#if removingOld}
+              <!-- A group named by the question, so the answer that takes
+                   focus is announced with what it answers. -->
+              <span class="confirm" role="group" aria-labelledby="remove-old-question">
+                <span class="muted small" id="remove-old-question">
+                  {t('dialogue.removeOldConfirm', { n: number(confirmedOld.length) })}
+                </span>
+                <button onclick={removeOld} onkeydown={onRemoveOldKey} disabled={oldBusy}>
+                  {t('dialogue.removeOldYes')}
+                </button>
+                <button
+                  bind:this={removeOldCancelButton}
+                  onclick={cancelRemoveOld}
+                  onkeydown={onRemoveOldKey}
+                  aria-disabled={oldBusy || undefined}
+                >
+                  {t('common.cancel')}
+                </button>
+              </span>
+            {:else}
+              <button bind:this={removeOldButton} onclick={askRemoveOld} disabled={oldBusy}>
+                {t('dialogue.removeOldExports', { n: number(oldShards.length) })}
+              </button>
+            {/if}
+          </div>
+        {/if}
+        {#if oldError}
+          {@render failure(
+            'remove-old-failure',
+            oldError,
+            explainRefusal(oldError, 'settings.failed.removeOldExports'),
+          )}
+        {/if}
         {#if exchangeResult}<p class="muted small">{exchangeResult}</p>{/if}
         {#if shards && shards.files.length}
           {@const names = shards.files.map((f) => f.name)}
@@ -1414,6 +1540,30 @@
     }
   }
   .forget-confirm {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+  }
+
+  /* Cancel while the removal runs: dimmed through the label, the border and
+     the fill, so the focus ring it holds keeps its full contrast; the
+     keyboard path is stopped in `cancelRemoveOld()`. */
+  .confirm [aria-disabled='true'] {
+    color: color-mix(in srgb, currentColor 50%, transparent);
+    border-color: color-mix(in srgb, var(--edge) 50%, transparent);
+    background-color: color-mix(in srgb, var(--surface) 50%, transparent);
+    pointer-events: none;
+    scale: none;
+  }
+  /* Forced colours replace the mixed colours above with system ones. */
+  @media (forced-colors: active) {
+    .confirm [aria-disabled='true'] {
+      color: GrayText;
+      border-color: GrayText;
+    }
+  }
+  .confirm {
     display: flex;
     flex-wrap: wrap;
     gap: 0.75rem;
