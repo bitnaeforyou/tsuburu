@@ -223,6 +223,8 @@ describe('coming back', () => {
   test('waits for a list that arrives later', async () => {
     leftAt(range(777000001, 3), 777000003, 550)
     teardown = keepPlace({ returnFocus: true })
+    // Fetched again, the list comes frames after the screen does.
+    await vi.advanceTimersByTimeAsync(400)
     expect(scrollBy).not.toHaveBeenCalled()
     list(range(777000001, 3))
     await vi.advanceTimersByTimeAsync(20)

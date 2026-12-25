@@ -306,6 +306,15 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     settle()
   }
 
+  // One attempt per frame, however many changes the page saw in it.
+  const nextFrame = () => {
+    if (frame) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      attempt()
+    })
+  }
+
   const onInput = () => {
     moved = true
     // Whatever the reader does with the page says where they want to be.
@@ -317,18 +326,12 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     document.documentElement.classList.add(PLACING_CLASS)
     // The list arrives when it arrives; every change to the page is a chance
     // that the card is there now.
-    observer = new MutationObserver(() => {
-      if (frame) return
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        attempt()
-      })
-    })
+    observer = new MutationObserver(nextFrame)
     observer.observe(document.body, { childList: true, subtree: true })
     settledLists.add(attempt)
     attempt()
     // Before the next paint, after whatever the screen drew this turn.
-    if (!frame) frame = requestAnimationFrame(attempt)
+    nextFrame()
     if (!settling) timers.push(setTimeout(stopRestoring, WAIT_MS))
   }
 
