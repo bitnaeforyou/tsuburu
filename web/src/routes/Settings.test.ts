@@ -944,7 +944,7 @@ describe('deleting what reading kept', () => {
 
   // A slow read answered after a later one must not bring back a work the
   // reader deleted in between.
-  test('a retry is busy while it reads, and a stale answer is dropped', async () => {
+  test('a retry is busy while it reads, keeps focus, and a stale answer is dropped', async () => {
     kept.works = works as never
     forgettingOne.mockClear()
     forgettingOne.mockRejectedValueOnce(new Error('Failed to fetch'))
@@ -968,9 +968,16 @@ describe('deleting what reading kept', () => {
 
       const slow = deferred()
       kept.answers.push(slow.promise)
+      ;(retry() as HTMLElement).focus()
       await fireEvent.click(retry() as HTMLElement)
       await settle()
-      expect((retry() as HTMLButtonElement).disabled, 'the retry is busy').toBe(true)
+      expect(retry()?.getAttribute('aria-disabled'), 'the retry is busy').toBe('true')
+      expect((retry() as HTMLButtonElement).disabled, 'a busy retry stays focusable').toBe(false)
+      expect(document.activeElement, 'focus stays on the retry').toBe(retry())
+      const readsBefore = listing.mock.calls.length
+      await fireEvent.click(retry() as HTMLElement)
+      await settle()
+      expect(listing.mock.calls.length, 'a busy retry starts no second read').toBe(readsBefore)
 
       const quick = deferred()
       kept.answers.push(quick.promise)

@@ -241,6 +241,13 @@
     }
   }
 
+  // `aria-disabled` rather than `disabled`: disabling the focused button
+  // would drop keyboard focus to the page body while the read is in flight.
+  function retryCache() {
+    if (cacheLoading) return
+    void loadCache()
+  }
+
   // What a delete took leaves the list at once, so a list that then cannot be
   // read again does not keep offering works that are gone.
   function dropFromCache(id: number) {
@@ -255,8 +262,8 @@
     }
   }
 
-  // The list is read again after a refusal too: the delete goes one work at
-  // a time, so some may be gone already.
+  // The list is read again after a refusal too: a refused delete removes
+  // nothing, but the list on screen may be out of date by then.
   async function forgetOne(id: number) {
     cacheBusy = true
     cacheError = null
@@ -1002,7 +1009,7 @@
             cacheListError,
             explainRefusal(cacheListError, 'settings.failed.cacheList'),
           )}
-          <button onclick={loadCache} disabled={cacheLoading} aria-describedby="cache-list-failure">
+          <button onclick={retryCache} aria-disabled={cacheLoading} aria-describedby="cache-list-failure">
             {t('common.retry')}
           </button>
         {/if}
