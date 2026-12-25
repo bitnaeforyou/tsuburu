@@ -108,9 +108,9 @@ rm -rf "$out/Payload"
 # leave, or whose Info.plist version is not the tag's. A published build
 # stops here instead of after every other build. A bare ad-hoc linker
 # signature passes; sideloading replaces it.
-check=(python3 -I -B "$here/../tools/altstore-source.py" --check --ipa "$ipa")
-[ -z "${TSUBURU_RELEASES:-}" ] || check+=(--tag "v$version")
-"${check[@]}" || {
+set -- python3 -I -B "$here/../tools/altstore-source.py" --check --ipa "$ipa"
+[ -z "${TSUBURU_RELEASES:-}" ] || set -- "$@" --tag "v$version"
+"$@" || {
   if [ -n "${TSUBURU_RELEASES:-}" ]; then
     rm -f "$ipa"
     exit 1
