@@ -2031,6 +2031,39 @@ impl DialogueStore {
         Ok(shards)
     }
 
+    /// Whether the Settings export of this kind, made now, would pass on
+    /// every work in `ids`: each still has text and a record
+    /// [`JobRecord::is_shared`] lets through, and a background-only export
+    /// would not be refused (see [`DialogueError::HistoryUnread`]).
+    ///
+    /// A file an earlier export wrote holds `ids`. When this is false, one
+    /// of them has since become the reader's: read, chosen, withheld or
+    /// deleted, or its record no longer parses. Reads only the marks those
+    /// paths already write, so it keeps no trace of its own.
+    ///
+    /// # Errors
+    ///
+    /// The database errors of a read.
+    pub fn shares_all(&self, ids: &[i32], background_only: bool) -> Result<bool, DialogueError> {
+        if background_only && self.history_unread.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let tx = self.db.begin_read().map_err(db_err)?;
+        let texts = tx.open_table(TEXT).map_err(db_err)?;
+        let jobs = tx.open_table(JOBS).map_err(db_err)?;
+        for &id in ids {
+            if texts.get(id).map_err(db_err)?.is_none() {
+                return Ok(false);
+            }
+            let Some(raw) = jobs.get(id).map_err(db_err)? else { return Ok(false) };
+            let Some(job) = parsed_job(raw.value()) else { return Ok(false) };
+            if !job.is_shared(background_only, false) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Merges a shard. Galleries already indexed here are left alone.
     ///
     /// Takes the shard by value: on a re-sync nearly every entry is skipped,

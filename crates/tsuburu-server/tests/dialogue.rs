@@ -2791,3 +2791,299 @@ async fn a_work_queued_from_history_after_the_sweep_leaves_the_background_only_s
     let shards = dir.path().join("shards");
     assert_eq!(exported_ids(&g, &shards, true).await, [SWEPT]);
 }
+
+/// The reader's page and the Settings share over one machine: a library for
+/// the history, the dialogue index behind `grinder`, and a shard folder.
+fn sharing_app(
+    dir: &tempfile::TempDir,
+    grinder: Arc<Grinder>,
+) -> (axum::Router, std::path::PathBuf) {
+    let library = tsuburu_store::Store::open(dir.path().join("library.redb")).unwrap();
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let shards = dir.path().join("shards");
+    let state = AppState::full(fetcher, Config::default(), Some(library), Some(grinder))
+        .with_shards_dir(shards.clone());
+    (router(Arc::new(state), Reach::ThisMachine), shards)
+}
+
+/// Exports through the Settings route and returns the names written.
+async fn export_through(app: &axum::Router, background_only: bool) -> Vec<String> {
+    let body = serde_json::json!({ "background_only": background_only });
+    let (status, written) = call(app.clone(), "POST", "/api/dialogue/export", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{written}");
+    assert_eq!(written["withdrawn"], 0, "{written}");
+    written["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap().into())
+        .collect()
+}
+
+/// What Settings is told about the shard folder: the names offered, and how
+/// many earlier files are withdrawn.
+async fn offered_and_withdrawn(app: &axum::Router) -> (Vec<String>, u64) {
+    let (status, listed) = call(app.clone(), "GET", "/api/dialogue/shards", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let names =
+        listed["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().into());
+    (names.collect(), listed["withdrawn"].as_u64().unwrap())
+}
+
+/// Asserts that no route hands `names` out: not the list, not a download,
+/// not a hand-over (refused before the platform is asked).
+async fn handed_out_by_no_route(app: &axum::Router, names: &[String]) {
+    let (offered, withdrawn) = offered_and_withdrawn(app).await;
+    assert!(offered.is_empty(), "still offered: {offered:?}");
+    assert_eq!(withdrawn, names.len() as u64);
+    for name in names {
+        let (status, _) =
+            call(app.clone(), "GET", &format!("/api/dialogue/shards/{name}"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name} was downloaded");
+    }
+    let body = serde_json::json!({ "names": names });
+    let (status, refused) =
+        call(app.clone(), "POST", "/api/dialogue/shards/hand-over", Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+}
+
+/// The owner's rule: once a work becomes the reader's, every earlier export
+/// holding it stops being offered until the next export. Reading it (the
+/// page's history request, with read indexing on or off) is one way; a
+/// full export is withdrawn only when the work also leaves the full share.
+#[tokio::test]
+async fn an_earlier_export_holding_a_work_read_since_is_no_longer_offered() {
+    const READ: i32 = 777_000_951;
+    const SWEPT: i32 = 777_000_952;
+    for read_indexing in [true, false] {
+        for background_only in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (grinder, _store) = two_swept_works(&dir, [READ, SWEPT], read_indexing).await;
+            let (app, shards) = sharing_app(&dir, grinder);
+            let names = export_through(&app, background_only).await;
+            assert_eq!(offered_and_withdrawn(&app).await, (names.clone(), 0));
+
+            let page = Some(reader_progress(0));
+            let (status, saved) =
+                call(app.clone(), "PUT", &format!("/api/history/{READ}"), page).await;
+            assert_eq!(status, StatusCode::OK, "{saved}");
+
+            let case = format!("read_indexing={read_indexing} background_only={background_only}");
+            // A withheld work leaves the full share too; a read one stays in it.
+            if background_only || !read_indexing {
+                handed_out_by_no_route(&app, &names).await;
+                assert_eq!(names_in(&shards), names, "{case}: withdrawn, not removed");
+                let again = export_through(&app, background_only).await;
+                assert_eq!(offered_and_withdrawn(&app).await, (again, 0), "{case}");
+            } else {
+                assert_eq!(offered_and_withdrawn(&app).await, (names, 0), "{case}");
+            }
+        }
+    }
+}
+
+/// A backup restore sends the history request for each restored work, so an
+/// export made before the restore stops being offered as soon as it holds
+/// one of them.
+#[tokio::test]
+async fn restoring_a_backup_withdraws_the_earlier_exports_holding_its_works() {
+    const RESTORED: i32 = 777_000_953;
+    const SWEPT: i32 = 777_000_954;
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, _store) = two_swept_works(&dir, [RESTORED, SWEPT], true).await;
+    let (app, _shards) = sharing_app(&dir, grinder);
+    let names = export_through(&app, true).await;
+
+    for id in [RESTORED, 777_000_955] {
+        let (status, saved) =
+            call(app.clone(), "PUT", &format!("/api/history/{id}"), Some(reader_progress(0))).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+    }
+
+    handed_out_by_no_route(&app, &names).await;
+}
+
+/// Choosing a work the sweep finished (a hunt, or a queue from the reading
+/// history) makes it the reader's: the background-only export holding it is
+/// withdrawn, and a full one, which passes chosen works on, stays.
+#[tokio::test]
+async fn an_earlier_background_only_export_holding_a_work_chosen_since_is_no_longer_offered() {
+    const CHOSEN: i32 = 777_000_956;
+    const SWEPT: i32 = 777_000_957;
+    for background_only in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (grinder, _store) = two_swept_works(&dir, [CHOSEN, SWEPT], true).await;
+        let (app, _shards) = sharing_app(&dir, grinder);
+        let names = export_through(&app, background_only).await;
+
+        let body = serde_json::json!({ "text": format!("{CHOSEN}") });
+        let (status, queued) = call(app.clone(), "POST", "/api/dialogue/enqueue", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{queued}");
+
+        if background_only {
+            handed_out_by_no_route(&app, &names).await;
+        } else {
+            assert_eq!(offered_and_withdrawn(&app).await, (names, 0));
+        }
+    }
+}
+
+/// The hunt route is the other way to choose a work; it reaches the same
+/// store write as the queue from history, and the same withdrawal.
+#[tokio::test]
+async fn an_earlier_background_only_export_holding_a_work_hunted_since_is_no_longer_offered() {
+    const HUNTED: i32 = 777_000_958;
+    const SWEPT: i32 = 777_000_959;
+    let hitomi = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/galleriesindex/version"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("1788594832"))
+        .mount(&hitomi)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::path("/tag/female:glasses-all.nozomi"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(HUNTED.to_be_bytes()))
+        .mount(&hitomi)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    store.enqueue(&[HUNTED, SWEPT], Priority::Background).unwrap();
+    finish_sweeping(&store, HUNTED);
+    finish_sweeping(&store, SWEPT);
+    let cfg = Config {
+        scheme: "http".into(),
+        ltn_domain: hitomi.uri().trim_start_matches("http://").into(),
+        ..Config::default()
+    };
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let grinder = Arc::new(Grinder::new(
+        Arc::clone(&fetcher),
+        cfg.clone(),
+        Arc::clone(&store),
+        Arc::new(MockOcr::default()),
+    ));
+    let state = AppState::full(fetcher, cfg, None, Some(grinder))
+        .with_shards_dir(dir.path().join("shards"));
+    let app = router(Arc::new(state), Reach::ThisMachine);
+    let names = export_through(&app, true).await;
+
+    let hunt = serde_json::json!({ "q": "female:glasses" });
+    let (status, body) = call(app.clone(), "POST", "/api/dialogue/hunt", Some(hunt)).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    handed_out_by_no_route(&app, &names).await;
+}
+
+/// Deleting one work leaves no record that says it was the reader's, and
+/// the sweep may store it again later. Every earlier export holding it is
+/// withdrawn, full or not, and stays withdrawn through that sweep until the
+/// next export; "Delete all of it" removes the withdrawn file like any other.
+#[tokio::test]
+async fn an_earlier_export_holding_a_work_deleted_since_stays_withdrawn_until_the_next_export() {
+    const DELETED: i32 = 777_000_960;
+    const SWEPT: i32 = 777_000_961;
+    for background_only in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (grinder, store) = two_swept_works(&dir, [DELETED, SWEPT], true).await;
+        let (app, shards) = sharing_app(&dir, grinder);
+        let names = export_through(&app, background_only).await;
+
+        let (status, deleted) =
+            call(app.clone(), "DELETE", &format!("/api/dialogue/stored/{DELETED}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{deleted}");
+        assert_eq!(deleted["removed"], true);
+        handed_out_by_no_route(&app, &names).await;
+
+        store.enqueue(&[DELETED], Priority::Background).unwrap();
+        finish_sweeping(&store, DELETED);
+        handed_out_by_no_route(&app, &names).await;
+
+        let (status, forgotten) = call(app.clone(), "DELETE", "/api/dialogue/stored", None).await;
+        assert_eq!(status, StatusCode::OK, "{forgotten}");
+        assert!(names_in(&shards).is_empty(), "the withdrawn file stayed");
+        let again = export_through(&app, background_only).await;
+        assert_eq!(offered_and_withdrawn(&app).await, (again, 0));
+    }
+}
+
+/// The first start of this version keeps works in the reading history out,
+/// and every start marks the works owed a mark; either way the export made
+/// before that start, holding such a work, is not offered after it.
+#[tokio::test]
+async fn an_earlier_export_holding_a_work_marked_at_the_next_start_is_no_longer_offered() {
+    const READ: i32 = 777_000_962;
+    const SWEPT: i32 = 777_000_963;
+    for owed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dialogue.redb");
+        let shards = dir.path().join("shards");
+        let app_over = |store: DialogueStore| {
+            let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+            let state = AppState::new(fetcher, Config::default())
+                .with_dialogue(Arc::new(store))
+                .with_shards_dir(shards.clone());
+            router(Arc::new(state), Reach::ThisMachine)
+        };
+        let history = |works: Vec<i32>, unmarked: Vec<i32>| tsuburu_dialogue::ReadingHistory {
+            works: Ok(works),
+            unmarked: Ok(unmarked),
+            setting: "grinder",
+            mark: |_| tsuburu_dialogue::ReadingMark::Read,
+        };
+        let store = if owed {
+            // Reconciled at an earlier start, with nothing read then.
+            DialogueStore::open_with_history(&path, history(Vec::new(), Vec::new())).unwrap()
+        } else {
+            DialogueStore::open(&path).unwrap()
+        };
+        store.enqueue(&[READ, SWEPT], Priority::Background).unwrap();
+        finish_sweeping(&store, READ);
+        finish_sweeping(&store, SWEPT);
+        let app = app_over(store);
+        let names = export_through(&app, true).await;
+        drop(app);
+
+        let next =
+            if owed { history(Vec::new(), vec![READ]) } else { history(vec![READ], Vec::new()) };
+        let store = DialogueStore::open_with_history(&path, next).unwrap();
+        assert!(store.job(READ).unwrap().unwrap().from_reading, "owed={owed}");
+
+        handed_out_by_no_route(&app_over(store), &names).await;
+    }
+}
+
+/// A mark that could not be written leaves the session unsure which works
+/// the reader read, so every background-only export file stops being
+/// offered, as new background-only exports are refused; a full one is
+/// still offered.
+#[tokio::test]
+async fn a_mark_that_failed_to_write_withdraws_every_earlier_background_only_export() {
+    const READ: i32 = 777_000_964;
+    for background_only in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let disk =
+            FillingDisk { inner: redb::backends::InMemoryBackend::new(), full: Arc::clone(&full) };
+        let store = Arc::new(DialogueStore::open_on("filling.redb", disk).unwrap());
+        store.enqueue(&[READ], Priority::Background).unwrap();
+        finish_sweeping(&store, READ);
+        let library = tsuburu_store::Store::open(dir.path().join("library.redb")).unwrap();
+        let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+        let state = AppState::full(fetcher, Config::default(), Some(library), None)
+            .with_dialogue(store)
+            .with_shards_dir(dir.path().join("shards"));
+        let app = router(Arc::new(state), Reach::ThisMachine);
+        let names = export_through(&app, background_only).await;
+        full.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let (status, _) =
+            call(app.clone(), "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0)))
+                .await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        full.store(false, std::sync::atomic::Ordering::SeqCst);
+        if background_only {
+            handed_out_by_no_route(&app, &names).await;
+        } else {
+            assert_eq!(offered_and_withdrawn(&app).await, (names, 0));
+        }
+    }
+}

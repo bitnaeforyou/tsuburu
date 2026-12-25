@@ -346,6 +346,10 @@ pub struct ShardFile {
 pub struct ExportResponse {
     pub directory: String,
     pub files: Vec<ShardFile>,
+    /// Files an earlier export wrote that are no longer offered, because a
+    /// work in them has become the reader's since. None just after an
+    /// export, which replaces them.
+    pub withdrawn: usize,
 }
 
 /// Writes the shards and removes the ones earlier exports wrote, so a full
@@ -377,11 +381,12 @@ pub async fn export(
             }
             Err(err) => return Err(err.into()),
         };
-        write_export(&held, &store, &into, &shards, Shard::encode)
+        let share = exported::Share::of(body.background_only);
+        write_export(&held, &store, &into, share, &shards, Shard::encode)
     })
     .await
     .map_err(|e| storage_error(&e))??;
-    Ok(Json(ExportResponse { directory: dir.display().to_string(), files }))
+    Ok(Json(ExportResponse { directory: dir.display().to_string(), files, withdrawn: 0 }))
 }
 
 /// Packs `shards` with `encode` and puts them in `dir` in place of what
@@ -395,6 +400,7 @@ fn write_export(
     held: &exported::Exclusive,
     store: &DialogueStore,
     dir: &std::path::Path,
+    share: exported::Share,
     shards: &[Shard],
     encode: impl Fn(&Shard) -> Result<Vec<u8>, tsuburu_dialogue::ShardError>,
 ) -> Result<Vec<ShardFile>, ApiError> {
@@ -416,9 +422,10 @@ fn write_export(
             bytes: encoded.len() as u64,
             galleries: shard.entries.len(),
         });
-        files.push((name, encoded));
+        let galleries = shard.entries.iter().map(|entry| entry.gallery_id).collect();
+        files.push(exported::NewFile { name, bytes: encoded, galleries });
     }
-    exported::replace(held, store, dir, &files).map_err(|e| storage_error(&e))?;
+    exported::replace(held, store, dir, share, &files).map_err(|e| storage_error(&e))?;
     Ok(listed)
 }
 
@@ -434,16 +441,19 @@ pub async fn stored_shards(
     let dir = shards_dir(&state)?.clone();
     let directory = dir.display().to_string();
     let Some(store) = state.dialogue.as_ref().map(Arc::clone) else {
-        return Ok(Json(ExportResponse { directory, files: Vec::new() }));
+        return Ok(Json(ExportResponse { directory, files: Vec::new(), withdrawn: 0 }));
     };
     let offered = tokio::task::spawn_blocking(move || exported::offered(&store, &dir))
         .await
         .map_err(|e| storage_error(&e))??;
     // How many works are in one is in the file, and decoding every shard to
     // draw a list is a second of waiting for a number beside a name.
-    let files =
-        offered.into_iter().map(|(name, bytes)| ShardFile { name, bytes, galleries: 0 }).collect();
-    Ok(Json(ExportResponse { directory, files }))
+    let files = offered
+        .files
+        .into_iter()
+        .map(|(name, bytes)| ShardFile { name, bytes, galleries: 0 })
+        .collect();
+    Ok(Json(ExportResponse { directory, files, withdrawn: offered.withdrawn }))
 }
 
 #[derive(Debug, Serialize)]
@@ -1106,15 +1116,27 @@ pub async fn stored(
     }))
 }
 
-/// Forgets one gallery's text.
+/// Forgets one gallery's text, and withdraws every earlier export file that
+/// holds it for good: once the record is gone nothing says the work was the
+/// reader's, and the sweep may store it again.
 pub async fn forget(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i32>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let store = Arc::clone(dialogue(&state)?);
-    let removed = tokio::task::spawn_blocking(move || store.forget(id))
-        .await
-        .map_err(|e| storage_error(&e))??;
+    let removed = tokio::task::spawn_blocking(move || -> Result<bool, DialogueError> {
+        // Held across both, so no export records a file holding the work
+        // between the two.
+        let held = exported::exclusive();
+        let removed = store.forget(id)?;
+        // A failure is answered: deleting the work again retries it, and
+        // until then the files are not offered anyway while the work has no
+        // record (see `exported::offered`).
+        exported::withdraw_holding(&held, &store, id)?;
+        Ok(removed)
+    })
+    .await
+    .map_err(|e| storage_error(&e))??;
     Ok(Json(serde_json::json!({ "removed": removed })))
 }
 
@@ -1370,13 +1392,14 @@ mod tests {
         let shards = dir.path().join("shards");
         let again = store.export_shards(tsuburu_dialogue::SHARD_RANGE, false).unwrap();
 
-        let failed = write_export(&exported::exclusive(), &store, &shards, &again, |_| {
+        let share = exported::Share::Full;
+        let failed = write_export(&exported::exclusive(), &store, &shards, share, &again, |_| {
             Err(tsuburu_dialogue::ShardError::Corrupt("too big to pack".into()))
         });
 
         assert!(failed.is_err());
         assert_eq!(std::fs::read_dir(&shards).unwrap().count(), 0, "the earlier file stayed");
-        assert!(exported::offered(&store, &shards).unwrap().is_empty());
+        assert_eq!(exported::offered(&store, &shards).unwrap(), exported::Offered::default());
     }
 
     /// Swept works the sweep alone put here.
