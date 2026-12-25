@@ -1607,6 +1607,19 @@ describe('shard files tsuburu did not export', () => {
     expect(said).toContain(t('error.code.history_unread'))
   })
 
+  test('the export result region takes no visible room until it holds a result', async () => {
+    exporting.mockRejectedValueOnce(new ApiError('unavailable', 'the reading history could not be read', 'history_unread'))
+    const screen = render(Settings)
+    await settle()
+    const silent = screen.getAllByRole('status').filter((region) => !region.textContent)
+    expect(silent.length).toBeGreaterThan(0)
+    for (const region of silent) expect(region).toHaveClass('sr-only')
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.export') }))
+    await settle()
+    const result = screen.getAllByRole('status').find((region) => region.textContent === t('error.code.history_unread'))
+    expect(result).not.toHaveClass('sr-only')
+  })
+
   test('the Export button keeps focus while the export runs and takes no second press', async () => {
     let finish: (value: unknown) => void = () => {}
     exporting.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))

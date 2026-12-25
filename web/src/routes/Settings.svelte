@@ -1323,8 +1323,9 @@
         {/if}
         <!-- In the page before a removal ends, so its outcome is spoken. -->
         <p class="sr-only" role="status">{oldOutcome}</p>
-        <!-- Always in the page, so a refusal or result put in it is spoken. -->
-        <p class="muted small" role="status">{exchangeResult ?? ''}</p>
+        <!-- Always in the page, so a refusal or result put in it is spoken;
+             visually hidden while empty, so it adds no gap to the grid. -->
+        <p class="muted small" class:sr-only={!exchangeResult} role="status">{exchangeResult ?? ''}</p>
         {#if shards && shards.files.length}
           {@const names = shards.files.map((f) => f.name)}
           <ul class="files">
