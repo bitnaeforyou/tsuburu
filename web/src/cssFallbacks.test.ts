@@ -4,21 +4,30 @@
 /// fallback. One that reads a custom property is never dropped at parse
 /// time: it fails once the value is computed, after the cascade has dropped
 /// the fallback, and the property falls back to its initial value. Those
-/// use the role's channel token instead, which gives the same colour.
+/// use the role's channel token instead, which gives the same colour. A
+/// custom property is never dropped at parse time either, so none may hold a
+/// `color-mix()`, and a style set in markup or from script has no such
+/// fallback to lean on, so `color-mix()` stays inside stylesheets.
 
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 
 const SRC = dirname(fileURLToPath(import.meta.url))
+const INDEX_HTML = join(SRC, '..', 'index.html')
+const STYLE_BLOCK = /<style[^>]*>([\s\S]*?)<\/style>/g
 
-function stylesheets(folder: string): string[] {
+function sourceFiles(folder: string, name: RegExp): string[] {
   return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
     const path = join(folder, entry.name)
-    if (entry.isDirectory()) return stylesheets(path)
-    return /\.(svelte|css)$/.test(entry.name) ? [path] : []
+    if (entry.isDirectory()) return sourceFiles(path, name)
+    return name.test(entry.name) ? [path] : []
   })
+}
+
+function stylesheets(folder: string): string[] {
+  return sourceFiles(folder, /\.(svelte|css)$/)
 }
 
 /// The CSS of a component's `<style>` blocks, or the whole of a `.css` file,
@@ -26,7 +35,7 @@ function stylesheets(folder: string): string[] {
 function cssOf(path: string, source: string): string {
   const css = path.endsWith('.css')
     ? source
-    : [...source.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((found) => found[1]).join('\n')
+    : [...source.matchAll(STYLE_BLOCK)].map((found) => found[1]).join('\n')
   return css.replace(/\/\*[\s\S]*?\*\//g, '')
 }
 
@@ -42,6 +51,10 @@ function unguardedMixes(css: string): string[] {
     declarations.forEach((declaration, at) => {
       if (!/color-mix\(/.test(declaration)) return
       const property = declaration.slice(0, declaration.indexOf(':')).trim()
+      if (property.startsWith('--')) {
+        found.push(`${declaration}: a custom property keeps it unparsed, so no fallback can hold`)
+        return
+      }
       if (/var\(/.test(declaration)) {
         found.push(`${declaration}: reads a custom property, so no fallback can hold; use the -rgb channel token`)
         return
@@ -76,6 +89,31 @@ test('the check flags a mix without a fallback and a mix that reads a custom pro
       'a { background: rgb(var(--bg-rgb) / 70%); background: color-mix(in srgb, var(--bg) 70%, transparent); }',
     ),
   ).toHaveLength(1)
+})
+
+/// Whether `source` holds a `color-mix()` outside its `<style>` blocks: in a
+/// `style=` attribute, a `style:` directive or a string script sets.
+function mixesOutsideStylesheets(source: string): boolean {
+  return /color-mix\(/.test(source.replace(STYLE_BLOCK, ''))
+}
+
+test('no color-mix() sits in markup or script, where no fallback holds', () => {
+  const files = [
+    ...sourceFiles(SRC, /\.(svelte|ts)$/).filter((path) => !path.endsWith('.test.ts')),
+    ...(existsSync(INDEX_HTML) ? [INDEX_HTML] : []),
+  ]
+  expect(files.some((path) => path.endsWith('.svelte')), 'the scan reaches the components').toBe(true)
+  const mixed = files.filter((path) => mixesOutsideStylesheets(readFileSync(path, 'utf8')))
+  expect(mixed.map((path) => relative(SRC, path))).toEqual([])
+})
+
+test('the check flags a mix in a custom property, a style attribute or a style directive', () => {
+  expect(unguardedMixes(':root { --tint: red; --tint: color-mix(in srgb, red 50%, blue); }')).toHaveLength(1)
+  const attribute = '<div style="color: red; color: color-mix(in srgb, red 50%, blue)"></div>'
+  expect(mixesOutsideStylesheets(attribute)).toBe(true)
+  expect(mixesOutsideStylesheets('<div style:color={`color-mix(in srgb, red ${n}%, blue)`}></div>')).toBe(true)
+  const styleBlock = '<div></div>\n<style>\n  a { color: red; color: color-mix(in srgb, red 50%, blue); }\n</style>'
+  expect(mixesOutsideStylesheets(styleBlock)).toBe(false)
 })
 
 const APP_CSS = readFileSync(join(SRC, 'app.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')

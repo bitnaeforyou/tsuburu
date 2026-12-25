@@ -30,7 +30,7 @@ const SKIPPED_DIRS = new Set(['target', 'node_modules', 'dist', 'gen'])
 /// deeper negation such as `all(unix, not(any(test)))` would still start a
 /// region, which reads more than it should and so cannot hide a hash.
 const ANY_TEST_MEMBER = String.raw`(?:test|feature\s*=\s*"[^"]*")`
-const TEST_CFG = String.raw`#\[cfg\((?:test|all\([^\]]*(?<![\w"-]|not\()test(?![\w"-])[^\]]*\)|any\(\s*(?:${ANY_TEST_MEMBER}\s*,\s*)*test(?:\s*,\s*${ANY_TEST_MEMBER})*\s*,?\s*\))\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+`
+const TEST_CFG = String.raw`#\[cfg\((?:test|all\([^\]]*(?<![\w"-]|not\()test(?![\w"-])[^\]]*\)|any\(\s*(?:${ANY_TEST_MEMBER}\s*,\s*)*test(?:\s*,\s*${ANY_TEST_MEMBER})*\s*,?\s*\))\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^()]*\))?\s+)?mod\s+`
 /// A `#[cfg(test)]` on a single item (a helper, a hook) can sit well above
 /// the test module, so the test region starts at one that opens a module, or
 /// at the first test function, whichever comes first.
@@ -38,9 +38,10 @@ const TEST_MODULE_START = new RegExp(TEST_CFG + String.raw`\w+\s*\{`)
 const TEST_ATTRIBUTE = /#\[(?:tokio::)?test\b/
 /// A test module kept in its own file is test code from its first line.
 const OUT_OF_LINE_TEST_MODULE = new RegExp(TEST_CFG + String.raw`(\w+)\s*;`, 'g')
-/// Any module behind `cfg(any(…))`, inline or out of line, with its members.
-const ANY_CFG_MODULE =
-  /#\[cfg\(any\(((?:[^()\]]|\([^()\]]*\))*)\)\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+(\w+)/g
+const CFG_OPEN = '#[cfg('
+/// What may follow a module's cfg, once its parentheses close, up to the
+/// module's name.
+const CFG_TO_MODULE = /^\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^()]*\))?\s+)?mod\s+(\w+)/
 /// Modules behind `any(test, <not a feature>)` that were looked at and are
 /// production code tests also build, so only their own test modules are
 /// read. A module that holds test data must not be added here; give its data
@@ -147,19 +148,72 @@ function anyMembers(list: string): string[] {
   return members
 }
 
-/// The modules in `source` behind an `any(…)` that names `test` beside
-/// something other than a feature. The region rule does not read them,
-/// because such a module is usually production code that tests also build,
-/// but one that holds test data would then go unread, so each must be a
-/// decision: listed in `PRODUCTION_MODULES_TESTS_BUILD`, or given a cfg the
-/// region reads.
-function mixedTestModules(path: string, source: string): string[] {
-  return [...source.matchAll(ANY_CFG_MODULE)]
-    .filter(([, list]) => {
-      const members = anyMembers(list)
-      return members.includes('test') && members.some((member) => !new RegExp(`^${ANY_TEST_MEMBER}$`).test(member))
-    })
-    .map(([, , name]) => `${relative(ROOT, path).split(sep).join('/')}: mod ${name}`)
+/// The index of the `)` that closes the `(` just before `from`, or -1.
+function closingParen(text: string, from: number): number {
+  let depth = 0
+  for (let at = from; at < text.length; at += 1) {
+    if (text[at] === '(') depth += 1
+    if (text[at] === ')') {
+      if (depth === 0) return at
+      depth -= 1
+    }
+  }
+  return -1
+}
+
+/// Every module in `source` behind a `#[cfg(…)]`, with the whole cfg (its
+/// parentheses balanced, at any depth) and where its attribute starts.
+function cfgModules(source: string): { cfg: string; name: string; at: number }[] {
+  const modules: { cfg: string; name: string; at: number }[] = []
+  for (let at = source.indexOf(CFG_OPEN); at >= 0; at = source.indexOf(CFG_OPEN, at + 1)) {
+    const open = at + CFG_OPEN.length
+    const close = closingParen(source, open)
+    if (close < 0) continue
+    const module = CFG_TO_MODULE.exec(source.slice(close + 1))
+    if (module) modules.push({ cfg: source.slice(open, close), name: module[1], at })
+  }
+  return modules
+}
+
+/// How the scan treats a module's cfg: `test` (the region reads it),
+/// `mixed` (an `any(…)` of `test` and something other than a feature, which
+/// the region leaves unread), `production` (no `test`, `not(test)`, or an
+/// `all(…)` naming `test` only as `not(test)`), or `unknown` (`test` anywhere else, such as
+/// nested under another `any(…)` or `all(…)`).
+function classifyCfg(cfg: string): 'test' | 'mixed' | 'production' | 'unknown' {
+  const bare = cfg.replace(/"[^"]*"/g, '""').trim()
+  const namesTest = (expression: string) => /(?<![\w"-])test(?![\w"-])/.test(expression)
+  if (!namesTest(bare)) return 'production'
+  if (bare === 'test') return 'test'
+  const call = /^(all|any|not)\s*\(([\s\S]*)\)$/.exec(bare)
+  if (!call) return 'unknown'
+  const members = anyMembers(call[2])
+  const testMembers = members.filter(namesTest)
+  if (call[1] === 'not') return members.length === 1 && members[0] === 'test' ? 'production' : 'unknown'
+  if (call[1] === 'all') {
+    if (testMembers.every((member) => member === 'test')) return 'test'
+    if (testMembers.every((member) => /^not\s*\(\s*test\s*\)$/.test(member))) return 'production'
+    return 'unknown'
+  }
+  if (!testMembers.every((member) => member === 'test')) return 'unknown'
+  const feature = new RegExp(`^${ANY_TEST_MEMBER}$`)
+  return members.every((member) => feature.test(member)) ? 'test' : 'mixed'
+}
+
+/// The modules in `source` whose cfg the scan cannot leave alone: a `mixed`
+/// one must be a decision, listed in `PRODUCTION_MODULES_TESTS_BUILD` or
+/// given a cfg the region reads; an `unknown` one, or a `test` one the
+/// region's pattern does not match, means the scan and the tree disagree.
+function undecidedCfgModules(path: string, source: string): string[] {
+  const file = relative(ROOT, path).split(sep).join('/')
+  const regionStart = new RegExp(`^${TEST_CFG}`)
+  return cfgModules(source).flatMap(({ cfg, name, at }) => {
+    const kind = classifyCfg(cfg)
+    if (kind === 'mixed') return [`${file}: mod ${name}`]
+    if (kind === 'unknown') return [`${file}: mod ${name}: cfg(${cfg}) cannot be classified`]
+    if (kind === 'test' && !regionStart.test(source.slice(at))) return [`${file}: mod ${name}: the region misses cfg(${cfg})`]
+    return []
+  })
 }
 
 /// The files `#[cfg(test)] mod name;` in `path` loads, by Rust's module path
@@ -300,15 +354,17 @@ test('a production module that tests also build is not read as test data', () =>
   expect(languages?.text.startsWith('#[cfg(test)]')).toBe(true)
 })
 
-test('every module behind any(test, <not a feature>) has been decided', () => {
+test('every module behind a cfg naming test is read, decided or classified', () => {
   const undecided = rustSources
-    .flatMap(({ path, source }) => mixedTestModules(path, source))
+    .flatMap(({ path, source }) => undecidedCfgModules(path, source))
     .filter((module) => !PRODUCTION_MODULES_TESTS_BUILD.has(module))
   expect(undecided).toEqual([])
   for (const decided of PRODUCTION_MODULES_TESTS_BUILD) {
     const file = decided.slice(0, decided.indexOf(':'))
     const source = readFileSync(join(ROOT, ...file.split('/')), 'utf8')
-    expect(mixedTestModules(join(ROOT, ...file.split('/')), source), 'a decided module is still there').toContain(decided)
+    expect(undecidedCfgModules(join(ROOT, ...file.split('/')), source), 'a decided module is still there').toContain(
+      decided,
+    )
   }
 })
 
@@ -329,8 +385,40 @@ test('a data module behind any(test, <not a feature>) is found, a test or featur
     '#[cfg(test)]',
     'mod tests;',
   ].join('\n')
-  expect(mixedTestModules(lib, source)).toEqual(['crates/example/src/lib.rs: mod vectors', 'crates/example/src/lib.rs: mod linux'])
+  expect(undecidedCfgModules(lib, source)).toEqual([
+    'crates/example/src/lib.rs: mod vectors',
+    'crates/example/src/lib.rs: mod linux',
+  ])
   expect(anyMembers('all(unix, target_os = "linux"), test')).toEqual(['all(unix, target_os = "linux")', 'test'])
+})
+
+test('a cfg is walked whole, and one naming test where the scan cannot place it fails', () => {
+  const lib = join(ROOT, 'crates', 'example', 'src', 'lib.rs')
+  const source = [
+    '#[cfg(any(test, all(unix, not(target_os = "macos"))))]',
+    'mod nested {',
+    '}',
+    '#[cfg(all(any(test, unix), feature = "x"))]',
+    'mod inside_all;',
+    '#[cfg(not(test))]',
+    'mod production;',
+    '#[cfg(all(unix, not(test)))]',
+    'mod also_production;',
+    '#[cfg(all(test, any(unix, windows)))]',
+    'pub(in crate::outer) mod deep {',
+    '}',
+  ].join('\n')
+  expect(cfgModules(source).map(({ cfg }) => cfg)).toEqual([
+    'any(test, all(unix, not(target_os = "macos")))',
+    'all(any(test, unix), feature = "x")',
+    'not(test)',
+    'all(unix, not(test))',
+    'all(test, any(unix, windows))',
+  ])
+  expect(undecidedCfgModules(lib, source)).toEqual([
+    'crates/example/src/lib.rs: mod nested',
+    'crates/example/src/lib.rs: mod inside_all: cfg(all(any(test, unix), feature = "x")) cannot be classified',
+  ])
 })
 
 test('an out-of-line test module whose file is not found is reported, not dropped', () => {

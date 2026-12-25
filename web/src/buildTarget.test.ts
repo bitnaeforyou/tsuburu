@@ -1,8 +1,9 @@
 /// The built bundle has to parse in the oldest WebKit the iOS shell runs on.
 /// It reads `dist`, so it runs after `npm run build`, and refuses a `dist`
 /// older than the source it would vouch for. It checks JavaScript syntax
-/// only: not the stylesheet and not runtime APIs. The other tests here pin
-/// the build target and the type check's library to that same floor.
+/// and, of the stylesheet, only the `user-select` prefix; not runtime APIs.
+/// The other tests here pin the build target and the type check's library
+/// to that same floor.
 ///
 /// "Older" goes by modification times, and the test trusts them: a `dist`
 /// copied without its times (`cp -r`, an artifact downloaded into a later CI
@@ -36,11 +37,15 @@ const LOOKBEHIND = /\(\?<[=!]/
 const NEWER_FLAGS = /v/
 
 function bundles(): { name: string; code: string }[] {
+  return builtAssets('.js')
+}
+
+function builtAssets(extension: string): { name: string; code: string }[] {
   if (!existsSync(ASSETS)) {
     throw new Error('web/dist/assets is missing: run `npm run build` before `npm test`.')
   }
-  const names = readdirSync(ASSETS).filter((name) => name.endsWith('.js'))
-  if (names.length === 0) throw new Error('web/dist/assets holds no .js file: run `npm run build` first.')
+  const names = readdirSync(ASSETS).filter((name) => name.endsWith(extension))
+  if (names.length === 0) throw new Error(`web/dist/assets holds no ${extension} file: run \`npm run build\` first.`)
   const built = Math.min(...names.map((name) => statSync(join(ASSETS, name)).mtimeMs))
   const changed = newestSourceChange()
   if (changed.at > built) {
@@ -135,6 +140,37 @@ test('the build targets the Safari of the oldest iOS the shell runs on', () => {
     bundle?: { iOS?: { minimumSystemVersion?: string } }
   }
   expect(tauri.bundle?.iOS?.minimumSystemVersion).toBe(IOS_FLOOR)
+  const podfile = readFileSync(join(ROOT, 'mobile', 'src-tauri', 'gen', 'apple', 'Podfile'), 'utf8')
+  expect(podfile.match(/^\s*platform\s+:ios,\s*'([\d.]+)'/m)?.[1]).toBe(IOS_FLOOR)
+})
+
+/// The `user-select` declarations in `css` that no `-webkit-user-select` of
+/// the same value directly precedes.
+function unprefixedUserSelects(css: string): string[] {
+  return [...css.matchAll(/(?<![\w-])user-select:\s*([\w-]+)/g)]
+    .filter((declaration) => {
+      const prefixed = new RegExp(String.raw`-webkit-user-select:\s*${declaration[1]}\s*;\s*$`)
+      return !prefixed.test(css.slice(0, declaration.index))
+    })
+    .map((declaration) => declaration[0])
+}
+
+// Safari 15.5 honours only `-webkit-user-select`. The source writes the
+// standard property alone and the build adds the prefix for the Safari
+// target, so this holds the build to that.
+test('every built user-select carries the -webkit- form Safari 15.5 reads', () => {
+  const sheets = builtAssets('.css')
+  expect(sheets.some(({ code }) => /user-select:/.test(code)), 'the built CSS has a user-select').toBe(true)
+  for (const { name, code } of sheets) {
+    expect(unprefixedUserSelects(code), name).toEqual([])
+  }
+})
+
+test('the check flags a user-select without its -webkit- form just before it', () => {
+  expect(unprefixedUserSelects('a{-webkit-user-select:none;user-select:none}')).toEqual([])
+  expect(unprefixedUserSelects('a{user-select:none}')).toEqual(['user-select:none'])
+  expect(unprefixedUserSelects('a{-webkit-user-select:all;user-select:none}')).toEqual(['user-select:none'])
+  expect(unprefixedUserSelects('a{-webkit-user-select:none;color:red;user-select:none}')).toEqual(['user-select:none'])
 })
 
 test(`the type check allows no built-in newer than ES${NEWEST_LIB}`, () => {
