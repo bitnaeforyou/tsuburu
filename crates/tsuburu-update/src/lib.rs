@@ -14,7 +14,9 @@
 mod android;
 pub mod signed;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "ios"))]
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -612,12 +614,23 @@ impl Updater {
     /// Whatever this platform means by becoming the newer version.
     ///
     /// A computer writes the new program over the old one and is restarted; a
-    /// phone cannot, and hands the package to the system installer instead.
+    /// phone cannot. Android hands the package to the system installer, and
+    /// an iPhone has nothing published to update itself from.
     async fn become_newer(self: &Arc<Self>) -> Result<Applied, UpdateError> {
         #[cfg(target_os = "android")]
         return self.hand_to_installer().await;
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_os = "ios")]
+        return self.nothing_for_this_phone().await;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         return self.replace_self().await;
+    }
+
+    /// What `replace_self` answered on an iPhone, which no release publishes
+    /// a file for, without compiling the `tar` it would go on to start.
+    #[cfg(target_os = "ios")]
+    async fn nothing_for_this_phone(self: &Arc<Self>) -> Result<Applied, UpdateError> {
+        let release = self.latest().await?.ok_or(UpdateError::Unpublished)?;
+        Err(UpdateError::NoAsset(release.tag_name))
     }
 
     /// Fetches the phone package and opens the installer on it.
@@ -662,7 +675,7 @@ impl Updater {
         Ok(Applied::Done(version))
     }
 
-    #[cfg_attr(target_os = "android", allow(dead_code))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn replace_self(self: &Arc<Self>) -> Result<Applied, UpdateError> {
         let release = self.latest().await?.ok_or(UpdateError::Unpublished)?;
         let want = asset_for(std::env::consts::OS, std::env::consts::ARCH)
@@ -711,6 +724,7 @@ impl Updater {
     /// transfer, a redirect onto another host, a truncated download and an
     /// older release's files under a newer tag all refuse rather than become
     /// the running program.
+    #[cfg_attr(target_os = "ios", allow(dead_code, reason = "an iPhone fetches no update"))]
     async fn fetch_as_published(
         self: &Arc<Self>,
         release: &Release,
@@ -849,11 +863,13 @@ fn cache_dir() -> Result<PathBuf, UpdateError> {
 /// command includes the directory the program is in, so an install directory
 /// somebody else can write to is a way to be handed a different `tar` - and
 /// this one is run on bytes that have just been downloaded.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn system_tar() -> &'static str {
     if cfg!(windows) { r"C:\Windows\System32\tar.exe" } else { "/usr/bin/tar" }
 }
 
 /// The one file in the unpacked archive that is the program.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn find_binary(dir: &Path) -> Option<PathBuf> {
     let wanted = if cfg!(windows) { "tsuburu.exe" } else { "tsuburu" };
     let mut stack = vec![dir.to_path_buf()];
@@ -871,6 +887,7 @@ fn find_binary(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Puts `fresh` where `here` is, keeping the old one until the new one lands.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn swap(here: &Path, fresh: &Path) -> Result<(), UpdateError> {
     let aside = here.with_extension("old");
     let _ = std::fs::remove_file(&aside);
@@ -896,7 +913,7 @@ pub fn sweep() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 fn runnable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
@@ -1283,9 +1300,9 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         assert_eq!(asset_for("freebsd", "x86_64"), None);
     }
 
-    /// No file for a phone is what keeps `replace_self` from reaching `tar`
-    /// there: Android hands the package to the installer, and on iOS the
-    /// missing file ends the update before anything is started.
+    /// No release publishes a desktop file for a phone, which is why a phone
+    /// build can leave `replace_self` and its `tar` out: Android hands the
+    /// package to the installer, and an iPhone says there is no file.
     #[test]
     fn a_phone_has_no_file_to_unpack() {
         for arch in ["aarch64", "x86_64"] {
