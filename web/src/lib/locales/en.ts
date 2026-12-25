@@ -511,6 +511,8 @@ export const en = {
   'dialogue.export': 'Export',
   'dialogue.exportReplaces': 'Exporting replaces the shard files tsuburu has a record of exporting. It removes only those; nothing else in its shard folder is touched.',
   'dialogue.exportReplacesHere': 'Exporting replaces the shard files tsuburu has a record of exporting. It removes only those, and nothing else.',
+  'dialogue.withdrawnExports': '{n} earlier export files may hold works you opened, chose or deleted since, so tsuburu no longer offers them. Export again to replace them.',
+  'dialogue.withdrawnExports.one': '{n} earlier export file may hold works you opened, chose or deleted since, so tsuburu no longer offers it. Export again to replace it.',
   'dialogue.oldExports': 'The shard folder holds {n} shard files tsuburu does not count as its own exports: an earlier version may have left them, they may have changed since they were exported, or someone else put them there. tsuburu does not offer them. The button removes only these files.',
   'dialogue.oldExports.one': 'The shard folder holds {n} shard file tsuburu does not count as its own export: an earlier version may have left it, it may have changed since it was exported, or someone else put it there. tsuburu does not offer it. The button removes only this file.',
   'dialogue.oldExportsHere': '{n} shard files here are not counted as tsuburu\'s own exports: an earlier version may have left them, or they changed since they were exported. tsuburu does not offer them. The button removes only these files.',

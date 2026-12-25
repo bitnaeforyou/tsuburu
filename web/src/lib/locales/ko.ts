@@ -509,6 +509,8 @@ export const ko: Messages = {
   'dialogue.export': '내보내기',
   'dialogue.exportReplaces': '내보내면 tsuburu가 내보냈다고 기록해 둔 샤드 파일을 새 파일로 바꿉니다. 지우는 것은 그 파일뿐이고, 샤드 폴더의 다른 파일은 건드리지 않습니다.',
   'dialogue.exportReplacesHere': '내보내면 tsuburu가 내보냈다고 기록해 둔 샤드 파일을 새 파일로 바꿉니다. 지우는 것은 그 파일뿐입니다.',
+  'dialogue.withdrawnExports': '전에 내보낸 파일 {n}개에는 그 뒤에 열어 보거나 고르거나 지운 작품이 들어 있을 수 있어, tsuburu는 더는 건네주지 않습니다. 다시 내보내면 새 파일로 바뀝니다.',
+  'dialogue.withdrawnExports.one': '전에 내보낸 파일 {n}개에는 그 뒤에 열어 보거나 고르거나 지운 작품이 들어 있을 수 있어, tsuburu는 더는 건네주지 않습니다. 다시 내보내면 새 파일로 바뀝니다.',
   'dialogue.oldExports': '샤드 폴더에 tsuburu가 자기가 내보낸 것으로 치지 않는 샤드 파일이 {n}개 있습니다. 이전 버전이 남겼거나, 내보낸 뒤에 바뀌었거나, 다른 누군가가 넣어 둔 파일이라 tsuburu는 건네주지 않습니다. 버튼을 누르면 이 파일들만 지웁니다.',
   'dialogue.oldExports.one': '샤드 폴더에 tsuburu가 자기가 내보낸 것으로 치지 않는 샤드 파일이 {n}개 있습니다. 이전 버전이 남겼거나, 내보낸 뒤에 바뀌었거나, 다른 누군가가 넣어 둔 파일이라 tsuburu는 건네주지 않습니다. 버튼을 누르면 이 파일만 지웁니다.',
   'dialogue.oldExportsHere': 'tsuburu가 자기가 내보낸 것으로 치지 않는 샤드 파일이 {n}개 있습니다. 이전 버전이 남겼거나 내보낸 뒤에 바뀐 파일이라 tsuburu는 건네주지 않습니다. 버튼을 누르면 이 파일들만 지웁니다.',

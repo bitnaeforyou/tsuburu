@@ -61,7 +61,9 @@ const modelPoll = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() 
 const modelSwitch = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
 const packSave = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
 const handingOver = vi.hoisted(() => vi.fn((_names: string[]): Promise<unknown> => new Promise(() => {})))
-const shardFiles = vi.hoisted(() => ({ names: [] as string[] }))
+/// Stands in for `GET /api/dialogue/shards`: the names offered, and how many
+/// earlier files are withdrawn.
+const shardFiles = vi.hoisted(() => ({ names: [] as string[], withdrawn: 0 }))
 /// Stands in for `GET /api/dialogue/old-shards`; `refusal`, when set, is
 /// what the next count is refused with.
 const oldFiles = vi.hoisted(() => ({ names: [] as string[], refusal: null as unknown }))
@@ -144,6 +146,7 @@ vi.mock('../lib/api', async (original) => {
     storedShards: async () => ({
       directory: 'shards',
       files: shardFiles.names.map((name) => ({ name, bytes: 1024, galleries: 0 })),
+      withdrawn: shardFiles.withdrawn,
     }),
     handOverShards: (names: string[]) => handingOver(names),
     oldShards: async () => {
@@ -1002,6 +1005,67 @@ describe('deleting what reading kept', () => {
       }
     },
   )
+
+  // An earlier export holding a work the reader made theirs since is not
+  // offered; Settings says so in one line until the next export replaces it.
+  test.each(['en', 'ko', 'ja'] as const)(
+    'withdrawn export files are counted until the next export, in %s',
+    async (locale) => {
+      i18n.set(locale)
+      shardFiles.names = ['a.tsd']
+      shardFiles.withdrawn = 2
+      exporting.mockImplementationOnce(async () => ({
+        directory: 'shards',
+        files: [{ name: 'c.tsd', bytes: 1024, galleries: 3 }],
+        withdrawn: 0,
+      }))
+      try {
+        const screen = render(Settings)
+        await settle()
+        const line = t('dialogue.withdrawnExports', { n: number(2) })
+        expect(screen.getByText(line)).toBeInTheDocument()
+        expect(screen.getByRole('link', { name: 'a.tsd' })).toBeInTheDocument()
+
+        await fireEvent.click(screen.getByRole('button', { name: t('dialogue.export') }))
+        await settle()
+
+        expect(screen.queryByText(line)).toBeNull()
+      } finally {
+        shardFiles.names = []
+        shardFiles.withdrawn = 0
+        i18n.set('en')
+      }
+    },
+  )
+
+  test('nothing is said about withdrawn files when there are none', async () => {
+    shardFiles.names = ['a.tsd']
+    try {
+      const screen = render(Settings)
+      await settle()
+      expect(screen.getByRole('link', { name: 'a.tsd' })).toBeInTheDocument()
+      expect(screen.queryByText(t('dialogue.withdrawnExports', { n: number(0) }))).toBeNull()
+      expect(document.body.textContent).not.toContain(t('dialogue.withdrawnExports', { n: number(1) }))
+    } finally {
+      shardFiles.names = []
+    }
+  })
+
+  // The delete removes withdrawn files as well, so they alone still offer it.
+  test('withdrawn files alone still offer the delete', async () => {
+    kept.works = { items: [], total: 0, bytes: 0, vectors: 0, unlisted: 0, withheld: 0 }
+    shardFiles.withdrawn = 1
+    try {
+      const screen = render(Settings)
+      await settle()
+      expect(screen.getByText(t('dialogue.withdrawnExports', { n: number(1) }))).toBeInTheDocument()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      expect(screen.getByText(t('dialogue.forgetExportsConfirm'))).toBeInTheDocument()
+    } finally {
+      kept.works = null
+      shardFiles.withdrawn = 0
+    }
+  })
 
   test('with nothing listed, kept out or exported, nothing is offered to delete', async () => {
     kept.works = { items: [], total: 0, bytes: 0, vectors: 0, unlisted: 0, withheld: 0 }

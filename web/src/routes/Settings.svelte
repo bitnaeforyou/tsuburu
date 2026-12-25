@@ -69,9 +69,13 @@
   let artifactError = $state<string | null>(null)
   let backgroundOnly = $state(true)
   let shards = $state<api.ShardListing | null>(null)
+  // Earlier export files no longer offered because a work in them became the
+  // reader's since; the delete still removes them, and the next export too.
+  let withdrawnExports = $state(0)
   // Exported files the delete would still remove, so it is offered even once
   // nothing read is kept, and can be tried again after a removal failed.
-  const exportsLeft = $derived(!!shards && shards.files.length > 0)
+  const exportFilesLeft = $derived((shards?.files.length ?? 0) + withdrawnExports)
+  const exportsLeft = $derived(exportFilesLeft > 0)
   // Works the reader opened that are kept out of every share but not listed:
   // with read indexing off that is all of them, so they are counted.
   const keptOut = $derived(cache ? cache.unlisted + cache.withheld : 0)
@@ -395,8 +399,8 @@
   // lines are still kept.
   function forgetFailure(cause: unknown): string {
     if (!filesLeft(cause)) return explainRefusal(cause, 'settings.failed.forget')
-    return shards
-      ? t('settings.failed.forgetExportsLeft', { n: number(shards.files.length) })
+    return exportFilesLeft > 0
+      ? t('settings.failed.forgetExportsLeft', { n: number(exportFilesLeft) })
       : t('settings.failed.forgetExportsLeftUncounted')
   }
 
@@ -500,10 +504,12 @@
     try {
       const listing = await api.storedShards()
       shards = listing.files.length ? listing : null
+      withdrawnExports = listing.withdrawn ?? 0
     } catch {
       // A folder that cannot be read offers no file, rather than names that
       // may be gone.
       shards = null
+      withdrawnExports = 0
     }
   }
 
@@ -615,6 +621,8 @@
     handoffFailure = null
     try {
       shards = await api.exportShards(backgroundOnly)
+      // An export replaces every earlier file, withdrawn ones included.
+      withdrawnExports = 0
       // The directory is only worth naming where the reader can open it. On
       // a phone it is inside the app, reachable by nothing on the device.
       exchangeResult =
@@ -665,6 +673,7 @@
       .storedShards()
       .then((listing) => {
         if (!shards && listing.files.length) shards = listing
+        withdrawnExports = listing.withdrawn ?? 0
       })
       .catch(() => {})
     void reloadOldShards()
@@ -1311,6 +1320,9 @@
         <p class="muted small">
           {t(handoff === 'share' ? 'dialogue.exportReplacesHere' : 'dialogue.exportReplaces')}
         </p>
+        {#if withdrawnExports > 0}
+          <p class="muted small">{t('dialogue.withdrawnExports', { n: number(withdrawnExports) })}</p>
+        {/if}
         {#if oldShards.length > 0 || removingOld}
           <p class="muted small">
             {t(handoff === 'share' ? 'dialogue.oldExportsHere' : 'dialogue.oldExports', {
