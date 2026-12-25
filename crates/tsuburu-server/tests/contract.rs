@@ -245,14 +245,17 @@ async fn the_dialogue_index_answers_with_what_was_put_in_it() {
     let fixture = Fixture::new().await;
     let dialogue = fixture.dialogue();
     dialogue.enqueue(&[5], Priority::Background).unwrap();
-    dialogue
-        .complete(
-            5,
-            &[PageText {
-                page: 0, lines: vec!["자전거라도 빌리는 게 낫겠어요".into()]
-            }],
-        )
-        .unwrap();
+    assert_eq!(
+        dialogue
+            .complete(
+                5,
+                &[PageText {
+                    page: 0, lines: vec!["자전거라도 빌리는 게 낫겠어요".into()]
+                }],
+            )
+            .unwrap(),
+        tsuburu_dialogue::Recorded::Stored
+    );
     let app = app(fixture.bare().with_dialogue(dialogue));
     let counts = json!({ "pending": 0, "done": 1, "failed": 0 });
 

@@ -143,7 +143,9 @@ impl Priority {
 }
 
 /// What became of a result handed to [`DialogueStore::complete`] or
-/// [`DialogueStore::fail`].
+/// [`DialogueStore::fail`]. Counting a dropped result as stored is the
+/// mistake this exists to prevent, so it is not to be ignored.
+#[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
     Stored,
@@ -456,6 +458,22 @@ fn mark_local_text_as_read(
         jobs.insert(*id, record.as_str()).map_err(db_err)?;
     }
     Ok(marked.len())
+}
+
+/// Marks the readable record of `id` as read, and says whether it changed.
+/// A record that will not parse already counts as read everywhere.
+fn mark_as_read(
+    jobs: &mut redb::Table<'_, i32, &'static str>,
+    id: i32,
+) -> Result<bool, DialogueError> {
+    let parsed = jobs.get(id).map_err(db_err)?.and_then(|raw| parsed_job(raw.value()));
+    let Some(mut job) = parsed else { return Ok(false) };
+    if job.from_reading {
+        return Ok(false);
+    }
+    job.from_reading = true;
+    jobs.insert(id, serde_json::to_string(&job)?.as_str()).map_err(db_err)?;
+    Ok(true)
 }
 
 /// The tables one work's data lives in, open in one write transaction, so
@@ -1173,7 +1191,7 @@ impl DialogueStore {
         from_reading: bool,
     ) -> Result<usize, DialogueError> {
         let tx = begin_write(&self.db)?;
-        let added = {
+        let (added, marked_read) = {
             let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
             let mut queue = tx.open_table(QUEUE).map_err(db_err)?;
             let mut texts = tx.open_table(TEXT).map_err(db_err)?;
@@ -1192,6 +1210,12 @@ impl DialogueStore {
                 merged.push(page.clone());
             }
             let added = merged.len() - before;
+            // A page the reader opened that the sweep had already stored
+            // adds nothing, yet the work is theirs all the same.
+            let marked_read = added == 0
+                && from_reading
+                && pages.iter().any(|page| known.contains(&page.page))
+                && mark_as_read(&mut jobs, id)?;
             if added > 0 {
                 merged.sort_unstable_by_key(|p| p.page);
 
@@ -1225,9 +1249,9 @@ impl DialogueStore {
                     },
                 )?;
             }
-            added
+            (added, marked_read)
         };
-        if added == 0 {
+        if added == 0 && !marked_read {
             // Nothing to say, and an empty commit would still wake everything
             // that watches this store.
             drop(tx);
@@ -2071,6 +2095,23 @@ mod tests {
         assert!(store.text(1).unwrap().is_some());
     }
 
+    /// Every page the reader opens was stored by the sweep already: nothing
+    /// is added, and the work still becomes theirs.
+    #[test]
+    fn a_stored_page_read_again_makes_a_swept_work_the_reader_s() {
+        let (store, _dir) = store();
+        sweep(&store, 1, &[page(0, "배경 색인")]).unwrap();
+        sweep(&store, 7, &[page(0, "배경 색인")]).unwrap();
+
+        assert_eq!(store.merge_pages(7, &[page(0, "다시 읽은 쪽")], true).unwrap(), 0);
+
+        assert!(store.job(7).unwrap().unwrap().from_reading);
+        assert_eq!(shared_ids(&store), [1]);
+        assert_eq!(store.text(7).unwrap().unwrap(), [page(0, "배경 색인")]);
+        assert_eq!(store.merge_pages(1, &[page(0, "다시 색인")], false).unwrap(), 0);
+        assert!(!store.job(1).unwrap().unwrap().from_reading, "only reading marks a work");
+    }
+
     #[test]
     fn a_page_read_into_an_imported_work_makes_the_work_the_reader_s() {
         let (store, _dir) = store();
@@ -2105,7 +2146,7 @@ mod tests {
                     .import_works(vec![(7, vec![page(0, "가져온 줄")])], "corpus", 10, |_| {})
                     .unwrap();
             } else {
-                store.complete(7, &[page(0, "찾은 줄")]).unwrap();
+                assert_eq!(store.complete(7, &[page(0, "찾은 줄")]).unwrap(), Recorded::Stored);
             }
             store.merge_pages(7, &[page(1, "읽은 쪽")], true).unwrap();
 
@@ -2251,28 +2292,22 @@ mod tests {
 
     /// Finishes `id` as the sweep would, queueing it first if nothing has:
     /// the sweep only reads queued works, and drops a result whose job is
-    /// gone.
-    fn sweep(
-        store: &DialogueStore,
-        id: i32,
-        pages: &[PageText],
-    ) -> Result<Recorded, DialogueError> {
+    /// gone. A job is always there, so the result is always stored.
+    fn sweep(store: &DialogueStore, id: i32, pages: &[PageText]) -> Result<(), DialogueError> {
         if store.job(id)?.is_none() {
             store.enqueue(&[id], Priority::Background)?;
         }
-        store.complete(id, pages)
+        assert_eq!(store.complete(id, pages)?, Recorded::Stored, "{id}");
+        Ok(())
     }
 
     /// As `sweep`, for a work the sweep could not read.
-    fn sweep_failed(
-        store: &DialogueStore,
-        id: i32,
-        error: &str,
-    ) -> Result<Recorded, DialogueError> {
+    fn sweep_failed(store: &DialogueStore, id: i32, error: &str) -> Result<(), DialogueError> {
         if store.job(id)?.is_none() {
             store.enqueue(&[id], Priority::Background)?;
         }
-        store.fail(id, error)
+        assert_eq!(store.fail(id, error)?, Recorded::Stored, "{id}");
+        Ok(())
     }
 
     fn queued(store: &DialogueStore) -> Vec<i32> {
@@ -2290,13 +2325,13 @@ mod tests {
         store.enqueue(&[7, 8], Priority::Background).unwrap();
         break_job(&store, 7);
 
-        store.fail(7, "no page could be recognised").unwrap();
+        assert_eq!(store.fail(7, "no page could be recognised").unwrap(), Recorded::Stored);
 
         assert_eq!(store.job(7).unwrap().unwrap().status, Status::Failed);
         assert_eq!(queued(&store), [8], "the damaged record's queue key stays");
 
         break_job(&store, 8);
-        store.complete(8, &[page(0, "다 읽었다")]).unwrap();
+        assert_eq!(store.complete(8, &[page(0, "다 읽었다")]).unwrap(), Recorded::Stored);
         assert_eq!(store.job(8).unwrap().unwrap().status, Status::Done);
         assert!(queued(&store).is_empty());
     }
@@ -2383,7 +2418,7 @@ mod tests {
     #[test]
     fn a_failure_over_an_unreadable_record_keeps_its_text_the_reader_s() {
         let (store, _dir) = read_then_broken();
-        store.fail(7, "no page could be recognised").unwrap();
+        assert_eq!(store.fail(7, "no page could be recognised").unwrap(), Recorded::Stored);
         assert_kept_as_read(&store);
     }
 
@@ -2392,7 +2427,7 @@ mod tests {
     #[test]
     fn a_sweep_finishing_over_an_unreadable_record_keeps_it_the_reader_s() {
         let (store, _dir) = read_then_broken();
-        store.complete(7, &[page(0, "다시 색인")]).unwrap();
+        assert_eq!(store.complete(7, &[page(0, "다시 색인")]).unwrap(), Recorded::Stored);
         assert_kept_as_read(&store);
     }
 
@@ -2449,7 +2484,7 @@ mod tests {
             let (store, _dir) = store();
             store.enqueue(&[7], priority).unwrap();
             break_job(&store, 7);
-            store.complete(7, &[page(0, "배경 색인")]).unwrap();
+            assert_eq!(store.complete(7, &[page(0, "배경 색인")]).unwrap(), Recorded::Stored);
             assert!(store.job(7).unwrap().unwrap().from_reading, "{priority:?}");
             assert!(shared_ids(&store).is_empty(), "{priority:?} would be shared");
         }
@@ -2462,7 +2497,7 @@ mod tests {
             store.enqueue(&[7], Priority::Hunt).unwrap();
             break_job(&store, 7);
             store.enqueue_with(&[7], Priority::Background, force).unwrap();
-            store.complete(7, &[page(0, "배경 색인")]).unwrap();
+            assert_eq!(store.complete(7, &[page(0, "배경 색인")]).unwrap(), Recorded::Stored);
             assert!(store.job(7).unwrap().unwrap().from_reading, "force={force}");
             assert!(shared_ids(&store).is_empty(), "force={force}");
         }
@@ -2518,8 +2553,8 @@ mod tests {
         store.enqueue_with(&[7, 8], Priority::Hunt, true).unwrap();
         assert_eq!(store.forget_read().unwrap(), 2);
 
-        store.complete(7, &[page(0, "다시 색인")]).unwrap();
-        store.fail(8, "no page could be recognised").unwrap();
+        assert_eq!(store.complete(7, &[page(0, "다시 색인")]).unwrap(), Recorded::Dropped);
+        assert_eq!(store.fail(8, "no page could be recognised").unwrap(), Recorded::Dropped);
 
         for id in [7, 8] {
             assert!(store.text(id).unwrap().is_none(), "{id} came back");
@@ -2649,12 +2684,12 @@ mod tests {
         for priority in [Priority::Hunt, Priority::Imported] {
             let (store, _dir) = store();
             store.enqueue(&[7], priority).unwrap();
-            store.fail(7, "the network went away").unwrap();
+            assert_eq!(store.fail(7, "the network went away").unwrap(), Recorded::Stored);
             assert_eq!(store.enqueue(&[7], Priority::Background).unwrap(), 1, "{priority:?}");
             assert_eq!(store.job(7).unwrap().unwrap().priority, priority);
             assert_eq!(queued(&store), [7], "{priority:?}: one key per work");
 
-            store.complete(7, &[page(0, "배경 색인")]).unwrap();
+            assert_eq!(store.complete(7, &[page(0, "배경 색인")]).unwrap(), Recorded::Stored);
             assert_eq!(store.job(7).unwrap().unwrap().priority, priority);
             assert!(shared_ids(&store).is_empty(), "{priority:?} would be shared");
         }
@@ -2669,14 +2704,14 @@ mod tests {
                 .import_works(vec![(7, vec![page(0, "가져온 줄")])], "corpus", 10, |_| {})
                 .unwrap();
             store.enqueue(&[8], priority).unwrap();
-            store.complete(8, &[page(0, "찾은 줄")]).unwrap();
+            assert_eq!(store.complete(8, &[page(0, "찾은 줄")]).unwrap(), Recorded::Stored);
 
             store.enqueue_with(&[7, 8], Priority::Background, true).unwrap();
             for id in [7, 8] {
                 assert_eq!(store.job(id).unwrap().unwrap().priority, priority, "{id}");
             }
-            store.complete(7, &[page(0, "다시 색인")]).unwrap();
-            store.complete(8, &[page(0, "다시 색인")]).unwrap();
+            assert_eq!(store.complete(7, &[page(0, "다시 색인")]).unwrap(), Recorded::Stored);
+            assert_eq!(store.complete(8, &[page(0, "다시 색인")]).unwrap(), Recorded::Stored);
             for id in [7, 8] {
                 assert_eq!(store.job(id).unwrap().unwrap().priority, priority, "{id}");
             }
@@ -2700,7 +2735,7 @@ mod tests {
         assert_eq!(size(&store), (2, 2), "while it waits");
         assert_eq!(store.stored(true, 10).unwrap()[0].pages, 2);
 
-        store.fail(7, "no page could be recognised").unwrap();
+        assert_eq!(store.fail(7, "no page could be recognised").unwrap(), Recorded::Stored);
         assert_eq!(size(&store), (2, 2), "after a failure");
         assert!(store.job(7).unwrap().unwrap().from_reading, "a failure cleared the read mark");
         assert!(shared_ids(&store).is_empty(), "a failed read work would be shared");
@@ -2748,7 +2783,7 @@ mod tests {
                 store.enqueue_with(&[7], Priority::Background, true).unwrap();
             }),
             ("fail", |store| {
-                store.fail(7, "no page could be recognised").unwrap();
+                assert_eq!(store.fail(7, "no page could be recognised").unwrap(), Recorded::Stored);
             }),
             ("merge_pages", |store| {
                 store.merge_pages(7, &[page(1, "읽은 쪽")], true).unwrap();

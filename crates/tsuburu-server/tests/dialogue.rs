@@ -82,7 +82,7 @@ async fn recognised_pages_are_stored_in_reading_order() {
     assert_eq!(pages[0].lines, vec!["그럼", "자전거라도", "빌리는 게 낫겠어요"]);
 
     g.store().enqueue(&[42], Priority::Background).unwrap();
-    g.store().complete(42, &pages).unwrap();
+    assert_eq!(g.store().complete(42, &pages).unwrap(), tsuburu_dialogue::Recorded::Stored);
     let hits = g.store().search("자전거라도 빌리는 게", 10).unwrap();
     assert_eq!(hits[0].gallery_id, 42);
     assert!(hits[0].exact);
@@ -119,15 +119,18 @@ async fn a_platform_without_recognition_still_searches_what_is_in_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
     store.enqueue(&[7], Priority::Background).unwrap();
-    store
-        .complete(
-            7,
-            &[tsuburu_dialogue::PageText {
-                page: 1,
-                lines: vec!["자전거라도 빌리는 게 낫겠어요".into()],
-            }],
-        )
-        .unwrap();
+    assert_eq!(
+        store
+            .complete(
+                7,
+                &[tsuburu_dialogue::PageText {
+                    page: 1,
+                    lines: vec!["자전거라도 빌리는 게 낫겠어요".into()],
+                }],
+            )
+            .unwrap(),
+        tsuburu_dialogue::Recorded::Stored
+    );
 
     let (status, body) =
         call(app_without_ocr(Arc::clone(&store)), "GET", "/api/dialogue/status", None).await;
@@ -205,15 +208,18 @@ async fn search_api_returns_hits_with_counts() {
     let dir = tempfile::tempdir().unwrap();
     let g = grinder(&dir, MockOcr::default());
     g.store().enqueue(&[5], Priority::Background).unwrap();
-    g.store()
-        .complete(
-            5,
-            &[tsuburu_dialogue::PageText {
-                page: 3,
-                lines: vec!["정말로".into(), "반갑습니다".into()],
-            }],
-        )
-        .unwrap();
+    assert_eq!(
+        g.store()
+            .complete(
+                5,
+                &[tsuburu_dialogue::PageText {
+                    page: 3,
+                    lines: vec!["정말로".into(), "반갑습니다".into()],
+                }],
+            )
+            .unwrap(),
+        tsuburu_dialogue::Recorded::Stored
+    );
 
     let (status, body) = call(
         app(Some(g)),
@@ -236,7 +242,12 @@ async fn dialogue_search_lists_lowest_number_first_when_asked() {
     for id in [12, 40, 3] {
         // Distinct around the phrase, or they fold together as copies.
         let line = format!("반갑습니다 {id}번 고객님");
-        store.complete(id, &[tsuburu_dialogue::PageText { page: 0, lines: vec![line] }]).unwrap();
+        assert_eq!(
+            store
+                .complete(id, &[tsuburu_dialogue::PageText { page: 0, lines: vec![line] }])
+                .unwrap(),
+            tsuburu_dialogue::Recorded::Stored
+        );
     }
     let ids = |body: &serde_json::Value| -> Vec<i64> {
         body["hits"].as_array().unwrap().iter().map(|h| h["gallery_id"].as_i64().unwrap()).collect()
@@ -264,15 +275,23 @@ async fn shards_round_trip_between_two_machines_through_the_api() {
     let dir_a = tempfile::tempdir().unwrap();
     let a = grinder(&dir_a, MockOcr::default());
     a.store().enqueue(&[10, 20], Priority::Background).unwrap();
-    a.store()
-        .complete(
-            10,
-            &[tsuburu_dialogue::PageText { page: 0, lines: vec!["공유되는 대사".into()] }],
-        )
-        .unwrap();
-    a.store()
-        .complete(20, &[tsuburu_dialogue::PageText { page: 0, lines: vec!["또 하나".into()] }])
-        .unwrap();
+    assert_eq!(
+        a.store()
+            .complete(
+                10,
+                &[tsuburu_dialogue::PageText {
+                    page: 0, lines: vec!["공유되는 대사".into()]
+                }],
+            )
+            .unwrap(),
+        tsuburu_dialogue::Recorded::Stored
+    );
+    assert_eq!(
+        a.store()
+            .complete(20, &[tsuburu_dialogue::PageText { page: 0, lines: vec!["또 하나".into()] }])
+            .unwrap(),
+        tsuburu_dialogue::Recorded::Stored
+    );
 
     // Machine A exports.
     let shards_a = dir_a.path().join("shards");
@@ -305,9 +324,12 @@ async fn shards_round_trip_between_two_machines_through_the_api() {
     let dir_b = tempfile::tempdir().unwrap();
     let b = grinder(&dir_b, MockOcr::default());
     b.store().enqueue(&[20], Priority::Background).unwrap();
-    b.store()
-        .complete(20, &[tsuburu_dialogue::PageText { page: 0, lines: vec!["B의 것".into()] }])
-        .unwrap();
+    assert_eq!(
+        b.store()
+            .complete(20, &[tsuburu_dialogue::PageText { page: 0, lines: vec!["B의 것".into()] }])
+            .unwrap(),
+        tsuburu_dialogue::Recorded::Stored
+    );
 
     let response = app(Some(Arc::clone(&b)))
         .oneshot(
@@ -362,9 +384,12 @@ fn exporting(dir: &tempfile::TempDir) -> (Arc<Grinder>, std::path::PathBuf) {
     g.store().enqueue(&[10], Priority::Background).unwrap();
     g.store().enqueue(&[20], Priority::Hunt).unwrap();
     for (id, line) in [(10, "배경에서 읽은 대사"), (20, "직접 고른 작품")] {
-        g.store()
-            .complete(id, &[tsuburu_dialogue::PageText { page: 0, lines: vec![line.into()] }])
-            .unwrap();
+        assert_eq!(
+            g.store()
+                .complete(id, &[tsuburu_dialogue::PageText { page: 0, lines: vec![line.into()] }])
+                .unwrap(),
+            tsuburu_dialogue::Recorded::Stored
+        );
     }
     (g, dir.path().join("shards"))
 }
@@ -439,10 +464,13 @@ async fn nothing_but_what_tsuburu_exported_is_removed_from_the_shard_folder() {
     let elsewhere = tempfile::tempdir().unwrap();
     let other = grinder(&elsewhere, MockOcr::default());
     other.store().enqueue(&[30], Priority::Background).unwrap();
-    other
-        .store()
-        .complete(30, &[tsuburu_dialogue::PageText { page: 0, lines: vec!["남의 것".into()] }])
-        .unwrap();
+    assert_eq!(
+        other
+            .store()
+            .complete(30, &[tsuburu_dialogue::PageText { page: 0, lines: vec!["남의 것".into()] }])
+            .unwrap(),
+        tsuburu_dialogue::Recorded::Stored
+    );
     let copied = export_into(&other, &elsewhere.path().join("shards"), false).await.remove(0);
     std::fs::copy(elsewhere.path().join("shards").join(&copied), shards.join(&copied)).unwrap();
     let foreign = "notes.txt";
@@ -1490,7 +1518,10 @@ async fn the_refill_keeps_a_reader_priority_on_what_it_queues_again() {
                 vec![tsuburu_dialogue::PageText { page: 0, lines: vec!["가져온 줄".into()] }];
             store.import_works(vec![(501, pages)], "corpus", 10, |_| {}).unwrap();
         } else {
-            store.fail(501, "the network went away").unwrap();
+            assert_eq!(
+                store.fail(501, "the network went away").unwrap(),
+                tsuburu_dialogue::Recorded::Stored
+            );
         }
         let before = store.job(501).unwrap().unwrap().added_at;
 
@@ -1902,4 +1933,96 @@ async fn the_sweep_never_stores_text_read_in_a_fallback_language() {
         store.text(48).unwrap().expect("the read page is kept")[0].lines,
         ["read in English"]
     );
+}
+
+/// The ids a background-only share would hold.
+fn background_only_share(store: &DialogueStore) -> Vec<i32> {
+    store
+        .export_shards(tsuburu_dialogue::SHARD_RANGE, true)
+        .unwrap()
+        .iter()
+        .flat_map(|shard| shard.entries.iter().map(|entry| entry.gallery_id))
+        .collect()
+}
+
+/// A work the reader hunts for after the sweep finished it is theirs from
+/// then on, through the route the Settings hunt form calls.
+#[tokio::test]
+async fn a_work_hunted_through_the_route_after_the_sweep_leaves_the_background_only_share() {
+    const HUNTED: i32 = 777_000_101;
+    const SWEPT: i32 = 777_000_102;
+    let hitomi = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/galleriesindex/version"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("1788594832"))
+        .mount(&hitomi)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::path("/tag/female:glasses-all.nozomi"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(HUNTED.to_be_bytes()))
+        .mount(&hitomi)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+    for id in [HUNTED, SWEPT] {
+        store.enqueue(&[id], Priority::Background).unwrap();
+        assert_eq!(
+            store
+                .complete(
+                    id,
+                    &[tsuburu_dialogue::PageText { page: 0, lines: vec![format!("{id}")] }]
+                )
+                .unwrap(),
+            tsuburu_dialogue::Recorded::Stored
+        );
+    }
+    assert_eq!(background_only_share(&store), [HUNTED, SWEPT]);
+    let cfg = Config {
+        scheme: "http".into(),
+        ltn_domain: hitomi.uri().trim_start_matches("http://").into(),
+        ..Config::default()
+    };
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let grinder = Arc::new(Grinder::new(
+        Arc::clone(&fetcher),
+        cfg.clone(),
+        Arc::clone(&store),
+        Arc::new(MockOcr::default()),
+    ));
+    let app =
+        router(Arc::new(AppState::full(fetcher, cfg, None, Some(grinder))), Reach::ThisMachine);
+
+    let (status, body) =
+        call(app, "POST", "/api/dialogue/hunt", Some(serde_json::json!({ "q": "female:glasses" })))
+            .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["found"], 1);
+    assert_eq!(background_only_share(&store), [SWEPT]);
+    assert_eq!(store.job(HUNTED).unwrap().unwrap().priority, Priority::Hunt);
+}
+
+/// Opening a work the sweep already finished, with every page already
+/// stored, still makes it the reader's: it leaves the background-only share.
+#[tokio::test]
+async fn reading_a_page_the_sweep_already_stored_makes_the_work_the_reader_s() {
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store) = reading_grinder(&dir);
+    for id in [43, 44] {
+        store.enqueue(&[id], Priority::Background).unwrap();
+        assert_eq!(
+            store
+                .complete(
+                    id,
+                    &[tsuburu_dialogue::PageText { page: 0, lines: vec!["쓸어 둔 줄".into()] }]
+                )
+                .unwrap(),
+            tsuburu_dialogue::Recorded::Stored
+        );
+    }
+
+    grinder.recognise_read_page(43, 0, vec![1].into(), "korean").await;
+
+    assert!(store.job(43).unwrap().unwrap().from_reading);
+    assert_eq!(background_only_share(&store), [44]);
+    let text = store.text(43).unwrap().unwrap();
+    assert_eq!(text.len(), 1, "a page already stored was stored again");
 }
