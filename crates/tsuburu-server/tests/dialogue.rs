@@ -1427,6 +1427,53 @@ impl redb::StorageBackend for FillingDisk {
     }
 }
 
+/// Storage that counts its syncs and refuses every write from a set sync
+/// on, like a disk that fills up between two commits.
+#[derive(Debug)]
+struct FillingAfterSyncs {
+    inner: redb::backends::InMemoryBackend,
+    syncs: Arc<std::sync::atomic::AtomicUsize>,
+    /// The sync count from which writes are refused.
+    full_at: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl FillingAfterSyncs {
+    fn refuse_if_full(&self) -> Result<(), std::io::Error> {
+        let ordering = std::sync::atomic::Ordering::SeqCst;
+        if self.syncs.load(ordering) >= self.full_at.load(ordering) {
+            return Err(std::io::Error::other("no space left on device"));
+        }
+        Ok(())
+    }
+}
+
+impl redb::StorageBackend for FillingAfterSyncs {
+    fn len(&self) -> Result<u64, std::io::Error> {
+        self.inner.len()
+    }
+
+    fn read(&self, offset: u64, len: usize) -> Result<Vec<u8>, std::io::Error> {
+        self.inner.read(offset, len)
+    }
+
+    fn set_len(&self, len: u64) -> Result<(), std::io::Error> {
+        self.refuse_if_full()?;
+        self.inner.set_len(len)
+    }
+
+    fn sync_data(&self, eventual: bool) -> Result<(), std::io::Error> {
+        self.refuse_if_full()?;
+        self.inner.sync_data(eventual)?;
+        self.syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn write(&self, offset: u64, data: &[u8]) -> Result<(), std::io::Error> {
+        self.refuse_if_full()?;
+        self.inner.write(offset, data)
+    }
+}
+
 /// Always readable, and counts how often it was asked.
 struct CountingReader(Arc<std::sync::atomic::AtomicUsize>);
 
@@ -3051,6 +3098,59 @@ async fn a_single_delete_that_cannot_withdraw_the_files_leaves_the_work() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{failed}");
     assert!(store.text(KEPT).unwrap().is_some(), "deleted without withdrawing its files");
     assert_eq!(listing(&app).await, (names, 0, 0), "the work is there, so its file is current");
+}
+
+/// "Delete all of it" withdraws every export file in one write before it
+/// deletes anything: a store that then refuses the delete keeps the works,
+/// and the files stay withdrawn, naming none of them, and are never offered.
+#[tokio::test]
+async fn delete_all_withdraws_the_files_before_a_delete_the_store_refuses() {
+    const KEPT: [i32; 2] = [777_000_972, 777_000_973];
+    let dir = tempfile::tempdir().unwrap();
+    let syncs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let full_at = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+    let disk = FillingAfterSyncs {
+        inner: redb::backends::InMemoryBackend::new(),
+        syncs: Arc::clone(&syncs),
+        full_at: Arc::clone(&full_at),
+    };
+    let store = Arc::new(DialogueStore::open_on("filling.redb", disk).unwrap());
+    for id in KEPT {
+        store.enqueue(&[id], Priority::Background).unwrap();
+        finish_sweeping(&store, id);
+    }
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let shards = dir.path().join("shards");
+    let state = AppState::new(fetcher, Config::default())
+        .with_dialogue(Arc::clone(&store))
+        .with_shards_dir(shards.clone());
+    let app = router(Arc::new(state), Reach::ThisMachine);
+    let names = export_through(&app, false).await;
+    // One settings write is one commit, as the withdrawal is: the store takes
+    // that many syncs more, so the withdrawal lands and the delete after it
+    // is refused.
+    let ordering = std::sync::atomic::Ordering::SeqCst;
+    let before = syncs.load(ordering);
+    store.set_setting("sync_probe", "1").unwrap();
+    let per_commit = syncs.load(ordering) - before;
+    assert!(per_commit > 0, "a commit that never syncs cannot be counted");
+    full_at.store(syncs.load(ordering) + per_commit, ordering);
+
+    let (status, failed) = call(app.clone(), "DELETE", "/api/dialogue/stored", None).await;
+
+    full_at.store(usize::MAX, ordering);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{failed}");
+    for id in KEPT {
+        assert!(store.text(id).unwrap().is_some(), "{id} deleted although the store refused");
+    }
+    let raw = store.setting("exported_shards").unwrap().unwrap();
+    let record: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+    assert_eq!(record.len(), names.len(), "{raw}");
+    for entry in &record {
+        assert_eq!(entry["withdrawn"], true, "{raw}");
+        assert!(entry.get("galleries").is_none(), "names its works: {raw}");
+    }
+    handed_out_by_no_route(&app, &shards, &names).await;
 }
 
 /// "Delete all of it" that cannot remove a file keeps it recorded as
