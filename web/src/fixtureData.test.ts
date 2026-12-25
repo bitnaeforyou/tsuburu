@@ -19,9 +19,11 @@ const SCANNED_DOCS = join('docs', 'superpowers')
 const MIRROR_HIDDEN_LIST = join(ROOT, '.github', 'mirror-hidden-paths')
 const SKIPPED_DIRS = new Set(['target', 'node_modules', 'dist', 'gen'])
 
-/// `#[cfg(test)]` or `#[cfg(all(test, …))]`, and the attributes and
-/// visibility that may follow it before `mod`.
-const TEST_CFG = String.raw`#\[cfg\((?:test|all\(test\b[^\]]*\))\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+`
+/// `#[cfg(test)]`, or an `all(…)` or `any(…)` naming `test` at any position
+/// (a test-support module behind `any(test, feature = "…")` holds test data
+/// too), and the attributes and visibility that may follow it before `mod`.
+/// `test` inside a string or under `not(…)` does not count.
+const TEST_CFG = String.raw`#\[cfg\((?:test|(?:all|any)\([^\]]*(?<![\w"-]|not\()test(?![\w"-])[^\]]*\))\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+`
 /// A `#[cfg(test)]` on a single item (a helper, a hook) can sit well above
 /// the test module, so the test region starts at one that opens a module, or
 /// at the first test function, whichever comes first.
@@ -113,16 +115,27 @@ function testRegion(source: string): string | null {
 
 /// The files `#[cfg(test)] mod name;` in `path` loads, by Rust's module path
 /// rules: beside a `lib.rs`, `main.rs` or `mod.rs`, else in a folder named
-/// after the declaring file.
-function outOfLineTestModules(path: string, source: string): string[] {
+/// after the declaring file. A declaration whose file is not found there (a
+/// `#[path]`, or one inside an inline module) is returned as missing rather
+/// than dropped, so a test module the scan cannot read fails the check.
+function outOfLineTestModules(
+  path: string,
+  source: string,
+  exists: (file: string) => boolean = existsSync,
+): { found: string[]; missing: string[] } {
   const file = basename(path)
   const dir = ['lib.rs', 'main.rs', 'mod.rs'].includes(file)
     ? dirname(path)
     : join(dirname(path), file.replace(/\.rs$/, ''))
-  return [...source.matchAll(OUT_OF_LINE_TEST_MODULE)]
-    .map((found) => [join(dir, `${found[1]}.rs`), join(dir, found[1], 'mod.rs')])
-    .map((candidates) => candidates.find((candidate) => existsSync(candidate)))
-    .filter((candidate): candidate is string => candidate !== undefined)
+  const found: string[] = []
+  const missing: string[] = []
+  for (const declared of source.matchAll(OUT_OF_LINE_TEST_MODULE)) {
+    const name = declared[1]
+    const resolved = [join(dir, `${name}.rs`), join(dir, name, 'mod.rs')].find((candidate) => exists(candidate))
+    if (resolved) found.push(resolved)
+    else missing.push(`${relative(ROOT, path)}: mod ${name}`)
+  }
+  return { found, missing }
 }
 
 const scannedRoots = rootsToScan(
@@ -134,7 +147,8 @@ const scannedPaths = scannedRoots.flatMap((tree) => filesUnder(join(ROOT, tree))
 const rustSources = scannedPaths
   .filter((path) => path.endsWith('.rs'))
   .map((path) => ({ path, source: readFileSync(path, 'utf8') }))
-const testModuleFiles = new Set(rustSources.flatMap(({ path, source }) => outOfLineTestModules(path, source)))
+const testModules = rustSources.map(({ path, source }) => outOfLineTestModules(path, source))
+const testModuleFiles = new Set(testModules.flatMap(({ found }) => found))
 const scanned = scannedPaths
   .map((path) => ({ file: relative(ROOT, path), text: testText(path, testModuleFiles) }))
   .filter((entry): entry is { file: string; text: string } => entry.text !== null)
@@ -200,9 +214,44 @@ test('the Rust test region also starts at a cfg(all(test, …)) module or a bare
   expect(testRegion('#[test_case]\nfn not_a_test() {}')).toBeNull()
 })
 
+test('a test-support module behind cfg(any(…, test, …)) starts the region', () => {
+  const support = [
+    'const PINNED: &str = "digest";',
+    '#[cfg(any(test, feature = "x"))]',
+    'pub mod vectors {',
+    '}',
+    '#[cfg(test)]',
+    'mod tests {',
+    '}',
+  ].join('\n')
+  expect(testRegion(support)).toBe(support.split('\n').slice(1).join('\n'))
+  const last = ['const PINNED: &str = "digest";', '#[cfg(any(feature = "x", test))]', 'mod mock {', '}'].join('\n')
+  expect(testRegion(last)).toBe(['#[cfg(any(feature = "x", test))]', 'mod mock {', '}'].join('\n'))
+})
+
+test('a cfg that names test only in a string or under not(…) starts no region', () => {
+  expect(testRegion('#[cfg(any(feature = "test", unix))]\nmod real {\n}')).toBeNull()
+  expect(testRegion('#[cfg(all(not(test), unix))]\nmod real {\n}')).toBeNull()
+  expect(testRegion('#[cfg(any(feature = "test-util"))]\nmod real {\n}')).toBeNull()
+})
+
+test('an out-of-line test module whose file is not found is reported, not dropped', () => {
+  const lib = join(ROOT, 'crates', 'example', 'src', 'lib.rs')
+  const here = new Set([join(ROOT, 'crates', 'example', 'src', 'present.rs')])
+  const source = '#[cfg(test)]\nmod present;\n#[cfg(all(test, unix))]\nmod gone;'
+  expect(outOfLineTestModules(lib, source, (file) => here.has(file))).toEqual({
+    found: [join(ROOT, 'crates', 'example', 'src', 'present.rs')],
+    missing: [`${join('crates', 'example', 'src', 'lib.rs')}: mod gone`],
+  })
+})
+
+test('every out-of-line test module declared in the tree is found', () => {
+  expect(testModules.flatMap(({ missing }) => missing)).toEqual([])
+})
+
 test('an out-of-line test module is read whole', () => {
   const lib = join(ROOT, 'crates', 'tsuburu-store', 'src', 'lib.rs')
-  expect(outOfLineTestModules(lib, '#[cfg(test)]\nmod system_backup;\n#[cfg(all(test, unix))]\nmod gone;')).toEqual([
+  expect(outOfLineTestModules(lib, '#[cfg(test)]\nmod system_backup;').found).toEqual([
     join(ROOT, 'crates', 'tsuburu-store', 'src', 'system_backup.rs'),
   ])
   const files = scanned.map((entry) => entry.file.split(sep).join('/'))
@@ -211,15 +260,32 @@ test('an out-of-line test module is read whole', () => {
   expect(backup?.text).toBe(readFileSync(join(ROOT, 'crates', 'tsuburu-store', 'src', 'system_backup.rs'), 'utf8'))
 })
 
-test('every Rust test function is inside the scanned region', () => {
+/// The region falls back to the first test function, which reads a test
+/// module only from there: fixture constants at its top would be skipped.
+/// So every Rust source with a test function, other than a file read whole,
+/// must open a test module the region recognises at or before it. A module
+/// behind a cfg the region does not know fails here.
+function regionFromTestFunction(path: string, source: string, readWhole: Set<string>): boolean {
+  const firstTest = source.search(TEST_ATTRIBUTE)
+  if (firstTest < 0 || readWhole.has(path)) return false
+  if (relative(ROOT, path).split(sep).includes('tests')) return false
+  const moduleStart = source.search(TEST_MODULE_START)
+  return moduleStart < 0 || moduleStart > firstTest
+}
+
+test('every Rust test function sits in a test module the region starts at', () => {
   const missed = rustSources
-    .filter(({ source }) => TEST_ATTRIBUTE.test(source))
-    .filter(({ path, source }) => {
-      const text = testText(path, testModuleFiles) ?? ''
-      return source.length - text.length > source.search(TEST_ATTRIBUTE)
-    })
+    .filter(({ path, source }) => regionFromTestFunction(path, source, testModuleFiles))
     .map(({ path }) => relative(ROOT, path))
   expect(missed).toEqual([])
+})
+
+test('a test module behind an unknown cfg is caught by that check', () => {
+  const path = join(ROOT, 'crates', 'example', 'src', 'lib.rs')
+  const unknown = '#[cfg(feature = "tests")]\nmod tests {\n  #[test]\n  fn works() {}\n}'
+  expect(regionFromTestFunction(path, unknown, new Set())).toBe(true)
+  expect(regionFromTestFunction(path, unknown.replace('feature = "tests"', 'test'), new Set())).toBe(false)
+  expect(regionFromTestFunction(path, unknown, new Set([path]))).toBe(false)
 })
 
 test.each(scanned.map((entry) => [entry.file, entry.text]))(
