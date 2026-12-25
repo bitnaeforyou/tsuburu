@@ -97,24 +97,24 @@ async fn the_kept_list_and_its_delete_over_twenty_thousand_works() {
     store.stored(true, usize::MAX).unwrap();
     eprintln!("stored(true, MAX), again: {:?}", started.elapsed());
 
+    let router = app(Arc::clone(&store));
     let started = Instant::now();
     let (status, body) =
-        call(app(Arc::clone(&store)), "GET", "/api/dialogue/stored?reading_only=true&limit=24")
-            .await;
+        call(router, "GET", "/api/dialogue/stored?reading_only=true&limit=24").await;
     eprintln!("GET /api/dialogue/stored: {:?}", started.elapsed());
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["total"], WORKS);
 
+    let router = app(Arc::clone(&store));
     let started = Instant::now();
-    let (status, body) = call(app(Arc::clone(&store)), "DELETE", "/api/dialogue/stored").await;
+    let (status, body) = call(router, "DELETE", "/api/dialogue/stored").await;
     eprintln!("DELETE /api/dialogue/stored: {:?}", started.elapsed());
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["removed"], WORKS);
 
+    let router = app(Arc::clone(&store));
     let started = Instant::now();
-    let (_, body) =
-        call(app(Arc::clone(&store)), "GET", "/api/dialogue/stored?reading_only=true&limit=24")
-            .await;
+    let (_, body) = call(router, "GET", "/api/dialogue/stored?reading_only=true&limit=24").await;
     eprintln!("GET /api/dialogue/stored after the delete: {:?}", started.elapsed());
     assert_eq!(body["total"], 0);
 }
