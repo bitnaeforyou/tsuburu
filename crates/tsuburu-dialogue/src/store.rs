@@ -118,9 +118,10 @@ pub enum DialogueError {
     NewerSchema { found: String, expected: String },
     #[error("this dialogue index uses an old layout (schema {found}); delete it and index again")]
     OlderSchema { found: String },
-    /// A background-only export asked for while works read before this
-    /// version could not be kept out of it: the reading history could not be
-    /// read when the store was opened.
+    /// A background-only export asked for while works the reader read could
+    /// not be kept out of it: the reading history, or the list of works read
+    /// while no mark could be written, could not be read when the store was
+    /// opened.
     #[error(
         "the reading history could not be read, so a background-only export could hold works \
          you read and is refused; start tsuburu again, or check that the reading history file \
@@ -815,7 +816,8 @@ pub struct DialogueStore {
     /// The last few answers, newest first.
     answers: Mutex<Vec<Answer>>,
     /// Set when this open was given a reading history it could not read and
-    /// the history was never reconciled: works read before this version may
+    /// the history was never reconciled, or could not tell which works are
+    /// owed a mark ([`ReadingHistory::unmarked`]): works the reader read may
     /// still pass as background-only, so such an export is refused.
     history_unread: bool,
 }
@@ -874,6 +876,19 @@ impl ReadingMark {
     }
 }
 
+/// What an open did with the [`ReadingHistory`] it was given, logged once
+/// its commit is in.
+struct Reconciled {
+    /// The one-time reconcile: `None` once it has run at an earlier open,
+    /// else how many history works it read and changed, or why the history
+    /// could not be read.
+    first: Option<Result<(usize, usize), String>>,
+    /// How many owed works were changed, or why the owed list could not be
+    /// read.
+    owed: Result<usize, String>,
+    mark: ReadingMark,
+}
+
 /// The reading history, given to [`DialogueStore::open_with_history`] so
 /// works read before this store kept a trace of reading are kept out of the
 /// share once (see [`HISTORY_RECONCILED`]).
@@ -883,6 +898,11 @@ pub struct ReadingHistory {
     /// nothing is reconciled, background-only exports are refused, and the
     /// next open given a history tries again.
     pub works: Result<Vec<i32>, String>,
+    /// Works read while no mark could be written (no dialogue index at that
+    /// start, or the write failed), or why that list could not be read.
+    /// Marked at every open that is given them, the reconcile done or not;
+    /// while the list cannot be read, background-only exports are refused.
+    pub unmarked: Result<Vec<i32>, String>,
     /// The setting holding the read-indexing switch.
     pub setting: &'static str,
     /// The mark the stored value of `setting` asks for (`None` when unset).
@@ -901,6 +921,8 @@ impl DialogueStore {
     /// it. Logged once when it runs, and when the history could not be read.
     /// Until an open has reconciled, an open given a history it cannot read
     /// refuses background-only exports (see [`DialogueError::HistoryUnread`]).
+    /// Every open also marks the works in [`ReadingHistory::unmarked`] the
+    /// same way, and refuses those exports while that list cannot be read.
     ///
     /// # Errors
     ///
@@ -1003,23 +1025,29 @@ impl DialogueStore {
             // After the repair, so text it files as read stays read rather
             // than being withheld as nobody's.
             let reconciled = match history {
-                Some(history) if meta.get(HISTORY_RECONCILED).map_err(db_err)?.is_none() => {
-                    match history.works {
+                Some(history) => {
+                    let setting = meta
+                        .get(history.setting)
+                        .map_err(db_err)?
+                        .map(|value| value.value().to_string());
+                    let mark = (history.mark)(setting.as_deref());
+                    let first = match history.works {
+                        _ if meta.get(HISTORY_RECONCILED).map_err(db_err)?.is_some() => None,
                         Ok(works) => {
-                            let setting = meta
-                                .get(history.setting)
-                                .map_err(db_err)?
-                                .map(|value| value.value().to_string());
-                            let mark = (history.mark)(setting.as_deref());
                             let kept = keep_read_works_out(&mut jobs, &texts, &works, mark)?;
                             meta.insert(HISTORY_RECONCILED, kept.to_string().as_str())
                                 .map_err(db_err)?;
-                            Some(Ok((works.len(), kept, mark)))
+                            Some(Ok((works.len(), kept)))
                         }
                         Err(why) => Some(Err(why)),
-                    }
+                    };
+                    let owed = match history.unmarked {
+                        Ok(works) => Ok(keep_read_works_out(&mut jobs, &texts, &works, mark)?),
+                        Err(why) => Err(why),
+                    };
+                    Some(Reconciled { first, owed, mark })
                 }
-                _ => None,
+                None => None,
             };
             (repaired, reconciled)
         };
@@ -1030,20 +1058,44 @@ impl DialogueStore {
                 "filed text recognised here by an earlier version as the reader's"
             );
         }
-        let history_unread = matches!(reconciled, Some(Err(_)));
-        match reconciled {
-            Some(Ok((read, kept, mark))) => tracing::info!(
+        let Some(Reconciled { first, owed, mark }) = reconciled else {
+            self.changed();
+            return Ok(false);
+        };
+        let mut history_unread = false;
+        match first {
+            Some(Ok((read, kept))) => tracing::info!(
                 read,
                 kept,
                 ?mark,
                 "kept the works in the reading history out of the background-only share"
             ),
-            Some(Err(why)) => tracing::warn!(
-                %why,
-                "could not read the reading history; background-only exports are refused until \
-                 a start that can read it keeps works read before this version out"
-            ),
+            Some(Err(why)) => {
+                history_unread = true;
+                tracing::warn!(
+                    %why,
+                    "could not read the reading history; background-only exports are refused \
+                     until a start that can read it keeps works read before this version out"
+                );
+            }
             None => {}
+        }
+        match owed {
+            Ok(0) => {}
+            Ok(kept) => tracing::info!(
+                kept,
+                ?mark,
+                "kept works read while the dialogue index was not open out of the \
+                 background-only share"
+            ),
+            Err(why) => {
+                history_unread = true;
+                tracing::warn!(
+                    %why,
+                    "could not tell which works were read while the dialogue index was not open; \
+                     background-only exports are refused until a start that can"
+                );
+            }
         }
         self.changed();
         Ok(history_unread)
@@ -4095,6 +4147,7 @@ mod tests {
     fn history_of(works: &[i32], mark: ReadingMark) -> ReadingHistory {
         ReadingHistory {
             works: Ok(works.to_vec()),
+            unmarked: Ok(Vec::new()),
             setting: "grinder",
             mark: match mark {
                 ReadingMark::Read => |_| ReadingMark::Read,
@@ -4285,6 +4338,81 @@ mod tests {
         assert_eq!(store.setting(HISTORY_RECONCILED).unwrap().as_deref(), Some("3"));
     }
 
+    /// Once the reconcile has run and no mark is owed, a history that cannot
+    /// be read at a later open refuses nothing: the history is not needed.
+    #[test]
+    fn an_unreadable_history_after_the_reconcile_refuses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.redb");
+        store_as_0_6_22(&path);
+        drop(
+            DialogueStore::open_with_history(&path, history_of(&READ_IN_0_6_22, ReadingMark::Read))
+                .unwrap(),
+        );
+        let unreadable = ReadingHistory {
+            works: Err("reading history (history.redb): locked".into()),
+            ..history_of(&[], ReadingMark::Read)
+        };
+
+        let store = DialogueStore::open_with_history(&path, unreadable).unwrap();
+
+        assert_eq!(published_background_only(&store), [777_000_104]);
+    }
+
+    /// A work read while no mark could be written (no dialogue index at that
+    /// start) is marked at the next open, after the reconcile ran and with
+    /// the history itself unreadable: the owed list is all it needs.
+    #[test]
+    fn a_mark_owed_is_written_at_the_next_open_after_the_reconcile() {
+        for mark in [ReadingMark::Read, ReadingMark::Withheld] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("d.redb");
+            store_as_0_6_22(&path);
+            drop(DialogueStore::open_with_history(&path, history_of(&[], mark)).unwrap());
+            let owed = ReadingHistory {
+                works: Err("reading history (history.redb): locked".into()),
+                unmarked: Ok(vec![777_000_101, 777_000_103]),
+                ..history_of(&[], mark)
+            };
+
+            let store = DialogueStore::open_with_history(&path, owed).unwrap();
+
+            let mut shared = published_background_only(&store);
+            shared.sort_unstable();
+            assert_eq!(shared, [777_000_102, 777_000_104], "{mark:?}");
+            let job = |id| store.job(id).unwrap().unwrap();
+            assert_eq!(job(777_000_101).from_reading, mark == ReadingMark::Read, "{mark:?}");
+            assert_eq!(job(777_000_101).is_withheld(), mark == ReadingMark::Withheld);
+            assert_eq!(job(777_000_103).status, Status::Marked, "{mark:?}");
+            assert!(queued(&store).is_empty(), "{mark:?}: the catch-up queued a work");
+        }
+    }
+
+    /// Whether a mark is owed cannot be told (the library did not open):
+    /// background-only exports are refused as for a pending reconcile, and
+    /// a full one still runs.
+    #[test]
+    fn marks_that_may_be_owed_refuse_background_only_exports() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.redb");
+        store_as_0_6_22(&path);
+        drop(
+            DialogueStore::open_with_history(&path, history_of(&READ_IN_0_6_22, ReadingMark::Read))
+                .unwrap(),
+        );
+        let unknown = ReadingHistory {
+            works: Err("the library could not be opened".into()),
+            unmarked: Err("the library could not be opened".into()),
+            ..history_of(&[], ReadingMark::Read)
+        };
+
+        let store = DialogueStore::open_with_history(&path, unknown).unwrap();
+
+        let refused = store.export_shards(1000, true).unwrap_err();
+        assert!(matches!(refused, DialogueError::HistoryUnread), "{refused}");
+        assert!(!store.export_shards(1000, false).unwrap().is_empty());
+    }
+
     /// The stored switch decides the mark: the reconcile reads it inside the
     /// open.
     #[test]
@@ -4295,6 +4423,7 @@ mod tests {
         DialogueStore::open(&path).unwrap().set_setting("grinder", "off").unwrap();
         let history = ReadingHistory {
             works: Ok(vec![777_000_101]),
+            unmarked: Ok(Vec::new()),
             setting: "grinder",
             mark: |stored| match stored {
                 Some("off") => ReadingMark::Withheld,

@@ -2599,30 +2599,158 @@ async fn the_kept_from_reading_list_counts_the_works_it_does_not_list() {
 }
 
 /// With read indexing off, a work opened with no record gets a marker; the
-/// sweep then takes it up and fails it. It still holds no text, so it is
-/// counted with the traces "Delete all of it" removes, and the delete
-/// removes it like the marker it came from.
+/// sweep then takes it up, queued and later failed. It still holds no text,
+/// so it is counted with the traces "Delete all of it" removes, and the
+/// delete removes it like the marker it came from. A work the sweep had
+/// queued before the reader opened it (no text yet) is the same.
 #[tokio::test]
 async fn a_withheld_marker_the_sweep_took_up_and_failed_is_still_deleted() {
     const TAKEN_UP: i32 = 777_000_903;
+    const QUEUED_FIRST: i32 = 777_000_904;
+    for failed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (grinder, store) = grinder_reading_as(&dir, false).await;
+        let app = reading_app(&dir, Arc::clone(&grinder));
+        let (status, saved) =
+            call(app.clone(), "PUT", &format!("/api/history/{TAKEN_UP}"), Some(reader_progress(0)))
+                .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        store.enqueue(&[TAKEN_UP, QUEUED_FIRST], Priority::Background).unwrap();
+        if failed {
+            assert_eq!(store.fail(TAKEN_UP, "gone").unwrap(), tsuburu_dialogue::Recorded::Stored);
+        }
+        let (status, saved) = call(
+            app.clone(),
+            "PUT",
+            &format!("/api/history/{QUEUED_FIRST}"),
+            Some(reader_progress(0)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        for id in [TAKEN_UP, QUEUED_FIRST] {
+            assert!(store.job(id).unwrap().unwrap().is_withheld(), "{failed}: {id}");
+        }
+
+        let (status, listed) = call(app.clone(), "GET", "/api/dialogue/stored", None).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        let counted = (listed["unlisted"].as_u64(), listed["withheld"].as_u64());
+        assert_eq!(counted, (Some(2), Some(0)), "{failed}: {listed}");
+
+        let (status, gone) = call(app.clone(), "DELETE", "/api/dialogue/stored", None).await;
+        assert_eq!(status, StatusCode::OK, "{gone}");
+        for id in [TAKEN_UP, QUEUED_FIRST] {
+            assert!(store.job(id).unwrap().is_none(), "{failed}: the delete left {id}");
+        }
+        assert_eq!(store.next_pending().unwrap(), None, "{failed}: still queued");
+    }
+}
+
+/// A work read at a start whose dialogue index did not open gets no mark
+/// then. The next start with the index writes it, though the reconcile ran
+/// long before, so from then on the background-only share leaves it out; a
+/// start in between whose library does not open cannot tell and refuses
+/// background-only exports.
+#[tokio::test]
+async fn a_work_read_without_the_dialogue_index_is_kept_out_at_the_next_start() {
+    const READ: i32 = 777_000_911;
+    const SWEPT: i32 = 777_000_912;
     let dir = tempfile::tempdir().unwrap();
-    let (grinder, store) = grinder_reading_as(&dir, false).await;
-    let app = reading_app(&dir, Arc::clone(&grinder));
+    let library_path = dir.path().join("library.redb");
+    let dialogue_path = dir.path().join("dialogue.redb");
+    let open_index = |library: Option<&tsuburu_store::Store>| {
+        tsuburu_server::boot::open_dialogue_at(&dialogue_path, library, true).unwrap()
+    };
+    {
+        let library = tsuburu_store::Store::open(&library_path).unwrap();
+        let store = open_index(Some(&library));
+        for id in [READ, SWEPT] {
+            store.enqueue(&[id], Priority::Background).unwrap();
+            finish_sweeping(&store, id);
+        }
+        assert_eq!(background_only_share(&store), [READ, SWEPT]);
+    }
+    let library = tsuburu_store::Store::open(&library_path).unwrap();
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let state = AppState::full(fetcher, Config::default(), Some(library), None);
+    let app = router(Arc::new(state), Reach::ThisMachine);
+
     let (status, saved) =
-        call(app.clone(), "PUT", &format!("/api/history/{TAKEN_UP}"), Some(reader_progress(0)))
-            .await;
+        call(app, "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0))).await;
+
     assert_eq!(status, StatusCode::OK, "{saved}");
-    store.enqueue(&[TAKEN_UP], Priority::Background).unwrap();
-    assert_eq!(store.fail(TAKEN_UP, "gone").unwrap(), tsuburu_dialogue::Recorded::Stored);
-    assert!(store.job(TAKEN_UP).unwrap().unwrap().is_withheld());
+    let store = open_index(None);
+    let refused = store.export_shards(tsuburu_dialogue::SHARD_RANGE, true).unwrap_err();
+    assert!(matches!(refused, tsuburu_dialogue::DialogueError::HistoryUnread), "{refused}");
+    drop(store);
+    let library = tsuburu_store::Store::open(&library_path).unwrap();
+    let store = open_index(Some(&library));
+    assert!(store.job(READ).unwrap().unwrap().from_reading);
+    assert_eq!(background_only_share(&store), [SWEPT]);
+    assert!(library.reading_marks_owed().unwrap().is_empty(), "the owed mark was not settled");
+}
 
-    let (status, listed) = call(app.clone(), "GET", "/api/dialogue/stored", None).await;
-    assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!((listed["unlisted"].as_u64(), listed["withheld"].as_u64()), (Some(1), Some(0)));
+/// A mark the dialogue index failed to write is owed in the library, so the
+/// next open writes it.
+#[tokio::test]
+async fn a_mark_the_index_failed_to_write_is_owed_to_the_next_start() {
+    const READ: i32 = 777_000_913;
+    let dir = tempfile::tempdir().unwrap();
+    let library_path = dir.path().join("library.redb");
+    let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let disk =
+        FillingDisk { inner: redb::backends::InMemoryBackend::new(), full: Arc::clone(&full) };
+    let store = Arc::new(DialogueStore::open_on("filling.redb", disk).unwrap());
+    full.store(true, std::sync::atomic::Ordering::SeqCst);
+    let library = tsuburu_store::Store::open(&library_path).unwrap();
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let state =
+        AppState::full(fetcher, Config::default(), Some(library), None).with_dialogue(store);
+    let app = router(Arc::new(state), Reach::ThisMachine);
 
-    let (status, gone) = call(app.clone(), "DELETE", "/api/dialogue/stored", None).await;
-    assert_eq!(status, StatusCode::OK, "{gone}");
-    assert!(store.job(TAKEN_UP).unwrap().is_none(), "the delete left the failed marker");
+    let (status, _) =
+        call(app, "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0))).await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let library = tsuburu_store::Store::open(&library_path).unwrap();
+    assert_eq!(library.reading_marks_owed().unwrap(), [READ]);
+}
+
+/// The refusal while the reading history cannot be read is not a server
+/// failure: the router answers 503 with the code Settings explains, and
+/// the full export made before it is no longer offered, as after a failed
+/// export.
+#[tokio::test]
+async fn a_refused_background_only_export_answers_503_and_withdraws_earlier_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let unreadable = tsuburu_dialogue::ReadingHistory {
+        works: Err("history.redb: locked".into()),
+        unmarked: Ok(Vec::new()),
+        setting: "grinder",
+        mark: |_| tsuburu_dialogue::ReadingMark::Read,
+    };
+    let store = Arc::new(
+        DialogueStore::open_with_history(dir.path().join("dialogue.redb"), unreadable).unwrap(),
+    );
+    store.enqueue(&[777_000_914], Priority::Background).unwrap();
+    finish_sweeping(&store, 777_000_914);
+    let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+    let state = AppState::new(fetcher, Config::default())
+        .with_dialogue(store)
+        .with_shards_dir(dir.path().join("shards"));
+    let app = router(Arc::new(state), Reach::ThisMachine);
+    let full = serde_json::json!({ "background_only": false });
+    let (status, written) = call(app.clone(), "POST", "/api/dialogue/export", Some(full)).await;
+    assert_eq!(status, StatusCode::OK, "{written}");
+
+    let background_only = serde_json::json!({ "background_only": true });
+    let (status, refused) =
+        call(app.clone(), "POST", "/api/dialogue/export", Some(background_only)).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(refused["code"], "history_unread", "{refused}");
+    let (status, offered) = call(app, "GET", "/api/dialogue/shards", None).await;
+    assert_eq!(status, StatusCode::OK, "{offered}");
+    assert_eq!(offered["files"], serde_json::json!([]), "{offered}");
 }
 
 /// A work queued from history after the sweep finished it is the reader's,

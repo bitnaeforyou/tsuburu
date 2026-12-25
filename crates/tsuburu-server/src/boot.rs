@@ -181,7 +181,9 @@ fn open_dialogue(
 /// decides the mark, as the history route decides it.
 ///
 /// A library that could not be opened, or whose history cannot be read,
-/// reconciles nothing now; the next start tries again.
+/// reconciles nothing now; the next start tries again. Works read while the
+/// index was not open (the library notes them) are marked at every open that
+/// can read that note, which is then cleared.
 ///
 /// # Errors
 ///
@@ -191,7 +193,18 @@ pub fn open_dialogue_at(
     library: Option<&tsuburu_store::Store>,
     recognition: bool,
 ) -> Result<DialogueStore, DialogueError> {
-    DialogueStore::open_with_history(path, reading_history(library, recognition))
+    let history = reading_history(library, recognition);
+    let owed = history.unmarked.clone().unwrap_or_default();
+    let dialogue = DialogueStore::open_with_history(path, history)?;
+    // After the open has written them; a failure here only writes them again
+    // at the next open, which changes nothing.
+    if !owed.is_empty()
+        && let Some(library) = library
+        && let Err(err) = library.settle_reading_marks(&owed)
+    {
+        tracing::warn!(%err, "could not note that the owed reading marks are written");
+    }
+    Ok(dialogue)
 }
 
 fn reading_history(library: Option<&tsuburu_store::Store>, recognition: bool) -> ReadingHistory {
@@ -199,8 +212,13 @@ fn reading_history(library: Option<&tsuburu_store::Store>, recognition: bool) ->
         Some(library) => library.history_ids().map_err(|err| err.to_string()),
         None => Err("the library could not be opened".to_string()),
     };
+    let unmarked = match library {
+        Some(library) => library.reading_marks_owed().map_err(|err| err.to_string()),
+        None => Err("the library could not be opened".to_string()),
+    };
     ReadingHistory {
         works,
+        unmarked,
         setting: crate::grinder::SETTINGS_KEY,
         mark: if recognition { crate::grinder::reading_mark } else { |_| ReadingMark::Withheld },
     }

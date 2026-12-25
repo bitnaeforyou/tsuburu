@@ -115,7 +115,7 @@ export const ko: Messages = {
   'error.code.no_handoff': '시스템이 파일을 보여 주거나 공유하지 못했습니다. 파일을 옮기거나 지웠다면 다시 내보내세요.',
   'error.code.no_dialogue': '대사 색인을 열지 못해 검색하거나 바꿀 수 없습니다. 대개 tsuburu를 다시 켜면 됩니다.',
   'error.code.index_storage': '색인을 읽거나 저장하지 못했습니다. 대개 tsuburu를 다시 켜면 됩니다.',
-  'error.code.history_unread': '읽은 기록을 읽지 못해, 배경 색인으로 읽은 것만 담은 파일에도 읽은 작품이 섞일 수 있어 만들지 않았습니다. tsuburu를 다시 켜거나, 읽은 기록 파일을 읽을 수 있는지 확인하세요.',
+  'error.code.history_unread': '읽은 기록 파일을 열지 못해, 배경 색인으로 읽은 것만 담은 파일에도 읽은 작품이 섞일 수 있어 만들지 않았습니다. tsuburu를 다시 켜거나, 읽은 기록 파일을 읽을 수 있는지 확인하세요.',
   'error.code.unpublished': '내려받은 것이 아니라 직접 빌드한 것이라, 코퍼스를 받아올 곳이 없습니다.',
   'error.changedHint': 'tsuburu가 갱신되기 전에는 다시 시도해도 소용이 없습니다.',
   'error.details': '자세히',

@@ -115,7 +115,7 @@ export const ja: Messages = {
   'error.code.no_handoff': 'システムがファイルを表示または共有できませんでした。移動または削除した場合は、もう一度書き出してください。',
   'error.code.no_dialogue': 'セリフの索引を開けないため、検索も変更もできません。たいていは tsuburu を開き直せば直ります。',
   'error.code.index_storage': '索引を読み込めないか、保存できませんでした。たいていは tsuburu を開き直せば直ります。',
-  'error.code.history_unread': '閲覧履歴を読み込めないため、背景の索引で読んだものだけのファイルにも読んだ作品が混ざるおそれがあり、作りませんでした。tsuburu を開き直すか、閲覧履歴のファイルを読み込めるか確かめてください。',
+  'error.code.history_unread': '読んだ履歴を読み込めないため、背景の索引で読んだものだけのファイルにも読んだ作品が混ざるおそれがあり、作りませんでした。tsuburu を開き直すか、読んだ履歴のファイルを読み込めるか確かめてください。',
   'error.code.unpublished': 'ダウンロードしたものではなくビルドしたものなので、コーパスを取得する先がありません。',
   'error.changedHint': 'tsuburu が更新されるまで、やり直しても直りません。',
   'error.details': '詳細',

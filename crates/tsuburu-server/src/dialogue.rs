@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tsuburu_dialogue::{Counts, DialogueStore, Hit, ImportSummary, Priority, Shard};
+use tsuburu_dialogue::{Counts, DialogueError, DialogueStore, Hit, ImportSummary, Priority, Shard};
 use tsuburu_embed::embedder::INDEX_MODEL;
 use tsuburu_embed::runner::Progress;
 use tsuburu_hitomi::FetchError;
@@ -363,7 +363,20 @@ pub async fn export(
         // From the snapshot to the record, so "Delete all of it" cannot run
         // in between and have this write what it deleted back.
         let held = exported::exclusive();
-        let shards = store.export_shards(tsuburu_dialogue::SHARD_RANGE, body.background_only)?;
+        let shards = match store.export_shards(tsuburu_dialogue::SHARD_RANGE, body.background_only)
+        {
+            Ok(shards) => shards,
+            // Refused, not failed, but the reader asked for a background-only
+            // share all the same, and an earlier full export must not be
+            // offered as one, as after a failed write.
+            Err(err @ DialogueError::HistoryUnread) => {
+                if let Err(left) = exported::remove_all(&held, &store, &into) {
+                    tracing::warn!(%left, "a refused export left earlier exports in place");
+                }
+                return Err(err.into());
+            }
+            Err(err) => return Err(err.into()),
+        };
         write_export(&held, &store, &into, &shards, Shard::encode)
     })
     .await
@@ -1074,7 +1087,7 @@ pub async fn stored(
     let store = Arc::clone(dialogue(&state)?);
     let limit = params.limit.clamp(1, 500);
     let ((all, kept_out), vectors) = tokio::task::spawn_blocking(move || {
-        Ok::<_, tsuburu_dialogue::DialogueError>((
+        Ok::<_, DialogueError>((
             store.stored_and_kept_out(params.reading_only, usize::MAX)?,
             store.vector_count()?,
         ))
@@ -1494,6 +1507,7 @@ mod tests {
         let path = dir.path().join("dialogue.redb");
         let history = |works| tsuburu_dialogue::ReadingHistory {
             works,
+            unmarked: Ok(Vec::new()),
             setting: crate::grinder::SETTINGS_KEY,
             mark: |_| tsuburu_dialogue::ReadingMark::Read,
         };

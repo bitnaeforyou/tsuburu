@@ -1,7 +1,7 @@
 import { i18n } from './i18n.svelte'
 import type { Order } from './preferences'
 
-export type ApiErrorKind = 'format_changed' | 'network' | 'bad_request' | 'storage' | 'unsupported'
+export type ApiErrorKind = 'format_changed' | 'network' | 'bad_request' | 'storage' | 'unsupported' | 'unavailable'
 
 export class ApiError extends Error {
   constructor(

@@ -169,19 +169,27 @@ pub async fn record_progress(
 /// have marked it. With read indexing off, or with no recognition at all,
 /// the reader asked for no trace of reading, so it is only withheld, as an
 /// unknown source. A work with no record gets a text-less one carrying that
-/// mark, so a later sweep of it does not share it either. Nothing to do
-/// where there is no dialogue index.
+/// mark, so a later sweep of it does not share it either. Where there is no
+/// dialogue index, or the mark could not be written, the library notes the
+/// work so the next open of the index marks it.
 async fn keep_out_of_share(state: &AppState, id: i32) -> Result<(), ApiError> {
-    let Some(dialogue) = state.dialogue.as_ref().map(Arc::clone) else { return Ok(()) };
+    let Some(dialogue) = state.dialogue.as_ref().map(Arc::clone) else {
+        return Ok(store(state)?.owe_reading_mark(id)?);
+    };
     let read_indexing = match state.grinder.as_ref() {
         Some(grinder) => grinder.settings().await.read_indexing,
         None => false,
     };
-    tokio::task::spawn_blocking(move || {
+    let marked = tokio::task::spawn_blocking(move || {
         if read_indexing { dialogue.mark_read(id) } else { dialogue.mark_source_unknown(id) }
     })
-    .await
-    .map_err(|err| ApiError {
+    .await;
+    if !matches!(marked, Ok(Ok(_)))
+        && let Err(err) = store(state).and_then(|library| Ok(library.owe_reading_mark(id)?))
+    {
+        tracing::warn!(id, message = %err.message, "a read work's mark is neither written nor owed");
+    }
+    marked.map_err(|err| ApiError {
         error: ErrorKind::Storage,
         message: format!("could not keep the work out of the share ({err})"),
         code: Some("index_storage"),

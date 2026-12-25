@@ -23,6 +23,9 @@ const HISTORY: TableDefinition<i32, &str> = TableDefinition::new("history");
 /// Artist name (lower case) -> when it was followed.
 const ARTISTS: TableDefinition<&str, u64> = TableDefinition::new("artists");
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
+/// The `META` key of the works read while their mark could not be written in
+/// the dialogue index (a JSON list of ids), until an open of it writes them.
+const READING_MARKS_OWED: &str = "reading_marks_owed";
 /// The `META` key of the update panel's "check on start" switch.
 const CHECK_UPDATES_AT_START: &str = "check_updates_at_start";
 /// Gallery id -> the card the server built for it, and when.
@@ -1529,6 +1532,57 @@ impl Store {
         })
     }
 
+    /// Notes that `id` was read while its mark could not be written in the
+    /// dialogue index, so the next open of the index writes it.
+    ///
+    /// # Errors
+    ///
+    /// When the library cannot be written.
+    pub fn owe_reading_mark(&self, id: i32) -> Result<(), StoreError> {
+        self.change_marks_owed(|owed| {
+            if !owed.contains(&id) {
+                owed.push(id);
+            }
+        })
+    }
+
+    /// The works [`Self::owe_reading_mark`] noted and no open has settled.
+    ///
+    /// # Errors
+    ///
+    /// When the library cannot be read.
+    pub fn reading_marks_owed(&self) -> Result<Vec<i32>, StoreError> {
+        let tx = self.db.begin_read().map_err(db_err)?;
+        let Ok(meta) = tx.open_table(META) else { return Ok(Vec::new()) };
+        read_marks_owed(&meta)
+    }
+
+    /// Forgets the owed marks of `ids`, once an open has written them.
+    ///
+    /// # Errors
+    ///
+    /// When the library cannot be written.
+    pub fn settle_reading_marks(&self, ids: &[i32]) -> Result<(), StoreError> {
+        self.change_marks_owed(|owed| owed.retain(|id| !ids.contains(id)))
+    }
+
+    fn change_marks_owed(&self, change: impl FnOnce(&mut Vec<i32>)) -> Result<(), StoreError> {
+        let tx = begin_write(&self.db)?;
+        {
+            let mut meta = tx.open_table(META).map_err(db_err)?;
+            let mut owed = read_marks_owed(&meta)?;
+            change(&mut owed);
+            if owed.is_empty() {
+                meta.remove(READING_MARKS_OWED).map_err(db_err)?;
+            } else {
+                let json = serde_json::to_string(&owed)?;
+                meta.insert(READING_MARKS_OWED, json.as_str()).map_err(db_err)?;
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
     /// 최근에 본 것부터.
     pub fn history(&self) -> Result<Vec<HistoryEntry>, StoreError> {
         let mut all: Vec<HistoryEntry> = self.list(HISTORY)?;
@@ -2110,6 +2164,15 @@ fn empty_history_in(db: &Database) -> Result<(), StoreError> {
 }
 
 /// The shelves that have been made, from a table that is already open.
+fn read_marks_owed(
+    meta: &impl ReadableTable<&'static str, &'static str>,
+) -> Result<Vec<i32>, StoreError> {
+    match meta.get(READING_MARKS_OWED).map_err(db_err)? {
+        Some(json) => Ok(serde_json::from_str(json.value())?),
+        None => Ok(Vec::new()),
+    }
+}
+
 fn read_declared(
     meta: &impl redb::ReadableTable<&'static str, &'static str>,
 ) -> Result<Vec<String>, StoreError> {
@@ -2406,6 +2469,28 @@ mod tests {
         ids.sort_unstable();
         assert_eq!(ids, [777_000_010, 777_000_020, 777_000_030]);
         assert_eq!(store.history().unwrap().len(), 2);
+    }
+
+    /// A work read while no mark could be written is kept until the next
+    /// open of the dialogue index writes it, across a restart; settling
+    /// removes only the works that open was given.
+    #[test]
+    fn marks_owed_survive_a_restart_until_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.redb");
+        let store = Store::open(&path).unwrap();
+        assert!(store.reading_marks_owed().unwrap().is_empty());
+        for id in [777_000_040, 777_000_050, 777_000_040] {
+            store.owe_reading_mark(id).unwrap();
+        }
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        let owed = store.reading_marks_owed().unwrap();
+        assert_eq!(owed, [777_000_040, 777_000_050]);
+        store.owe_reading_mark(777_000_060).unwrap();
+        store.settle_reading_marks(&owed).unwrap();
+        assert_eq!(store.reading_marks_owed().unwrap(), [777_000_060]);
     }
 
     #[test]

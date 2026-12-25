@@ -22,6 +22,8 @@ pub enum ErrorKind {
     Storage,
     /// 이 플랫폼에는 없는 기능이다.
     Unsupported,
+    /// Refused at this start for a reason a later start can clear.
+    Unavailable,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -53,6 +55,7 @@ impl ApiError {
             ErrorKind::BadRequest => StatusCode::BAD_REQUEST,
             ErrorKind::Storage => StatusCode::INTERNAL_SERVER_ERROR,
             ErrorKind::Unsupported => StatusCode::NOT_IMPLEMENTED,
+            ErrorKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 }
@@ -109,7 +112,7 @@ fn describe(kind: ErrorKind, detail: &str) -> String {
         ErrorKind::Network => format!("could not reach hitomi ({detail})"),
         ErrorKind::BadRequest => detail.to_string(),
         ErrorKind::Storage => format!("the local library could not be used ({detail})"),
-        ErrorKind::Unsupported => detail.to_string(),
+        ErrorKind::Unsupported | ErrorKind::Unavailable => detail.to_string(),
     }
 }
 
@@ -127,11 +130,11 @@ impl From<tsuburu_downloads::DownloadError> for ApiError {
 /// and downloads still work, so it is named apart from the main store.
 impl From<tsuburu_dialogue::DialogueError> for ApiError {
     fn from(err: tsuburu_dialogue::DialogueError) -> Self {
-        // Not the library's storage failing: the export is refused, and the
-        // sentence already says what to do.
+        // Not storage failing: the export is refused until a start that can
+        // read the reading history, and the sentence already says what to do.
         if matches!(err, tsuburu_dialogue::DialogueError::HistoryUnread) {
             return Self {
-                error: ErrorKind::Storage,
+                error: ErrorKind::Unavailable,
                 message: err.to_string(),
                 code: Some("history_unread"),
             };
