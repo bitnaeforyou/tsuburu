@@ -183,6 +183,13 @@
     pointer-events: none;
     scale: none;
   }
+  /* Forced colours replace the mixed colours above with system ones. */
+  @media (forced-colors: active) {
+    .choices [aria-disabled='true'] {
+      color: GrayText;
+      border-color: GrayText;
+    }
+  }
   main {
     max-width: var(--page);
     margin-inline: auto;

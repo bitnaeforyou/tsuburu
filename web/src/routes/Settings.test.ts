@@ -134,7 +134,6 @@ async function settle() {
   }
 }
 
-
 async function add(draft: string, label = t('home.add')) {
   const screen = render(Settings)
   await settle()
@@ -984,6 +983,95 @@ describe('deleting what reading kept', () => {
     }
   })
 
+  test('the delete confirmation is a group named by its question', async () => {
+    kept.works = works as never
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await settle()
+      const question = screen.container.querySelector('#forget-all-question')?.textContent?.trim()
+      expect(question).toContain('(')
+      const group = screen.getByRole('group', { name: question })
+      expect(group).toContainElement(screen.getByRole('button', { name: t('common.cancel') }))
+      expect(group).toContainElement(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
+      expect(group).toContainElement(document.activeElement as HTMLElement)
+    } finally {
+      kept.works = null
+    }
+  })
+
+  test('a refused delete of everything takes focus that fell to the page to Cancel', async () => {
+    kept.works = works as never
+    forgettingRead.mockClear()
+    let refuse: (cause: unknown) => void = () => {}
+    forgettingRead.mockReturnValueOnce(new Promise<undefined>((_resolve, reject) => (refuse = reject)))
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
+      await settle()
+      // A browser that drops focus from the disabled answer leaves it on the page.
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      refuse(new ApiError('storage', 'disk full', 'index_storage'))
+      await settle()
+      expect(screen.getByRole('button', { name: t('dialogue.forgetYes') }), 'the question stands').toBeInTheDocument()
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: t('common.cancel') }))
+    } finally {
+      kept.works = null
+    }
+  })
+
+  test('deleting everything when the list still holds works leaves focus on the delete button', async () => {
+    kept.works = works as never
+    forgettingRead.mockClear()
+    forgettingRead.mockResolvedValueOnce(undefined)
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
+      await settle()
+      expect(screen.getByRole('button', { name: t('dialogue.forget') }), 'the re-read still lists a work').toBeInTheDocument()
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+    } finally {
+      kept.works = null
+    }
+  })
+
+  test('Cancel and Escape do nothing while the delete of everything runs', async () => {
+    kept.works = works as never
+    forgettingRead.mockClear()
+    let finish: (value: undefined) => void = () => {}
+    forgettingRead.mockReturnValueOnce(new Promise<undefined>((resolve) => (finish = resolve)))
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
+      await settle()
+      const cancel = screen.getByRole('button', { name: t('common.cancel') })
+      expect(cancel.getAttribute('aria-disabled'), 'Cancel is busy').toBe('true')
+      expect((cancel as HTMLButtonElement).disabled, 'a busy Cancel stays focusable').toBe(false)
+      await fireEvent.keyDown(cancel, { key: 'Escape' })
+      await settle()
+      await fireEvent.click(cancel)
+      await settle()
+      expect(screen.getByRole('button', { name: t('dialogue.forgetYes') }), 'the question stands').toBeInTheDocument()
+      expect(document.activeElement).toBe(cancel)
+      kept.works = { items: [], total: 0, bytes: 0, vectors: 0 } as never
+      finish(undefined)
+      await settle()
+      expect(screen.getByText(t('dialogue.cacheEmpty'))).toBeInTheDocument()
+    } finally {
+      kept.works = null
+    }
+  })
+
   test('a refusal in Japanese runs its two sentences together', async () => {
     i18n.set('ja')
     kept.works = works as never
@@ -1082,22 +1170,75 @@ describe('deleting what reading kept', () => {
     }
   })
 
-  test('a retry pressed without focus leaves focus where it was', async () => {
+  // A pointer click has a `detail` above 0; Chromium and the Android WebView
+  // focus the tapped button, WebKit does not.
+  test('a tapped retry does not move focus to a heading scrolled out of view', async () => {
     kept.refusal = new Error('Failed to fetch')
     try {
       const screen = render(Settings)
       await settle()
       kept.refusal = null
       kept.works = works as never
+      const heading = screen.getByRole('heading', { name: t('dialogue.cache') })
+      vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -600, 200, 30))
+      const focusing = vi.spyOn(heading, 'focus')
       const retry = screen
         .getAllByRole('button', { name: t('common.retry') })
         .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
-      // A tap in WebKit does not focus the button.
-      ;(document.activeElement as HTMLElement | null)?.blur()
-      await fireEvent.click(retry as HTMLElement)
+      ;(retry as HTMLElement).focus()
+      await fireEvent.click(retry as HTMLElement, { detail: 1 })
       await settle()
       expect(retry, 'the list is read').not.toBeInTheDocument()
-      expect(document.activeElement).toBe(document.body)
+      expect(focusing).not.toHaveBeenCalled()
+    } finally {
+      kept.works = null
+      kept.refusal = null
+    }
+  })
+
+  test('a tapped retry moves focus to a heading in view without scrolling', async () => {
+    kept.refusal = new Error('Failed to fetch')
+    try {
+      const screen = render(Settings)
+      await settle()
+      kept.refusal = null
+      kept.works = works as never
+      const heading = screen.getByRole('heading', { name: t('dialogue.cache') })
+      vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 200, 30))
+      const focusing = vi.spyOn(heading, 'focus')
+      const retry = screen
+        .getAllByRole('button', { name: t('common.retry') })
+        .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
+      // WebKit leaves a tapped button unfocused.
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      await fireEvent.click(retry as HTMLElement, { detail: 1 })
+      await settle()
+      expect(focusing).toHaveBeenCalledWith({ preventScroll: true })
+      expect(document.activeElement).toBe(heading)
+    } finally {
+      kept.works = null
+      kept.refusal = null
+    }
+  })
+
+  test('a retry from the keyboard moves focus to the heading even out of view', async () => {
+    kept.refusal = new Error('Failed to fetch')
+    try {
+      const screen = render(Settings)
+      await settle()
+      kept.refusal = null
+      kept.works = works as never
+      const heading = screen.getByRole('heading', { name: t('dialogue.cache') })
+      vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -600, 200, 30))
+      const focusing = vi.spyOn(heading, 'focus')
+      const retry = screen
+        .getAllByRole('button', { name: t('common.retry') })
+        .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
+      ;(retry as HTMLElement).focus()
+      await fireEvent.click(retry as HTMLElement, { detail: 0 })
+      await settle()
+      expect(focusing).toHaveBeenCalledWith({ preventScroll: false })
+      expect(document.activeElement).toBe(heading)
     } finally {
       kept.works = null
       kept.refusal = null
@@ -1178,6 +1319,10 @@ describe('deleting what reading kept', () => {
       const failureLine = () => screen.container.querySelector('#cache-list-failure')
       const first = failureLine()
       expect(first?.textContent).toBe(t('settings.failed.cacheList'))
+      const details = () => failureLine()?.parentElement?.querySelector('details')
+      const openedDetails = details()
+      if (!openedDetails) throw new Error('the failure line has no Details')
+      openedDetails.open = true
 
       kept.answers.push(new Promise<unknown>((resolve, reject) => (answer = (cause) => reject(cause))))
       const retry = screen
@@ -1193,6 +1338,8 @@ describe('deleting what reading kept', () => {
       const second = failureLine()
       expect(second?.textContent).toBe(t('settings.failed.cacheList'))
       expect(second, 'the same sentence is drawn anew, so it is spoken again').not.toBe(first)
+      expect(details(), 'Details is not drawn anew').toBe(openedDetails)
+      expect(openedDetails.open, 'Details the reader opened stays open').toBe(true)
     } finally {
       kept.refusal = null
       kept.answers.length = 0
@@ -1226,6 +1373,23 @@ describe('deleting what reading kept', () => {
     expect(rule).toMatch(/pointer-events:\s*none/)
     // The app's press scale matches `:active` from a held Space too.
     expect(rule).toMatch(/scale:\s*none/)
+  })
+
+  test.each([
+    ['Settings.svelte', [".forget-confirm [aria-disabled='true']", ".retry[aria-disabled='true']"]],
+    ['History.svelte', [".choices [aria-disabled='true']"]],
+  ])('a busy button in %s keeps a busy look in forced colours', (file, selectors) => {
+    const source = readFileSync(join(HERE, file), 'utf8')
+    const forced = source.match(/@media \(forced-colors: active\)\s*\{([^{}]*)\{([^}]*)\}/)
+    expect(forced, 'the busy rule has a forced-colours fallback').not.toBeNull()
+    for (const selector of selectors) expect(forced![1]).toContain(selector)
+    expect(forced![2]).toMatch(/(?:^|[\s;])color:\s*GrayText/)
+    expect(forced![2]).toMatch(/border-color:\s*GrayText/)
+  })
+
+  test('a busy Cancel on the delete confirmation takes the busy look', () => {
+    const source = readFileSync(join(HERE, 'Settings.svelte'), 'utf8')
+    expect(source).toMatch(/\.forget-confirm \[aria-disabled='true'\],\s*\.retry\[aria-disabled='true'\]\s*\{/)
   })
 
   test('a list that cannot be read is not shown as empty', async () => {

@@ -255,18 +255,25 @@
   // `aria-disabled` rather than `disabled`: disabling the focused button
   // would drop keyboard focus to the page body while the read is in flight.
   // A read that succeeds removes the button, so focus goes to the list's
-  // heading instead. Only when the button held focus at the press: WebKit
-  // does not focus a tapped button, and moving focus for a pointer press
-  // would scroll the page up past the list. Not when the reader has moved
-  // focus since, nor when a later read took this one's place.
+  // heading instead. For a pointer press (`detail` above 0; a keyboard click
+  // has 0) only when the heading is in view and without scrolling: Chromium
+  // and the Android WebView focus a tapped button, and the move would scroll
+  // the page up past the list the reader was looking at. Not when the reader
+  // has moved focus since, nor when a later read took this one's place.
   async function retryCache(event: MouseEvent) {
     if (cacheLoading) return
-    const hadFocus = document.activeElement === event.currentTarget
+    const byPointer = event.detail > 0
     const drawn = await loadCache()
-    if (!hadFocus || !drawn || cacheListError) return
+    if (!drawn || cacheListError) return
     await tick()
     if (document.activeElement && document.activeElement !== document.body) return
-    cacheHeading?.focus()
+    if (!cacheHeading || (byPointer && !isInView(cacheHeading))) return
+    cacheHeading.focus({ preventScroll: byPointer })
+  }
+
+  function isInView(element: HTMLElement): boolean {
+    const { top, bottom } = element.getBoundingClientRect()
+    return top >= 0 && bottom <= window.innerHeight
   }
 
   // The question takes the place of the button that asked it, so focus
@@ -277,7 +284,9 @@
     forgetCancelButton?.focus()
   }
 
+  // Taking the question back while the delete runs would not stop it.
   async function cancelForgetAll() {
+    if (cacheBusy) return
     forgetting = false
     await tick()
     forgetAllButton?.focus()
@@ -605,9 +614,13 @@
 <!-- One line per failed control. The sentence is the reader's language and
      is what the control points at; the server's English stays behind
      Details for a bug report. -->
-{#snippet failure(id: string, cause: unknown, said: string)}
+<!-- A new `drawn` draws the sentence anew, so a failure that repeats is
+     spoken again, while Details stays open if the reader opened it. -->
+{#snippet failure(id: string, cause: unknown, said: string, drawn = 0)}
   <div class="failure">
-    <p class="muted small" role="alert" {id}>{said}</p>
+    {#key drawn}
+      <p class="muted small" role="alert" {id}>{said}</p>
+    {/key}
     <details class="muted small">
       <summary>{t('error.details')}</summary>
       <p lang="en">{failureDetail(cause)}</p>
@@ -1017,18 +1030,27 @@
                 : ''}
             </span>
             {#if forgetting}
-              <span class="muted small">
-                {t('dialogue.forgetConfirm', {
-                  works: number(cache.total),
-                  size: formatBytes(cache.bytes),
-                })}
+              <!-- A group named by the question, so the answer that takes
+                   focus is announced with what it answers. -->
+              <span class="forget-confirm" role="group" aria-labelledby="forget-all-question">
+                <span class="muted small" id="forget-all-question">
+                  {t('dialogue.forgetConfirm', {
+                    works: number(cache.total),
+                    size: formatBytes(cache.bytes),
+                  })}
+                </span>
+                <button onclick={forgetEverything} onkeydown={onForgetConfirmKey} disabled={cacheBusy}>
+                  {t('dialogue.forgetYes')}
+                </button>
+                <button
+                  bind:this={forgetCancelButton}
+                  onclick={cancelForgetAll}
+                  onkeydown={onForgetConfirmKey}
+                  aria-disabled={cacheBusy || undefined}
+                >
+                  {t('common.cancel')}
+                </button>
               </span>
-              <button onclick={forgetEverything} onkeydown={onForgetConfirmKey} disabled={cacheBusy}>
-                {t('dialogue.forgetYes')}
-              </button>
-              <button bind:this={forgetCancelButton} onclick={cancelForgetAll} onkeydown={onForgetConfirmKey}>
-                {t('common.cancel')}
-              </button>
             {:else}
               <button bind:this={forgetAllButton} onclick={askForgetAll} disabled={cacheBusy}>
                 {t('dialogue.forgetAll')}
@@ -1057,13 +1079,12 @@
           {@render failure('cache-failure', cacheError, explainRefusal(cacheError, 'settings.failed.forget'))}
         {/if}
         {#if cacheListError}
-          {#key cacheListFailures}
-            {@render failure(
-              'cache-list-failure',
-              cacheListError,
-              explainRefusal(cacheListError, 'settings.failed.cacheList'),
-            )}
-          {/key}
+          {@render failure(
+            'cache-list-failure',
+            cacheListError,
+            explainRefusal(cacheListError, 'settings.failed.cacheList'),
+            cacheListFailures,
+          )}
           <button
             class="retry"
             onclick={retryCache}
@@ -1356,14 +1377,30 @@
 
   /* Dimmed like the app's `button:disabled`, but through the label, the
      border and the fill rather than `opacity`, so the focus ring the busy
-     retry holds keeps its full contrast. It takes no hover or press look, from a pointer or
-     from Space held down; the keyboard path is stopped in `retryCache()`. */
+     retry or Cancel holds keeps its full contrast. It takes no hover or
+     press look, from a pointer or from Space held down; the keyboard path is
+     stopped in `retryCache()` and `cancelForgetAll()`. */
+  .forget-confirm [aria-disabled='true'],
   .retry[aria-disabled='true'] {
     color: color-mix(in srgb, currentColor 50%, transparent);
     border-color: color-mix(in srgb, var(--edge) 50%, transparent);
     background-color: color-mix(in srgb, var(--surface) 50%, transparent);
     pointer-events: none;
     scale: none;
+  }
+  /* Forced colours replace the mixed colours above with system ones. */
+  @media (forced-colors: active) {
+    .forget-confirm [aria-disabled='true'],
+    .retry[aria-disabled='true'] {
+      color: GrayText;
+      border-color: GrayText;
+    }
+  }
+  .forget-confirm {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
   }
 
   .kept {
