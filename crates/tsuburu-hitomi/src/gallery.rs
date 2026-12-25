@@ -173,7 +173,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_real_gallery_info() {
+    fn parses_the_gallery_info_fixture() {
         let body = include_str!("../tests/fixtures/gallery.js");
         let g = parse_gallery_info(body).unwrap();
         assert_eq!(g.artists, vec!["fernlow", "quillon"]);
