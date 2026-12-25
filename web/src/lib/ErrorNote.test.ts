@@ -20,6 +20,9 @@ test('shows the interface sentence and keeps the English hint behind details', (
   expect(details?.open).toBe(false)
   expect(details?.querySelector('summary')).toHaveTextContent(t('error.details'))
   expect(details).toHaveTextContent(HINT)
+  // The summary is in the interface language; only the server's line is English.
+  expect(details?.querySelector('p')?.getAttribute('lang')).toBe('en')
+  expect(details?.querySelector('summary')?.hasAttribute('lang')).toBe(false)
 })
 
 test('folds the hint away for a failure named only by its kind', () => {

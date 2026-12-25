@@ -53,7 +53,7 @@
   {#if formatChanged || explanation}
     <details class="muted">
       <summary>{t('error.details')}</summary>
-      <p>{detail}</p>
+      <p lang="en">{detail}</p>
     </details>
   {/if}
   {#if onretry && !formatChanged}

@@ -267,7 +267,7 @@
   async function downloadNumbers(event: SubmitEvent) {
     event.preventDefault()
     const { ids, unknown } = galleriesNamed(asked)
-    if (ids.length === 0) return say(t('downloads.queuedNone'), '')
+    if (ids.length === 0) return say(t('downloads.queuedNone'), unknown.join(', '))
     // The last answer stays, dimmed and marked busy, until the new one
     // replaces both halves at once: an emptied line took its room away while
     // the works were being started, and everything under it moved.

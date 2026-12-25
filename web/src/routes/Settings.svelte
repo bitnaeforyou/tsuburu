@@ -7,12 +7,15 @@
   import CorpusOffer from '../lib/CorpusOffer.svelte'
   import Card from '../lib/Card.svelte'
   import ErrorNote from '../lib/ErrorNote.svelte'
+  import TypedText from '../lib/TypedText.svelte'
   import Backup from '../lib/Backup.svelte'
   import { toDialogue } from '../lib/router'
   import { meaningSearchOffered } from '../lib/meaning'
   import { forget as forgetResults } from '../lib/results.svelte'
   import { splitTags } from '../lib/tags'
   import { noteUpdate } from '../lib/updateNotice.svelte'
+
+  type ImportedLine = { file: string; added: number; skipped: number } | { file: string; error: string }
 
   const LANGUAGES = ['all', 'korean', 'japanese', 'english']
   const KINDS = ['all', 'doujinshi', 'manga']
@@ -50,6 +53,8 @@
   // sentence is drawn anew and spoken again.
   let cacheListFailures = $state(0)
   let forgetting = $state(false)
+  /// The delete of everything is running; a delete of one work is not.
+  let forgettingAll = $state(false)
   let forgetAllButton = $state<HTMLButtonElement | null>(null)
   let forgetCancelButton = $state<HTMLButtonElement | null>(null)
   let pack = $state<api.EmbedderSettings | null>(null)
@@ -59,7 +64,9 @@
 
 
   let artifactDir = $state('')
-  let artifactResult = $state<string | null>(null)
+  /// The folder an import started from, said back as it was typed.
+  let artifactStarted = $state<{ chunks: string; directory: string } | null>(null)
+  let artifactError = $state<string | null>(null)
   let backgroundOnly = $state(true)
   let shards = $state<api.ShardListing | null>(null)
   // Exported files the delete would still remove, so it is offered even once
@@ -86,6 +93,8 @@
   let removeOldCancelButton = $state<HTMLButtonElement | null>(null)
   let shareHeading = $state<HTMLElement | null>(null)
   let exchangeResult = $state<string | null>(null)
+  /// One line per imported file, its name said back as the file is called.
+  let importedLines = $state<ImportedLine[]>([])
   let exchanging = $state(false)
   // What this machine can do with an exported file: shown where it is on a
   // computer, handed to the operating system on a phone. Null until asked -
@@ -295,16 +304,21 @@
   }
 
   // The question takes the place of the button that asked it, so focus
-  // would fall to the page; it goes to the safe answer instead.
+  // would fall to the page; it goes to the safe answer instead. The button
+  // is `aria-disabled` rather than `disabled` while a delete runs, so focus
+  // sent back to it lands; this guard stops the press.
   async function askForgetAll() {
+    if (cacheBusy) return
     forgetting = true
     await tick()
     forgetCancelButton?.focus()
   }
 
-  // Taking the question back while the delete runs would not stop it.
+  // Taking the question back while the delete runs would not stop it. A
+  // delete of one work from the list below may run meanwhile; it does not
+  // hold the question open.
   async function cancelForgetAll() {
-    if (cacheBusy) return
+    if (forgettingAll) return
     forgetting = false
     await tick()
     forgetAllButton?.focus()
@@ -346,8 +360,12 @@
     }
   }
 
+  // `aria-disabled` on its button rather than `disabled`, so keyboard focus
+  // stays on it while the delete runs; this guard stops the second press.
   async function forgetEverything() {
+    if (cacheBusy) return
     cacheBusy = true
+    forgettingAll = true
     cacheError = null
     try {
       await api.forgetRead()
@@ -366,6 +384,7 @@
       void reloadShards()
       void reloadOldShards()
       cacheBusy = false
+      forgettingAll = false
       await settleForgetAll()
     }
   }
@@ -381,9 +400,10 @@
       : t('settings.failed.forgetExportsLeftUncounted')
   }
 
-  // The pressed answer was disabled while it ran and the row it sat in may
-  // be gone, so focus may have fallen to the page: back to the question if
-  // it still stands, else to what is left of the list.
+  // The pressed answer kept focus while it ran, but after a delete that
+  // went through the question is gone with it, so focus may have fallen to
+  // the page: back to the question if it still stands, else to what is
+  // left of the list.
   async function settleForgetAll() {
     await tick()
     if (document.activeElement && document.activeElement !== document.body) return
@@ -440,7 +460,10 @@
     void cancelRemoveOld()
   }
 
+  // `aria-disabled` on its button rather than `disabled`, so keyboard focus
+  // stays on it while the removal runs; this guard stops the second press.
   async function removeOld() {
+    if (oldBusy) return
     oldBusy = true
     oldError = null
     oldOutcome = ''
@@ -456,7 +479,7 @@
       oldBusy = false
       if (removed !== null) oldOutcome = t('dialogue.removedOld', { n: number(removed) })
       await tick()
-      // The pressed answer was disabled while it ran. The question stays
+      // The pressed answer kept focus while it ran. The question stays
       // after a failure; after a success the block may be gone altogether,
       // and the heading above it is what is left.
       if (!document.activeElement || document.activeElement === document.body) {
@@ -570,16 +593,14 @@
 
   async function submitArtifact(event: SubmitEvent) {
     event.preventDefault()
-    artifactResult = null
+    artifactStarted = null
+    artifactError = null
     try {
       const p = await api.importArtifact(artifactDir)
-      artifactResult = t('dialogue.artifactStarted', {
-        chunks: number(p.chunks_total),
-        directory: p.directory,
-      })
+      artifactStarted = { chunks: number(p.chunks_total), directory: p.directory }
       await refreshStatus()
     } catch (cause) {
-      artifactResult = cause instanceof Error ? cause.message : String(cause)
+      artifactError = cause instanceof Error ? cause.message : String(cause)
     }
   }
 
@@ -589,6 +610,9 @@
     if (exchanging) return
     exchanging = true
     exchangeResult = null
+    importedLines = []
+    // A hand-over failure was about the files this export replaces.
+    handoffFailure = null
     try {
       shards = await api.exportShards(backgroundOnly)
       // The directory is only worth naming where the reader can open it. On
@@ -652,22 +676,17 @@
     if (files.length === 0) return
     exchanging = true
     exchangeResult = null
-    const lines: string[] = []
+    importedLines = []
+    const lines: ImportedLine[] = []
     for (const file of files) {
       try {
         const r = await api.importShard(file)
-        lines.push(
-          t('dialogue.shardImported', {
-            file: file.name,
-            added: r.added,
-            skipped: r.skipped,
-          }),
-        )
+        lines.push({ file: file.name, added: r.added, skipped: r.skipped })
       } catch (cause) {
-        lines.push(`${file.name}: ${cause instanceof Error ? cause.message : String(cause)}`)
+        lines.push({ file: file.name, error: cause instanceof Error ? cause.message : String(cause) })
       }
     }
-    exchangeResult = lines.join(' · ')
+    importedLines = lines
     exchanging = false
     input.value = ''
     await refreshStatus()
@@ -1195,20 +1214,31 @@
                         ? t('dialogue.forgetKeptOutConfirm')
                         : t('dialogue.forgetExportsConfirm')}
                   </span>
-                  <button onclick={forgetEverything} onkeydown={onForgetConfirmKey} disabled={cacheBusy}>
-                    {t('dialogue.forgetYes')}
-                  </button>
-                  <button
-                    bind:this={forgetCancelButton}
-                    onclick={cancelForgetAll}
-                    onkeydown={onForgetConfirmKey}
-                    aria-disabled={cacheBusy || undefined}
-                  >
-                    {t('common.cancel')}
-                  </button>
+                  <span class="choices">
+                    <button
+                      onclick={forgetEverything}
+                      onkeydown={onForgetConfirmKey}
+                      aria-disabled={cacheBusy || undefined}
+                    >
+                      {t('dialogue.forgetYes')}
+                    </button>
+                    <button
+                      bind:this={forgetCancelButton}
+                      onclick={cancelForgetAll}
+                      onkeydown={onForgetConfirmKey}
+                      aria-disabled={forgettingAll || undefined}
+                    >
+                      {t('common.cancel')}
+                    </button>
+                  </span>
                 </span>
               {:else}
-                <button bind:this={forgetAllButton} onclick={askForgetAll} disabled={cacheBusy}>
+                <button
+                  class="forget-all"
+                  bind:this={forgetAllButton}
+                  onclick={askForgetAll}
+                  aria-disabled={cacheBusy || undefined}
+                >
                   {t('dialogue.forgetAll')}
                 </button>
               {/if}
@@ -1295,17 +1325,19 @@
                 <span class="muted small" id="remove-old-question">
                   {t('dialogue.removeOldConfirm', { n: number(confirmedOld.length) })}
                 </span>
-                <button onclick={removeOld} onkeydown={onRemoveOldKey} disabled={oldBusy}>
-                  {t('dialogue.removeOldYes')}
-                </button>
-                <button
-                  bind:this={removeOldCancelButton}
-                  onclick={cancelRemoveOld}
-                  onkeydown={onRemoveOldKey}
-                  aria-disabled={oldBusy || undefined}
-                >
-                  {t('common.cancel')}
-                </button>
+                <span class="choices">
+                  <button onclick={removeOld} onkeydown={onRemoveOldKey} aria-disabled={oldBusy || undefined}>
+                    {t('dialogue.removeOldYes')}
+                  </button>
+                  <button
+                    bind:this={removeOldCancelButton}
+                    onclick={cancelRemoveOld}
+                    onkeydown={onRemoveOldKey}
+                    aria-disabled={oldBusy || undefined}
+                  >
+                    {t('common.cancel')}
+                  </button>
+                </span>
               </span>
             {:else}
               <button bind:this={removeOldButton} onclick={askRemoveOld} disabled={oldBusy}>
@@ -1325,7 +1357,17 @@
         <p class="sr-only" role="status">{oldOutcome}</p>
         <!-- Always in the page, so a refusal or result put in it is spoken;
              visually hidden while empty, so it adds no gap to the grid. -->
-        <p class="muted small" class:sr-only={!exchangeResult} role="status">{exchangeResult ?? ''}</p>
+        <p class="muted small" class:sr-only={!exchangeResult && !importedLines.length} role="status">
+          {#each importedLines as line, at (at)}{at ? ' · ' : ''}{#if 'error' in line}<span
+                class="content-lang"
+                lang={contentTag(line.file)}>{line.file}</span
+              >: {line.error}{:else}<TypedText
+                key="dialogue.shardImported"
+                name="file"
+                text={line.file}
+                values={{ added: line.added, skipped: line.skipped }}
+              />{/if}{/each}{exchangeResult ?? ''}
+        </p>
         {#if shards && shards.files.length}
           {@const names = shards.files.map((f) => f.name)}
           <ul class="files">
@@ -1408,8 +1450,17 @@
               })}
             {/if}
           </p>
-        {:else if artifactResult}
-          <p class="muted small">{artifactResult}</p>
+        {:else if artifactStarted}
+          <p class="muted small">
+            <TypedText
+              key="dialogue.artifactStarted"
+              name="directory"
+              text={artifactStarted.directory}
+              values={{ chunks: artifactStarted.chunks }}
+            />
+          </p>
+        {:else if artifactError}
+          <p class="muted small">{artifactError}</p>
         {/if}
       </form>
       {#if meaningSearchOffered}
@@ -1588,8 +1639,10 @@
      border and the fill rather than `opacity`, so the focus ring the busy
      retry or Cancel holds keeps its full contrast. It takes no hover or
      press look, from a pointer or from Space held down; the keyboard path is
-     stopped in `retryCache()`, `cancelForgetAll()`, `cancelRemoveOld()` and
+     stopped in `retryCache()`, `askForgetAll()`, `forgetEverything()`,
+     `cancelForgetAll()`, `removeOld()`, `cancelRemoveOld()` and
      `exportShards()`. */
+  .forget-all[aria-disabled='true'],
   .forget-confirm [aria-disabled='true'],
   .retry[aria-disabled='true'],
   .export[aria-disabled='true'] {
@@ -1604,6 +1657,7 @@
   }
   /* Forced colours replace the mixed colours above with system ones. */
   @media (forced-colors: active) {
+    .forget-all[aria-disabled='true'],
     .forget-confirm [aria-disabled='true'],
     .retry[aria-disabled='true'],
     .export[aria-disabled='true'] {
@@ -1614,6 +1668,12 @@
   .forget-confirm {
     display: flex;
     flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+  }
+  /* The question may wrap; its two answers go to the next line together. */
+  .forget-confirm .choices {
+    display: flex;
     gap: 0.75rem;
     align-items: center;
   }

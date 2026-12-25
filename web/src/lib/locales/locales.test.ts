@@ -2,13 +2,14 @@
 /// placeholders, and nothing in the interface asking for a key nobody wrote.
 
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, test } from 'vitest'
 import { en } from './en'
 import { ja } from './ja'
 import { ko } from './ko'
 
-const source = join(process.cwd(), 'src')
+const source = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const catalogues = { ko, ja } as const
 
 function placeholders(message: string): string[] {

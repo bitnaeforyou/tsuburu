@@ -31,7 +31,7 @@ export const en = {
   'update.atStart': 'Check for updates on start',
   'settings.failed.atStart': 'The setting could not be saved, so it stays as it was. Try again.',
   'settings.failed.model': 'The switch did not go through. Try again in a moment.',
-  'settings.failed.pack': 'The pack could not be saved or checked. Check the server URL and model name, then try again.',
+  'settings.failed.pack': 'The pack could not be saved or checked. Make sure the server URL and model name are right, then try again.',
   'settings.failed.handoff': 'The files could not be shown or shared. Try again.',
   'settings.failed.forget': 'The lines could not be deleted, so they are still kept. Try again.',
   'settings.failed.cacheList': 'The list of kept lines could not be read, so it may not show all that is kept. Try again.',

@@ -30,7 +30,7 @@ export const ja: Messages = {
   'update.unpublished': 'ダウンロードしたものではなく自分でビルドした複製なので、更新元がありません。',
   'update.atStart': '起動時にアップデートを確認',
   'settings.failed.atStart': '設定を保存できなかったため、元のままです。やり直してください。',
-  'settings.failed.model': '切り替えできませんでした。少し待ってからやり直してください。',
+  'settings.failed.model': '切り替えられませんでした。少し待ってからやり直してください。',
   'settings.failed.pack': 'パックを保存または確認できませんでした。サーバーの URL とモデル名を確かめて、やり直してください。',
   'settings.failed.handoff': 'ファイルを表示または共有できませんでした。やり直してください。',
   'settings.failed.forget': 'セリフを消せなかったため、そのまま残っています。やり直してください。',

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { i18n, kindName, languageName, namespaced, t } from './i18n.svelte'
 import { STORED_LOCALE } from './locale'
@@ -156,7 +157,7 @@ describe('the document language', () => {
   })
 })
 
-const APP_CSS = readFileSync(join(process.cwd(), 'src', 'app.css'), 'utf8')
+const APP_CSS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'app.css'), 'utf8')
 
 /// The innermost rules of a stylesheet, with the selector each one sits
 /// under; enough for `app.css`, which has no strings holding braces.

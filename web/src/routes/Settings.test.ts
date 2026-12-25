@@ -75,6 +75,18 @@ const indexing = vi.hoisted(() => ({ status: null as Record<string, unknown> | n
 /// Stand in for `DELETE /api/dialogue/stored/{id}` and `DELETE /api/dialogue/stored`.
 const forgettingOne = vi.hoisted(() => vi.fn((_id: number): Promise<unknown> => new Promise(() => {})))
 const forgettingRead = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})))
+/// Stands in for `POST /api/dialogue/import-shard`: refuses a file named
+/// with Hangul, takes any other.
+const importingShard = vi.hoisted(() =>
+  vi.fn(async (file: File) => {
+    if (/[\uac00-\ud7a3]/.test(file.name)) throw new Error('refused')
+    return { added: 3, skipped: 1 }
+  }),
+)
+/// Stands in for `POST /api/dialogue/import`: says it started from the folder sent.
+const importingArtifact = vi.hoisted(() =>
+  vi.fn(async (directory: string) => ({ directory, chunks_total: 12 })),
+)
 /// Stands in for `PUT /api/dialogue/settings`.
 const grinding = vi.hoisted(() => vi.fn((_settings: unknown): Promise<unknown> => new Promise(() => {})))
 
@@ -148,6 +160,8 @@ vi.mock('../lib/api', async (original) => {
     updateGrinder: (settings: unknown) => grinding(settings),
     forget: (id: number) => forgettingOne(id),
     forgetRead: () => forgettingRead(),
+    importShard: (file: File) => importingShard(file),
+    importArtifact: (directory: string) => importingArtifact(directory),
   }
 })
 
@@ -502,7 +516,9 @@ describe('the other Settings controls say why they failed', () => {
     const screen = render(Settings)
     await settle()
     modelPoll.mockRejectedValue(new ApiError('network', 'could not reach the tsuburu server'))
+    const polledBefore = modelPoll.mock.calls.length
     await vi.advanceTimersByTimeAsync(3000)
+    expect(modelPoll.mock.calls.length, 'the failing poll ran').toBeGreaterThan(polledBefore)
     expect(screen.queryByRole('alert')).toBeNull()
 
     modelSwitch.mockRejectedValueOnce(new Error('no answer'))
@@ -510,7 +526,9 @@ describe('the other Settings controls say why they failed', () => {
     await settle()
     expect(screen.getByRole('alert').textContent).toBe(t('settings.failed.model'))
     modelPoll.mockResolvedValue(off)
+    const polledAfterSwitch = modelPoll.mock.calls.length
     await vi.advanceTimersByTimeAsync(3000)
+    expect(modelPoll.mock.calls.length, 'a later poll ran').toBeGreaterThan(polledAfterSwitch)
     expect(screen.getByRole('alert').textContent).toBe(t('settings.failed.model'))
   })
 
@@ -1107,7 +1125,7 @@ describe('deleting what reading kept', () => {
       await settle()
       await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
       await settle()
-      // A browser that drops focus from the disabled answer leaves it on the page.
+      // Focus the reader let fall to the page meanwhile.
       ;(document.activeElement as HTMLElement | null)?.blur()
       refuse(new ApiError('storage', 'disk full', 'index_storage'))
       await settle()
@@ -1161,6 +1179,69 @@ describe('deleting what reading kept', () => {
       finish(undefined)
       await settle()
       expect(screen.getByText(t('dialogue.cacheEmpty'))).toBeInTheDocument()
+    } finally {
+      kept.works = null
+    }
+  })
+
+  test('"Yes, delete" keeps focus while the delete of everything runs and takes no second press', async () => {
+    kept.works = works as never
+    forgettingRead.mockClear()
+    let finish: (value: undefined) => void = () => {}
+    forgettingRead.mockReturnValueOnce(new Promise<undefined>((resolve) => (finish = resolve)))
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await settle()
+      const yes = screen.getByRole('button', { name: t('dialogue.forgetYes') }) as HTMLButtonElement
+      yes.focus()
+      await fireEvent.click(yes)
+      await settle()
+      expect(yes.getAttribute('aria-disabled'), 'the answer is busy').toBe('true')
+      expect(yes.disabled, 'a busy answer stays focusable').toBe(false)
+      expect(document.activeElement).toBe(yes)
+      await fireEvent.click(yes)
+      await settle()
+      expect(forgettingRead).toHaveBeenCalledTimes(1)
+      finish(undefined)
+      await settle()
+    } finally {
+      kept.works = null
+    }
+  })
+
+  test('a delete of one work leaves Cancel and Escape working on the open question', async () => {
+    kept.works = works as never
+    forgettingOne.mockClear()
+    forgettingRead.mockClear()
+    let finish: (value: undefined) => void = () => {}
+    forgettingOne.mockReturnValueOnce(new Promise<undefined>((resolve) => (finish = resolve)))
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forget') }))
+      await settle()
+      const cancel = screen.getByRole('button', { name: t('common.cancel') })
+      expect(cancel, 'Cancel is not busy').not.toHaveAttribute('aria-disabled')
+      expect(screen.getByRole('button', { name: t('dialogue.forgetYes') }).getAttribute('aria-disabled')).toBe('true')
+      await fireEvent.keyDown(cancel, { key: 'Escape' })
+      await settle()
+      expect(screen.queryByRole('button', { name: t('dialogue.forgetYes') }), 'the question is gone').toBeNull()
+      // Busy, but focusable, so the focus sent back to it lands.
+      const ask = screen.getByRole('button', { name: t('dialogue.forgetAll') }) as HTMLButtonElement
+      expect(document.activeElement).toBe(ask)
+      expect(ask.getAttribute('aria-disabled')).toBe('true')
+      await fireEvent.click(ask)
+      await settle()
+      expect(screen.queryByRole('button', { name: t('dialogue.forgetYes') }), 'a busy ask opens nothing').toBeNull()
+      expect(forgettingRead).not.toHaveBeenCalled()
+      finish(undefined)
+      await settle()
+      // Drawn again: the list emptied and was read back in the meantime.
+      expect(screen.getByRole('button', { name: t('dialogue.forgetAll') })).not.toHaveAttribute('aria-disabled')
     } finally {
       kept.works = null
     }
@@ -1471,7 +1552,12 @@ describe('deleting what reading kept', () => {
   test.each([
     [
       'Settings.svelte',
-      [".forget-confirm [aria-disabled='true']", ".retry[aria-disabled='true']", ".export[aria-disabled='true']"],
+      [
+        ".forget-all[aria-disabled='true']",
+        ".forget-confirm [aria-disabled='true']",
+        ".retry[aria-disabled='true']",
+        ".export[aria-disabled='true']",
+      ],
     ],
     ['History.svelte', [".choices [aria-disabled='true']"]],
   ])('a busy button in %s keeps a busy look in forced colours', (file, selectors) => {
@@ -1483,11 +1569,21 @@ describe('deleting what reading kept', () => {
     expect(forced![2]).toMatch(/border-color:\s*GrayText/)
   })
 
-  test('a busy Cancel on the delete confirmation takes the busy look', () => {
+  test('the busy delete button and the busy answers on a confirmation take the busy look', () => {
     const source = readFileSync(join(HERE, 'Settings.svelte'), 'utf8')
     expect(source).toMatch(
-      /\.forget-confirm \[aria-disabled='true'\],\s*\.retry\[aria-disabled='true'\],\s*\.export\[aria-disabled='true'\]\s*\{/,
+      /\.forget-all\[aria-disabled='true'\],\s*\.forget-confirm \[aria-disabled='true'\],\s*\.retry\[aria-disabled='true'\],\s*\.export\[aria-disabled='true'\]\s*\{/,
     )
+  })
+
+  // The question may wrap at mid widths; Cancel must not go to a line of
+  // its own, away from the answer it pairs with.
+  test('the two answers on a confirmation sit in one box that does not wrap', () => {
+    const source = readFileSync(join(HERE, 'Settings.svelte'), 'utf8')
+    const box = source.match(/\.forget-confirm \.choices\s*\{([^}]*)\}/)
+    expect(box, 'the answers have their own box').not.toBeNull()
+    expect(box![1]).toMatch(/display:\s*flex/)
+    expect(box![1]).not.toMatch(/flex-wrap/)
   })
 
   test('a list that cannot be read is not shown as empty', async () => {
@@ -1578,6 +1674,68 @@ describe('shard files tsuburu did not export', () => {
     await fireEvent.click(busyCancel)
     await settle()
     expect(screen.getByRole('group', question(2))).toBeInTheDocument()
+  })
+
+  test('"Remove" keeps focus while the removal runs and takes no second press', async () => {
+    oldFiles.names = [...OLD]
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', removeButton(2)))
+    await settle()
+    const yes = screen.getByRole('button', { name: t('dialogue.removeOldYes') }) as HTMLButtonElement
+    yes.focus()
+    await fireEvent.click(yes)
+    await settle()
+    expect(yes.getAttribute('aria-disabled')).toBe('true')
+    expect(yes.disabled, 'a busy answer stays focusable').toBe(false)
+    expect(document.activeElement).toBe(yes)
+    await fireEvent.click(yes)
+    await settle()
+    expect(removingOld).toHaveBeenCalledTimes(1)
+  })
+
+  test('an export clears the line a failed hand-over left', async () => {
+    shardFiles.names = ['a.tsd']
+    handingOver.mockRejectedValueOnce(new ApiError('unsupported', 'no such file', 'no_handoff'))
+    const screen = render(Settings)
+    await settle()
+    await fireEvent.click(screen.getByRole('button', { name: t('handoff.reveal') }))
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe(t('error.code.no_handoff'))
+    await fireEvent.click(screen.getByRole('button', { name: t('dialogue.export') }))
+    await settle()
+    expect(screen.queryByRole('alert'), 'the old failure is gone').toBeNull()
+  })
+
+  test('the folder an import started from is said back in the script it was typed in', async () => {
+    const screen = render(Settings)
+    await settle()
+    const input = screen.getByLabelText(t('dialogue.directory'), { selector: 'input' })
+    await fireEvent.input(input, { target: { value: '/자료/말뭉치' } })
+    await fireEvent.submit(input.closest('form')!)
+    await settle()
+    const folder = screen.getByText('/자료/말뭉치')
+    expect(folder.getAttribute('lang')).toBe('ko')
+    expect(folder.parentElement!.textContent).toBe(
+      t('dialogue.artifactStarted', { chunks: number(12), directory: '/자료/말뭉치' }),
+    )
+  })
+
+  test('an imported file and a refused one are named as the files are called', async () => {
+    const screen = render(Settings)
+    await settle()
+    const input = document.querySelector('input[type="file"][accept=".tsd"]') as HTMLInputElement
+    const files = [new File(['x'], '大事な行.tsd'), new File(['y'], '저장본.tsd')]
+    Object.defineProperty(input, 'files', { value: files, configurable: true })
+    await fireEvent.change(input)
+    await settle()
+    const korean = screen.getByText('저장본.tsd')
+    expect(korean.getAttribute('lang')).toBe('ko')
+    expect(screen.getByText('大事な行.tsd').getAttribute('lang')).toBe('ja')
+    const region = korean.closest('[role="status"]')!
+    expect(region.textContent).toBe(
+      `${t('dialogue.shardImported', { file: '大事な行.tsd', added: 3, skipped: 1 })} · 저장본.tsd: refused`,
+    )
   })
 
   // The new files may be written while an earlier one could not be removed,

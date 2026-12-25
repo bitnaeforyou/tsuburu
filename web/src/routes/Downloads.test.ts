@@ -294,6 +294,19 @@ describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s inter
     expect(typed?.getAttribute('lang')).toBe('ko')
   })
 
+  test('names what was typed when nothing in the list is a number', async () => {
+    const { screen } = await opened()
+    const box = screen.getByLabelText(t('downloads.byNumber'))
+    await fireEvent.input(box, { target: { value: KOREAN } })
+    await fireEvent.submit(box.closest('form')!)
+    await pass()
+    const status = screen.container.querySelector('.started')!
+    expect(status.textContent?.trim()).toBe(
+      `${t('downloads.queuedNone')} · ${t('downloads.queuedUnknown', { list: KOREAN })}`,
+    )
+    expect(status.querySelector('.content-lang')?.getAttribute('lang')).toBe('ko')
+  })
+
   test('keeps the last answer until the next one is ready', async () => {
     const { screen } = await opened()
     const box = screen.getByLabelText(t('downloads.byNumber'))
@@ -333,9 +346,10 @@ describe.each(['en', 'ko', 'ja'] as const)('a list of numbers under the %s inter
       await fireEvent.submit(box.closest('form')!)
       await pass()
     }
+    // A list with no number names what was typed, so the same words twice.
     for (const [first, second] of [
       ['7', '8'],
-      ['x', 'y'],
+      ['x', 'x'],
     ]) {
       await saysAgain(status, (round) => submit(round === 0 ? first : second))
     }
