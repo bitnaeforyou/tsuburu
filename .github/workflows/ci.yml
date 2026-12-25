@@ -99,6 +99,11 @@ jobs:
       - name: Dry-run the corpus signing script
         run: tools/testdata/dry-run-sign-corpus.sh
         if: matrix.os == 'ubuntu-latest'
+      # tools/mirror-tree.sh writes the tree tests run on before a push to
+      # main; this is its only run in CI.
+      - name: Test the mirror tree script
+        run: tools/testdata/test-mirror-tree.sh
+        if: matrix.os == 'ubuntu-latest'
       # Otherwise these run only in the release job, after every build, so a
       # broken generator would surface only when a tag is already out.
       - name: Test the AltStore source generator

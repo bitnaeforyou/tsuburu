@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Tests tools/mirror-tree.sh: on a scratch repository that holds every kind of
+# hidden path, and on this checkout's HEAD, the listed paths are gone and
+# every other tracked file is there; a target that is not empty is refused.
+#
+#   tools/testdata/test-mirror-tree.sh
+#
+# Needs bash, git and tar. Writes only inside a temporary folder.
+set -euo pipefail
+export LC_ALL=C
+
+here="$(cd "$(dirname "$0")" && pwd)"
+checkout="$(cd "$here/../.." && pwd)"
+root="$(mktemp -d)"
+trap 'rm -rf "$root"' EXIT
+# The scratch repository commits with no configuration from this machine.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+
+failures=0
+pass() { echo "ok: $1"; }
+fail() {
+  echo "FAIL: $1" >&2
+  failures=$((failures + 1))
+}
+
+# Every file tracked at HEAD of $1 must be in $2 unless .github/mirror-hidden-paths
+# of $1 lists it (itself or a folder above it), and then it must not be.
+check_tree() {
+  local repo="$1" out="$2" name="$3" path line listed hidden_match bad=0
+  local -a hidden=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '' | '#'*) continue ;; esac
+    hidden+=("${line%/}")
+  done < <(git -C "$repo" show HEAD:.github/mirror-hidden-paths)
+  while IFS= read -r path; do
+    hidden_match=
+    for listed in "${hidden[@]}"; do
+      case "$path" in "$listed" | "$listed"/*) hidden_match=1 ;; esac
+    done
+    if [ -n "$hidden_match" ]; then
+      [ ! -e "$out/$path" ] || { echo "  still there: $path" >&2; bad=1; }
+    else
+      [ -e "$out/$path" ] || [ -L "$out/$path" ] || { echo "  missing: $path" >&2; bad=1; }
+    fi
+  done < <(git -C "$repo" ls-tree -r --name-only HEAD)
+  for listed in "${hidden[@]}"; do
+    [ ! -e "$out/$listed" ] || { echo "  still there: $listed" >&2; bad=1; }
+  done
+  if [ "$bad" -eq 0 ]; then pass "$name"; else fail "$name"; fi
+}
+
+scratch="$root/scratch"
+mkdir -p "$scratch/tools" "$scratch/.github" "$scratch/.claude" "$scratch/docs/plans" \
+  "$scratch/docs/superpowers/plans" "$scratch/docs/superpowers-kept" "$scratch/docs/images" "$scratch/web/src"
+cp "$checkout/tools/mirror-tree.sh" "$scratch/tools/mirror-tree.sh"
+for file in CLAUDE.md CLAUDE.md.kept .claude/settings.json docs/plans/a.md docs/superpowers/plans/b.md \
+  docs/superpowers-kept/c.md docs/images/d.txt paseo.json web/src/e.ts README.md; do
+  echo "$file" > "$scratch/$file"
+done
+# A folder listed without its slash goes whole, as in the Mirror workflow.
+printf '# the paths\n\n%s\n' CLAUDE.md .claude/ docs/plans docs/superpowers/ > "$scratch/.github/mirror-hidden-paths"
+printf 'paseo.json' >> "$scratch/.github/mirror-hidden-paths"
+git -C "$scratch" -c init.defaultBranch=main init -q
+git -C "$scratch" add -A
+git -C "$scratch" commit -q -m "chore: scratch"
+
+"$scratch/tools/mirror-tree.sh" "$root/scratch-out" > /dev/null
+check_tree "$scratch" "$root/scratch-out" "scratch repository: hidden paths gone, the rest there"
+for kept in CLAUDE.md.kept docs/superpowers-kept/c.md docs/images/d.txt web/src/e.ts README.md .github/mirror-hidden-paths; do
+  [ -f "$root/scratch-out/$kept" ] || fail "scratch repository: $kept kept"
+done
+
+# Uncommitted changes are not HEAD and stay out.
+echo uncommitted > "$scratch/web/src/f.ts"
+"$scratch/tools/mirror-tree.sh" "$root/scratch-head" > /dev/null
+if [ ! -e "$root/scratch-head/web/src/f.ts" ]; then pass "an uncommitted file stays out"; else fail "an uncommitted file stays out"; fi
+
+mkdir "$root/empty"
+"$scratch/tools/mirror-tree.sh" "$root/empty" > /dev/null
+if [ -f "$root/empty/README.md" ]; then pass "an empty target is used"; else fail "an empty target is used"; fi
+
+mkdir "$root/full"
+echo keep > "$root/full/keep.txt"
+if "$scratch/tools/mirror-tree.sh" "$root/full" 2> "$root/err"; then
+  fail "a non-empty target is refused"
+elif grep -q "is not empty" "$root/err" && [ "$(ls -A "$root/full")" = keep.txt ]; then
+  pass "a non-empty target is refused and left as it was"
+else
+  fail "a non-empty target is refused and left as it was"
+fi
+
+echo file > "$root/a-file"
+if "$scratch/tools/mirror-tree.sh" "$root/a-file" 2> /dev/null; then
+  fail "a file as target is refused"
+else
+  pass "a file as target is refused"
+fi
+
+printf 'docs/../tools/\n' >> "$scratch/.github/mirror-hidden-paths"
+git -C "$scratch" commit -q -am "chore: a climbing line"
+if "$scratch/tools/mirror-tree.sh" "$root/climb" 2> "$root/err"; then
+  fail "a line that climbs out is refused"
+elif grep -q "refused line" "$root/err"; then
+  pass "a line that climbs out is refused"
+else
+  fail "a line that climbs out is refused"
+fi
+
+"$checkout/tools/mirror-tree.sh" "$root/checkout-out" > /dev/null
+check_tree "$checkout" "$root/checkout-out" "this checkout: hidden paths gone, the rest there"
+
+if [ "$failures" -ne 0 ]; then
+  echo "$failures case(s) failed" >&2
+  exit 1
+fi
+echo "all cases passed"
