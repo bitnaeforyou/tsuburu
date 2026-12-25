@@ -1539,6 +1539,9 @@ impl Store {
     ///
     /// When the library cannot be written.
     pub fn owe_reading_mark(&self, id: i32) -> Result<(), StoreError> {
+        if self.reading_marks_owed()?.contains(&id) {
+            return Ok(());
+        }
         self.change_marks_owed(|owed| {
             if !owed.contains(&id) {
                 owed.push(id);
@@ -1550,10 +1553,15 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the library cannot be read.
+    /// When the library cannot be read, its meta table included: only a
+    /// library without one owes nothing, so a caller can refuse instead.
     pub fn reading_marks_owed(&self) -> Result<Vec<i32>, StoreError> {
         let tx = self.db.begin_read().map_err(db_err)?;
-        let Ok(meta) = tx.open_table(META) else { return Ok(Vec::new()) };
+        let meta = match tx.open_table(META) {
+            Ok(meta) => meta,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(err) => return Err(db_err(err)),
+        };
         read_marks_owed(&meta)
     }
 
@@ -2163,7 +2171,7 @@ fn empty_history_in(db: &Database) -> Result<(), StoreError> {
     tx.commit().map_err(db_err)
 }
 
-/// The shelves that have been made, from a table that is already open.
+/// The works owed a reading mark, from a meta table that is already open.
 fn read_marks_owed(
     meta: &impl ReadableTable<&'static str, &'static str>,
 ) -> Result<Vec<i32>, StoreError> {
@@ -2173,6 +2181,7 @@ fn read_marks_owed(
     }
 }
 
+/// The shelves that have been made, from a table that is already open.
 fn read_declared(
     meta: &impl redb::ReadableTable<&'static str, &'static str>,
 ) -> Result<Vec<String>, StoreError> {
@@ -2491,6 +2500,39 @@ mod tests {
         store.owe_reading_mark(777_000_060).unwrap();
         store.settle_reading_marks(&owed).unwrap();
         assert_eq!(store.reading_marks_owed().unwrap(), [777_000_060]);
+    }
+
+    /// Only a library that never had a meta table owes nothing; a meta table
+    /// that cannot be opened is an error, so the caller refuses rather than
+    /// letting owed works through.
+    #[test]
+    fn marks_owed_fail_closed_when_the_meta_table_cannot_be_opened() {
+        let (store, _dir) = store();
+        let tx = store.db.begin_write().unwrap();
+        tx.delete_table(META).unwrap();
+        tx.commit().unwrap();
+        assert!(store.reading_marks_owed().unwrap().is_empty());
+
+        let tx = store.db.begin_write().unwrap();
+        tx.open_table(TableDefinition::<u64, u64>::new("meta")).unwrap();
+        tx.commit().unwrap();
+        assert!(store.reading_marks_owed().is_err());
+    }
+
+    /// Owing a work already owed takes no write, so a reader resting on page
+    /// after page of one work does not commit the library for each.
+    #[test]
+    fn owing_an_owed_work_again_writes_nothing() {
+        let (store, _dir) = store();
+        store.owe_reading_mark(777_000_070).unwrap();
+        let writing = store.db.begin_write().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| done.send(store.owe_reading_mark(777_000_070).is_ok()).unwrap());
+            let owed = finished.recv_timeout(std::time::Duration::from_secs(5));
+            drop(writing);
+            assert_eq!(owed, Ok(true), "owing it again waited for a write");
+        });
     }
 
     #[test]
