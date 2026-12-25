@@ -9,8 +9,9 @@
  * what the check intends to open, and blocks every local path it does not
  * know (fail closed).
  *
- * Plain JavaScript that imports only Node's own modules, so a check script can
- * import it without adding Playwright (or anything else) to this repository.
+ * Plain JavaScript that imports only Node's own modules and its sibling
+ * `check-file-access.mjs`, so a check script can import it without adding
+ * Playwright (or anything else) to this repository.
  */
 
 import { readFileSync } from 'node:fs'

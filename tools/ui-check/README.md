@@ -10,19 +10,22 @@ in the browser before they reach the server.
 It has no dependencies beyond Node's own modules. The check script brings its
 own Playwright (1.48 or later, for `routeWebSocket`; for example the official
 Playwright image); this repository does not depend on it. Import it from the
-checkout: the content pass reads `.agent-data/check-gallery.txt` two folders up
-from `guard.mjs`. Its only source is that file in the Mac checkout, kept
-read-only there (`chmod 444 .agent-data/check-gallery.txt`). A job on the build
-server gets it by one transfer: send that one file from the Mac checkout into
-the job folder with the job's other inputs, then mount it read-only into the
-container, for example
+checkout, with `check-file-access.mjs` beside it: the content pass reads
+`.agent-data/check-gallery.txt` two folders up from `guard.mjs`. Its only
+source is that file in the Mac checkout (the one checkout on the Mac that
+holds it, not a worktree), kept read-only there
+(`chmod 444 .agent-data/check-gallery.txt`). A job on the build server gets it
+by one transfer: send that one file from the Mac checkout into the job folder
+with the job's other inputs, then mount it read-only into the container, for
+example
 `-v <job folder>/.agent-data/check-gallery.txt:/work/.agent-data/check-gallery.txt:ro`,
 where `<job folder>` is the job's folder on the build server. That transfer is
 its only write: nothing in the job creates or edits it, and it never holds a
 fixture id (a fixture id goes to `mockedWorks`). The guard refuses the content
 pass when the file is missing or when the running process can write it now
 (`access(W_OK)` succeeds, probed in `check-file-access.mjs`): root can write a
-file without write bits, so in a container as root only a `:ro` mount passes.
+file without write bits, so in a container as root with its default
+capabilities only a `:ro` mount passes.
 
 ## Use
 
@@ -262,9 +265,14 @@ re-classify the route.
   and then made read-only (`chmod 444` as a non-root user), one the job wrote
   in its folder before a `:ro` mount, or one replaced through a writable
   parent folder with its mode kept all pass. As a non-root user the check is
-  only the mode bit; as root in a container only a `:ro` mount passes. Keeping
-  the file to its one source and one transfer (above) is the rule that covers
-  this.
+  only the mode bit; as root with its default capabilities in a container only
+  a `:ro` mount passes. Keeping the file to its one source and one transfer
+  (above) is the rule that covers this.
+- The guard's own files. A changed `check-file-access.mjs` beside `guard.mjs`,
+  or a copy of `guard.mjs` in another folder, switches the refusal off; the
+  tests do this in a temporary folder. A check imports
+  `tools/ui-check/guard.mjs` from the checkout, or from a job folder sent
+  unchanged from it and mounted `:ro` into the check container.
 - Fetches the server starts on its own: the update check at start, the warm
   levels (hence `--warm-levels 0`) and an indexing sweep left on in the data
   dir (hence an empty temporary data dir).
@@ -278,9 +286,10 @@ node --test tools/ui-check/*.test.mjs
 The test mocks the context and needs no browser. It also reads
 `crates/tsuburu-server/src/lib.rs` and fails when a route is not classified,
 and `crates/tsuburu/src/main.rs` and fails when it adds a route, layer,
-fallback or another router. Its temporary copies of `guard.mjs` get a stub
-`check-file-access.mjs`, so the content tests pass as root and as any other
-user; the real probe is tested on its own.
+fallback or another router. Its temporary copies of `guard.mjs` get the real
+`check-file-access.mjs` for the refusal of a writable file, and a stub that
+answers read-only for the other content tests, so they pass as root and as any
+other user; the real probe is also tested on its own.
 CI runs it on the public mirror for every push of `main` and every pull
 request. It is also a line of the verification commands in `CLAUDE.md`; run it
 whenever this folder or the router changes.
