@@ -170,7 +170,16 @@ printf '%s\n' "$base_list" > "$scratch/.github/hidden-paths.txt"
 ln -s hidden-paths.txt "$scratch/.github/mirror-hidden-paths"
 scratch_git add -A
 scratch_git commit -q -m "chore: the list as a symbolic link"
-refused_and_nothing_written "a list tracked as a symbolic link is refused" "as a regular file"
+refused_and_nothing_written "a list tracked as a symbolic link is refused" "as a plain file (mode 100644)"
+
+# The Mirror workflow would read an executable list too; only mode 100644 is
+# accepted, so the message names that mode.
+scratch_git rm -q .github/mirror-hidden-paths
+printf '%s\n' "$base_list" > "$scratch/.github/mirror-hidden-paths"
+scratch_git add .github/mirror-hidden-paths
+scratch_git update-index --chmod=+x .github/mirror-hidden-paths
+scratch_git commit -q -m "chore: the list as an executable file"
+refused_and_nothing_written "a list tracked with mode 100755 is refused" "as a plain file (mode 100644)"
 
 "$checkout/tools/mirror-tree.sh" "$root/checkout-out" > /dev/null
 check_tree "$checkout" "$root/checkout-out" "this checkout: hidden paths gone, the rest there"
