@@ -283,9 +283,16 @@
     if (!reading) return
     void id
     const leave = () => saving.now()
+    // A phone shell put away and then ended may send no pagehide; being
+    // hidden is the last thing the page is sure to hear.
+    const hidden = () => {
+      if (document.visibilityState === 'hidden') leave()
+    }
     addEventListener('pagehide', leave)
+    document.addEventListener('visibilitychange', hidden)
     return () => {
       removeEventListener('pagehide', leave)
+      document.removeEventListener('visibilitychange', hidden)
       leave()
     }
   })

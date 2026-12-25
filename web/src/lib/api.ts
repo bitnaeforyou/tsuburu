@@ -280,12 +280,7 @@ export function recordProgress(
 ): Promise<HistoryEntry> {
   // Kept alive because the page sends it once more as it goes away, and a
   // request without it is cancelled with the page.
-  return request(`/api/history/${id}`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ page, ...summary }),
-    keepalive: true,
-  })
+  return sendKeptAlive('PUT', `/api/history/${id}`, { page, ...summary })
 }
 
 export function clearHistory(): Promise<{ removed: boolean }> {
@@ -303,8 +298,9 @@ export type Traces = {
 }
 
 /// fetch keeps at most 64 KiB of `keepalive` bodies in flight. `traces.ts`
-/// sends its writes one after another, so one body is in flight at a time
-/// and this stays under that limit.
+/// sends its writes one after another, and a progress save is a few hundred
+/// bytes even when a restore sends several at once, so this stays under that
+/// limit.
 const KEEPALIVE_MAX_BYTES = 60_000
 
 /// A write that should still land if the window is taken away right after,
@@ -892,10 +888,22 @@ export type Stored = {
   imported: boolean
 }
 
+/// A page of what is kept, with the works reading kept out of every share
+/// that the list does not show: `unlisted` hold no text and "Delete all of
+/// it" removes them; `withheld` hold sweep or imported text and stay.
+export type StoredList = {
+  items: Stored[]
+  total: number
+  bytes: number
+  vectors: number
+  unlisted: number
+  withheld: number
+}
+
 export function stored(
   readingOnly = true,
   limit = 50,
-): Promise<{ items: Stored[]; total: number; bytes: number; vectors: number }> {
+): Promise<StoredList> {
   const params = new URLSearchParams({ reading_only: String(readingOnly), limit: String(limit) })
   return request(`/api/dialogue/stored?${params}`)
 }

@@ -66,6 +66,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -109,6 +110,31 @@ test('leaving the page itself saves at once', async () => {
   dispatchEvent(new Event('pagehide'))
 
   expect(saved.calls).toEqual([[WORK, 0]])
+})
+
+// A phone shell sends no pagehide when the app is put away and then ended;
+// the page being hidden is the last thing it hears.
+test('hiding the page saves at once', async () => {
+  render(Gallery, { id: WORK, startPage: 0 })
+  await settle()
+
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  document.dispatchEvent(new Event('visibilitychange'))
+
+  expect(saved.calls).toEqual([[WORK, 0]])
+})
+
+test('moving to another work inside the quiet second saves the first, once', async () => {
+  const shown = render(Gallery, { id: WORK, startPage: 1 })
+  await settle()
+  vi.advanceTimersByTime(300)
+
+  await shown.rerender({ id: WORK + 1, startPage: 1 })
+  await settle()
+
+  expect(saved.calls).toEqual([[WORK, 1]])
+  vi.advanceTimersByTime(5000)
+  expect(saved.calls.filter(([work]) => work === WORK)).toEqual([[WORK, 1]])
 })
 
 test('progress is sent when the library could not be opened', async () => {

@@ -35,6 +35,21 @@ describe('refreshing', () => {
   })
 })
 
+describe('saving reading progress', () => {
+  // Sent once more as the page goes away, so it is kept alive, but fetch
+  // refuses a keep-alive body past its limit and the save would be lost.
+  test('is kept alive, and sent plainly when the body is too big to be', async () => {
+    const fetched = vi.fn(async (_path: string, _init?: RequestInit) => Response.json({}))
+    vi.stubGlobal('fetch', fetched)
+    const about = { language: null, kind: null, pages: 1, thumbnail_hash: null }
+
+    await api.recordProgress(777_000_001, 1, { ...about, title: 'short' })
+    await api.recordProgress(777_000_001, 1, { ...about, title: 'x'.repeat(70_000) })
+
+    expect(fetched.mock.calls.map(([, init]) => init?.keepalive)).toEqual([true, false])
+  })
+})
+
 describe('quitting', () => {
   test('takes the empty answer of a server about to stop', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 202 })))

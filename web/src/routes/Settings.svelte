@@ -38,12 +38,7 @@
   let atStartError = $state<unknown>(null)
   let model = $state<api.ModelState | null>(null)
   let modelError = $state<unknown>(null)
-  let cache = $state<{
-    items: api.Stored[]
-    total: number
-    bytes: number
-    vectors: number
-  } | null>(null)
+  let cache = $state<api.StoredList | null>(null)
   let cacheBusy = $state(false)
   let cacheError = $state<unknown>(null)
   let cacheListError = $state<unknown>(null)
@@ -70,6 +65,12 @@
   // Exported files the delete would still remove, so it is offered even once
   // nothing read is kept, and can be tried again after a removal failed.
   const exportsLeft = $derived(!!shards && shards.files.length > 0)
+  // Works the reader opened that are kept out of every share but not listed:
+  // with read indexing off that is all of them, so they are counted.
+  const keptOut = $derived(cache ? cache.unlisted + cache.withheld : 0)
+  // Whether "Delete all of it" has anything to take. A withheld work with
+  // sweep text is not taken, so it alone offers no delete.
+  const forgettable = $derived(!!cache && (cache.total > 0 || cache.unlisted > 0 || exportsLeft))
   // Shard-named files no export recorded, which tsuburu neither offers nor
   // removes unless the reader confirms. `confirmedOld` is the set counted
   // when the question opened, and the only one the answer removes.
@@ -351,7 +352,7 @@
     try {
       await api.forgetRead()
       forgetting = false
-      if (cache) cache = { ...cache, items: [], total: 0, bytes: 0 }
+      if (cache) cache = { ...cache, items: [], total: 0, bytes: 0, unlisted: 0 }
       // The delete removed every exported shard, so none is offered until the
       // folder has been read again.
       shards = null
@@ -1155,52 +1156,59 @@
       <div class="exchange">
         <h2 bind:this={cacheHeading} tabindex="-1">{t('dialogue.cache')}</h2>
         <p class="muted small">{t('dialogue.cacheNote')}</p>
-        {#if cache && (cache.total > 0 || exportsLeft)}
-          {#if cache.total === 0}<p class="muted small">{t('dialogue.cacheEmpty')}</p>{/if}
-          <div class="row">
-            {#if cache.total > 0}
-              <span class="muted small">
-                {t('dialogue.cacheSummary', {
-                  works: number(cache.total),
-                  size: formatBytes(cache.bytes),
-                })}{meaningSearchOffered && cache.vectors > 0
-                  ? ` · ${t('dialogue.cacheVectors', { n: number(cache.vectors) })}`
-                  : ''}
-              </span>
-            {/if}
-            {#if forgetting}
-              <!-- A group named by the question, so the answer that takes
-                   focus is announced with what it answers. -->
-              <span class="forget-confirm" role="group" aria-labelledby="forget-all-question">
-                <span class="muted small" id="forget-all-question">
-                  {cache.total > 0
-                    ? t('dialogue.forgetConfirm', {
-                        works: number(cache.total),
-                        size: formatBytes(cache.bytes),
-                      })
-                    : t('dialogue.forgetExportsConfirm')}
+        {#if cache && (forgettable || keptOut > 0)}
+          {#if cache.total === 0 && keptOut === 0}<p class="muted small">{t('dialogue.cacheEmpty')}</p>{/if}
+          {#if keptOut > 0}
+            <p class="muted small">{t('dialogue.keptOut', { n: number(keptOut) })}</p>
+          {/if}
+          {#if forgettable}
+            <div class="row">
+              {#if cache.total > 0}
+                <span class="muted small">
+                  {t('dialogue.cacheSummary', {
+                    works: number(cache.total),
+                    size: formatBytes(cache.bytes),
+                  })}{meaningSearchOffered && cache.vectors > 0
+                    ? ` · ${t('dialogue.cacheVectors', { n: number(cache.vectors) })}`
+                    : ''}
                 </span>
-                <button onclick={forgetEverything} onkeydown={onForgetConfirmKey} disabled={cacheBusy}>
-                  {t('dialogue.forgetYes')}
+              {/if}
+              {#if forgetting}
+                <!-- A group named by the question, so the answer that takes
+                     focus is announced with what it answers. -->
+                <span class="forget-confirm" role="group" aria-labelledby="forget-all-question">
+                  <span class="muted small" id="forget-all-question">
+                    {cache.total > 0
+                      ? t('dialogue.forgetConfirm', {
+                          works: number(cache.total),
+                          size: formatBytes(cache.bytes),
+                        })
+                      : cache.unlisted > 0
+                        ? t('dialogue.forgetKeptOutConfirm')
+                        : t('dialogue.forgetExportsConfirm')}
+                  </span>
+                  <button onclick={forgetEverything} onkeydown={onForgetConfirmKey} disabled={cacheBusy}>
+                    {t('dialogue.forgetYes')}
+                  </button>
+                  <button
+                    bind:this={forgetCancelButton}
+                    onclick={cancelForgetAll}
+                    onkeydown={onForgetConfirmKey}
+                    aria-disabled={cacheBusy || undefined}
+                  >
+                    {t('common.cancel')}
+                  </button>
+                </span>
+              {:else}
+                <button bind:this={forgetAllButton} onclick={askForgetAll} disabled={cacheBusy}>
+                  {t('dialogue.forgetAll')}
                 </button>
-                <button
-                  bind:this={forgetCancelButton}
-                  onclick={cancelForgetAll}
-                  onkeydown={onForgetConfirmKey}
-                  aria-disabled={cacheBusy || undefined}
-                >
-                  {t('common.cancel')}
-                </button>
-              </span>
-            {:else}
-              <button bind:this={forgetAllButton} onclick={askForgetAll} disabled={cacheBusy}>
-                {t('dialogue.forgetAll')}
-              </button>
-            {/if}
-          </div>
-          <p class="muted small">
-            {t(handoff === 'share' ? 'dialogue.forgetTakesExportsHere' : 'dialogue.forgetTakesExports')}
-          </p>
+              {/if}
+            </div>
+            <p class="muted small">
+              {t(handoff === 'share' ? 'dialogue.forgetTakesExportsHere' : 'dialogue.forgetTakesExports')}
+            </p>
+          {/if}
           <ul class="kept">
             {#each cache.items as item (item.id)}
               <li>

@@ -34,7 +34,14 @@ const switching = vi.hoisted(() =>
 )
 /// Stands in for `GET /api/dialogue/stored`; `null` leaves it unanswered.
 const kept = vi.hoisted(() => ({
-  works: null as { items: never[]; total: number; bytes: number; vectors: number } | null,
+  works: null as {
+    items: never[]
+    total: number
+    bytes: number
+    vectors: number
+    unlisted?: number
+    withheld?: number
+  } | null,
   /// When set, the list read is refused with it.
   refusal: null as unknown,
   /// Answers handed out one per read, ahead of `refusal` and `works`.
@@ -940,6 +947,51 @@ describe('deleting what reading kept', () => {
       await settle()
       expect(screen.getByText(t('dialogue.cacheEmpty'))).toBeInTheDocument()
       expect(screen.queryByText(t('dialogue.cacheLoading'))).toBeNull()
+    } finally {
+      kept.works = null
+    }
+  })
+
+  // With read indexing off nothing is listed, yet what reading left of the
+  // works opened is counted, and "Delete all of it" removes the part it can.
+  test.each(['en', 'ko', 'ja'] as const)(
+    'works kept out with nothing listed are counted and can be deleted, in %s',
+    async (locale) => {
+      i18n.set(locale)
+      kept.works = { items: [], total: 0, bytes: 0, vectors: 0, unlisted: 2, withheld: 1 }
+      forgettingRead.mockClear()
+      forgettingRead.mockResolvedValueOnce(undefined)
+      try {
+        const screen = render(Settings)
+        await settle()
+        expect(screen.getByText(t('dialogue.keptOut', { n: number(3) }))).toBeInTheDocument()
+        expect(screen.queryByText(t('dialogue.cacheEmpty'))).toBeNull()
+
+        await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+        expect(screen.getByText(t('dialogue.forgetKeptOutConfirm'))).toBeInTheDocument()
+        kept.works = { items: [], total: 0, bytes: 0, vectors: 0, unlisted: 0, withheld: 1 }
+        await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
+        await settle()
+
+        expect(forgettingRead).toHaveBeenCalledTimes(1)
+        // The withheld work with sweep text stays out and stays counted, and
+        // the delete has nothing left to take.
+        expect(screen.getByText(t('dialogue.keptOut', { n: number(1) }))).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: t('dialogue.forgetAll') })).toBeNull()
+      } finally {
+        kept.works = null
+        i18n.set('en')
+      }
+    },
+  )
+
+  test('with nothing listed, kept out or exported, nothing is offered to delete', async () => {
+    kept.works = { items: [], total: 0, bytes: 0, vectors: 0, unlisted: 0, withheld: 0 }
+    try {
+      const screen = render(Settings)
+      await settle()
+      expect(screen.getByText(t('dialogue.cacheEmpty'))).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: t('dialogue.forgetAll') })).toBeNull()
     } finally {
       kept.works = null
     }
