@@ -691,6 +691,14 @@ computer, pages are recognised as you open them; beyond that, fetch the
 published dialogue (offered on the search screen once, and in the Settings tab
 any time) or [import a corpus](#requirements).
 
+<a id="faq-share"></a>
+
+**What does a background-only share leave out?** The Settings export passes on
+either everything this machine recognised or only what the background sweep
+read; the background-only one leaves out every work you chose or read. Comparing
+two background-only shares made at different times can show which works were
+withheld in between.
+
 <a id="faq-phone"></a>
 
 **Android and iPhone do not recognise pages.** There is no recognition on
