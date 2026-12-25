@@ -25,6 +25,9 @@ use crate::grinder::{
 use crate::state::AppState;
 
 mod exported;
+mod removals;
+
+pub(crate) use removals::Removals;
 
 const MAX_RESULTS: usize = 100;
 /// The most works one hunt may queue for recognition.
@@ -252,7 +255,7 @@ pub async fn enqueue(
         return Err(ApiError::bad_request("no gallery ids found in the text"));
     }
     let added = grinder.store().enqueue_with(&ids, body.priority, body.force)?;
-    drop(remove_withdrawn_exports(&state));
+    remove_withdrawn_exports(&state);
     Ok(Json(EnqueueResponse { found: ids.len(), added }))
 }
 
@@ -312,7 +315,7 @@ pub async fn hunt(
     )
     .await?;
     let added = grinder.store().enqueue_with(&page.ids, Priority::Hunt, body.force)?;
-    drop(remove_withdrawn_exports(&state));
+    remove_withdrawn_exports(&state);
     Ok(Json(EnqueueResponse { found: page.ids.len(), added }))
 }
 
@@ -323,23 +326,45 @@ pub async fn hunt(
 // user's business.
 
 /// Starts removing the export files withdrawn by a mark just written (a
-/// work read, chosen or marked at start), so the folder a computer's
-/// hand-over opens does not show them, and returns without waiting.
+/// work read, chosen or queued), so the folder a computer's hand-over opens
+/// does not show them, and returns without waiting.
 ///
 /// The removal waits while an export or another removal holds the lock, so
-/// a request that made the mark must not wait for it: dropping the handle
-/// leaves it running. Nothing waits on it to stay private: the withdrawn
-/// files are never offered from the moment of the mark, since the list, a
-/// download and a hand-over judge every file again under the lock and
-/// remove the withdrawn ones first. A failure here is logged.
-pub(crate) fn remove_withdrawn_exports(state: &AppState) -> tokio::task::JoinHandle<()> {
-    let (store, dir) = (state.dialogue.clone(), state.shards_dir.clone());
+/// a request that made the mark must not wait for it. While one is pending,
+/// another ask only makes it sweep once more (see [`Removals`]). Nothing
+/// waits on it to stay private: the withdrawn files are never offered from
+/// the moment of the mark, since the list, a download and a hand-over judge
+/// every file again under the lock and remove the withdrawn ones first. A
+/// failure here is logged.
+pub(crate) fn remove_withdrawn_exports(state: &AppState) {
+    let (Some(store), Some(dir)) = (state.dialogue.clone(), state.shards_dir.clone()) else {
+        return;
+    };
+    state.export_removals.request(move |held| remove_withdrawn_logged(held, &store, &dir));
+}
+
+/// Removes the export files withdrawn by now and waits for it, as the start
+/// does before anything has asked for the folder.
+pub(crate) async fn remove_withdrawn_exports_now(
+    state: &AppState,
+) -> Result<(), tokio::task::JoinError> {
+    let (Some(store), Some(dir)) = (state.dialogue.clone(), state.shards_dir.clone()) else {
+        return Ok(());
+    };
     tokio::task::spawn_blocking(move || {
-        let (Some(store), Some(dir)) = (store, dir) else { return };
-        if let Err(err) = exported::remove_withdrawn(&exported::exclusive(), &store, &dir) {
-            tracing::warn!(%err, "could not remove withdrawn export files");
-        }
+        remove_withdrawn_logged(&exported::exclusive(), &store, &dir);
     })
+    .await
+}
+
+fn remove_withdrawn_logged(
+    held: &exported::Exclusive,
+    store: &DialogueStore,
+    dir: &std::path::Path,
+) {
+    if let Err(err) = exported::remove_withdrawn(held, store, dir) {
+        tracing::warn!(%err, "could not remove withdrawn export files");
+    }
 }
 
 fn shards_dir(state: &AppState) -> Result<&PathBuf, ApiError> {
@@ -1446,6 +1471,60 @@ mod tests {
         };
         let deadline = std::time::Instant::now() + UNLOCKED_REQUEST * 30;
         while !removed_and_counted() {
+            assert!(std::time::Instant::now() < deadline, "not removed once the lock was free");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Queueing a work the sweep brought in returns while an export holds
+    /// the lock, like the history request: the file holding it is not
+    /// offered meanwhile and is removed once the lock is free.
+    #[tokio::test]
+    async fn queueing_a_work_returns_while_an_export_holds_the_lock() {
+        const QUEUED: i32 = 777_000_204;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DialogueStore::open(dir.path().join("dialogue.redb")).unwrap());
+        store.enqueue(&[QUEUED], tsuburu_dialogue::Priority::Background).unwrap();
+        let page = tsuburu_dialogue::PageText { page: 0, lines: vec!["swept".into()] };
+        assert_eq!(store.complete(QUEUED, &[page]).unwrap(), tsuburu_dialogue::Recorded::Stored);
+        let fetcher = Arc::new(HttpFetcher::new(FetchConfig::default()).unwrap());
+        let grinder = Arc::new(crate::grinder::Grinder::new(
+            Arc::clone(&fetcher),
+            Config::default(),
+            Arc::clone(&store),
+            Arc::new(tsuburu_ocr::MockOcr::saying(&[])),
+        ));
+        let shards = dir.path().join("shards");
+        let state = Arc::new(
+            AppState::full(fetcher, Config::default(), None, Some(grinder))
+                .with_shards_dir(shards.clone()),
+        );
+        let Json(written) =
+            export(State(Arc::clone(&state)), Json(ExportBody { background_only: true }))
+                .await
+                .unwrap();
+        assert_eq!(written.files.len(), 1);
+        let held = exported::exclusive();
+
+        let body = super::EnqueueBody {
+            text: QUEUED.to_string(),
+            priority: tsuburu_dialogue::Priority::Imported,
+            force: false,
+        };
+        let answered = tokio::time::timeout(
+            UNLOCKED_REQUEST * 10,
+            super::enqueue(State(Arc::clone(&state)), Json(body)),
+        )
+        .await
+        .expect("queueing waited for the export lock")
+        .unwrap();
+
+        assert_eq!(answered.0.found, 1);
+        assert!(!store.shares_all(&[QUEUED], true).unwrap(), "the file would still be offered");
+        assert_eq!(std::fs::read_dir(&shards).unwrap().count(), 1, "removed under the lock");
+        drop(held);
+        let deadline = std::time::Instant::now() + UNLOCKED_REQUEST * 30;
+        while std::fs::read_dir(&shards).unwrap().count() != 0 {
             assert!(std::time::Instant::now() < deadline, "not removed once the lock was free");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

@@ -163,7 +163,7 @@ pub async fn record_progress(
     let entry = store(&state)
         .and_then(|library| Ok(library.record_progress(body.summary.into_summary(id)?, page)?));
     if !matches!(kept_out, Ok(false)) {
-        drop(crate::dialogue::remove_withdrawn_exports(&state));
+        crate::dialogue::remove_withdrawn_exports(&state);
     }
     let entry = entry?;
     kept_out?;

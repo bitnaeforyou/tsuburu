@@ -126,7 +126,7 @@ pub async fn assemble(cfg: Config) -> Result<Arc<AppState>, BootError> {
     // withdraws the earlier export files holding them.
     // Awaited: nothing has asked for the folder yet, and a computer's
     // hand-over opens it as it is.
-    if let Err(err) = crate::dialogue::remove_withdrawn_exports(&state).await {
+    if let Err(err) = crate::dialogue::remove_withdrawn_exports_now(&state).await {
         tracing::warn!(%err, "the removal of withdrawn export files stopped");
     }
     Ok(state)
@@ -435,7 +435,7 @@ mod tests {
 
         let state = state_over(open_dialogue_at(&path, Some(&library), true).unwrap());
         assert_eq!(std::fs::read_dir(&shards).unwrap().count(), written.files.len());
-        crate::dialogue::remove_withdrawn_exports(&state).await.unwrap();
+        crate::dialogue::remove_withdrawn_exports_now(&state).await.unwrap();
 
         assert_eq!(std::fs::read_dir(&shards).unwrap().count(), 0, "left in the folder");
         let dialogue = state.dialogue.as_ref().unwrap();

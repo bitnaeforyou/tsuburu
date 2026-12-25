@@ -79,6 +79,8 @@ pub struct AppState {
     /// Quitting from Settings. Not offered unless the program that started
     /// the server offers it.
     pub quit: crate::quit::Quit,
+    /// The detached removal of withdrawn export files, one at a time.
+    pub(crate) export_removals: Arc<crate::dialogue::Removals>,
     version: RwLock<Option<Cached<String>>>,
     gg: RwLock<Option<Cached<Arc<GgMap>>>>,
     /// 갤러리 메타 JSON은 최대 200 KB를 넘기도 한다. 카드 한 장으로 줄여
@@ -134,6 +136,7 @@ impl AppState {
             corpus: crate::corpus::Corpus::new(),
             listing: Default::default(),
             quit: Default::default(),
+            export_removals: Default::default(),
             version: RwLock::new(None),
             gg: RwLock::new(None),
             cards: Cache::new(4096),
