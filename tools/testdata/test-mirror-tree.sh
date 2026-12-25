@@ -13,11 +13,16 @@ here="$(cd "$(dirname "$0")" && pwd)"
 checkout="$(cd "$here/../.." && pwd)"
 root="$(mktemp -d)"
 trap 'rm -rf "$root"' EXIT
-# The scratch repository commits with no configuration from this machine.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
-export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+# The scratch repository commits with no configuration from this machine.
+# Only there: reads of this checkout keep the user's configuration, which may
+# hold the safe.directory a container run needs.
+scratch_git() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid \
+    GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid \
+    git -C "$scratch" "$@"
+}
 
 failures=0
 pass() { echo "ok: $1"; }
@@ -63,9 +68,9 @@ done
 # A folder listed without its slash goes whole, as in the Mirror workflow.
 printf '# the paths\n\n%s\n' CLAUDE.md .claude/ docs/plans docs/superpowers/ > "$scratch/.github/mirror-hidden-paths"
 printf 'paseo.json' >> "$scratch/.github/mirror-hidden-paths"
-git -C "$scratch" -c init.defaultBranch=main init -q
-git -C "$scratch" add -A
-git -C "$scratch" commit -q -m "chore: scratch"
+scratch_git -c init.defaultBranch=main init -q
+scratch_git add -A
+scratch_git commit -q -m "chore: scratch"
 
 "$scratch/tools/mirror-tree.sh" "$root/scratch-out" > /dev/null
 check_tree "$scratch" "$root/scratch-out" "scratch repository: hidden paths gone, the rest there"
@@ -100,7 +105,7 @@ else
 fi
 
 printf 'docs/../tools/\n' >> "$scratch/.github/mirror-hidden-paths"
-git -C "$scratch" commit -q -am "chore: a climbing line"
+scratch_git commit -q -am "chore: a climbing line"
 if "$scratch/tools/mirror-tree.sh" "$root/climb" 2> "$root/err"; then
   fail "a line that climbs out is refused"
 elif grep -q "refused line" "$root/err"; then
