@@ -19,11 +19,17 @@ const SCANNED_DOCS = join('docs', 'superpowers')
 const MIRROR_HIDDEN_LIST = join(ROOT, '.github', 'mirror-hidden-paths')
 const SKIPPED_DIRS = new Set(['target', 'node_modules', 'dist', 'gen'])
 
-/// `#[cfg(test)]`, or an `all(…)` or `any(…)` naming `test` at any position
-/// (a test-support module behind `any(test, feature = "…")` holds test data
-/// too), and the attributes and visibility that may follow it before `mod`.
-/// `test` inside a string or under `not(…)` does not count.
-const TEST_CFG = String.raw`#\[cfg\((?:test|(?:all|any)\([^\]]*(?<![\w"-]|not\()test(?![\w"-])[^\]]*\))\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+`
+/// `#[cfg(test)]`, an `all(…)` naming `test` at any position, or an `any(…)`
+/// of `test` and features only (a test-support module behind
+/// `any(test, feature = "…")` holds test data too), and the attributes and
+/// visibility that may follow it before `mod`. An `any(…)` with a platform or
+/// another condition, such as `any(windows, test)`, is a production module
+/// that tests also build, so it does not count. `test` inside a string or
+/// directly under `not(…)` does not count either. The rule is not exact: a
+/// deeper negation such as `all(unix, not(any(test)))` would still start a
+/// region, which reads more than it should and so cannot hide a hash.
+const ANY_TEST_MEMBER = String.raw`(?:test|feature\s*=\s*"[^"]*")`
+const TEST_CFG = String.raw`#\[cfg\((?:test|all\([^\]]*(?<![\w"-]|not\()test(?![\w"-])[^\]]*\)|any\(\s*(?:${ANY_TEST_MEMBER}\s*,\s*)*test(?:\s*,\s*${ANY_TEST_MEMBER})*\s*,?\s*\))\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+`
 /// A `#[cfg(test)]` on a single item (a helper, a hook) can sit well above
 /// the test module, so the test region starts at one that opens a module, or
 /// at the first test function, whichever comes first.
@@ -233,6 +239,22 @@ test('a cfg that names test only in a string or under not(…) starts no region'
   expect(testRegion('#[cfg(any(feature = "test", unix))]\nmod real {\n}')).toBeNull()
   expect(testRegion('#[cfg(all(not(test), unix))]\nmod real {\n}')).toBeNull()
   expect(testRegion('#[cfg(any(feature = "test-util"))]\nmod real {\n}')).toBeNull()
+})
+
+test('a production module that tests also build is not read as test data', () => {
+  expect(testRegion('#[cfg(any(windows, test))]\nmod windows_languages {\n}')).toBeNull()
+  expect(testRegion('#[cfg(any(test, unix, feature = "x"))]\nmod real {\n}')).toBeNull()
+  const lib = join(ROOT, 'crates', 'example', 'src', 'lib.rs')
+  const declared = '#[cfg(any(windows, test))]\nmod windows_languages;\n#[cfg(any(test, feature = "x"))]\nmod vectors;'
+  expect(outOfLineTestModules(lib, declared, () => true).found).toEqual([
+    join(ROOT, 'crates', 'example', 'src', 'vectors.rs'),
+  ])
+  const files = scanned.map((entry) => entry.file.split(sep).join('/'))
+  const languages = scanned.find(
+    (entry) => entry.file.split(sep).join('/') === 'crates/tsuburu-ocr/src/windows_languages.rs',
+  )
+  expect(files).toContain('crates/tsuburu-ocr/src/windows_languages.rs')
+  expect(languages?.text.startsWith('#[cfg(test)]')).toBe(true)
 })
 
 test('an out-of-line test module whose file is not found is reported, not dropped', () => {
