@@ -596,6 +596,14 @@ test('the page-turn and layout buttons are 44px targets wherever they are touche
   }
 })
 
+// The fold's two selects were about 36px tall on a phone; they are pressed
+// with the same thumb as the buttons beside them.
+test('the fold\'s selects are 44px targets wherever they are touched', () => {
+  const rule = compiledRuleWithin('./ReaderBar.svelte', '(max-width: 640px), (pointer: coarse)', /select(?:\.svelte-[\w-]+)?/)
+  expect(rule).toMatch(/min-inline-size:\s*max\(2\.75rem, 44px\)/)
+  expect(rule).toMatch(/min-block-size:\s*max\(2\.75rem, 44px\)/)
+})
+
 // Under a 12px default font a 3.4rem bar is 40.8px, and its 44px buttons
 // stuck out above and below it. The bar, and what sticks below it, keep
 // room for them.

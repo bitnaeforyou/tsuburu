@@ -363,7 +363,8 @@
   @media (max-width: 640px), (pointer: coarse) {
     .turn button,
     .group button,
-    .wide {
+    .wide,
+    select {
       min-inline-size: max(2.75rem, 44px);
       min-block-size: max(2.75rem, 44px);
     }
