@@ -18,7 +18,7 @@ test('a hand-edited inherited name falls back to the browser', () => {
   expect(startingLocale()).toBe('ja')
 })
 
-test('works where Object.hasOwn is missing, as in WKWebView before iOS 15.4', () => {
+test('works where Object.hasOwn is missing, as it may be in a WebView older than ES2022', () => {
   const hasOwn = Object.getOwnPropertyDescriptor(Object, 'hasOwn')
   Reflect.deleteProperty(Object, 'hasOwn')
   try {

@@ -41,7 +41,8 @@ describe('the name of a language', () => {
 
   test('is the language as hitomi wrote it where the platform cannot name languages', () => {
     const real = Intl.DisplayNames
-    // iOS 14.0 to 14.4 has no Intl.DisplayNames.
+    // The guard stays while no Android WebView minimum is named; iOS before
+    // 14.5 had no Intl.DisplayNames.
     Object.defineProperty(Intl, 'DisplayNames', { value: undefined, configurable: true })
     try {
       expect(languageName('french')).toBe('french')

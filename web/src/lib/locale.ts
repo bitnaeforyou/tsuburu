@@ -7,8 +7,9 @@ export type Locale = keyof typeof LOCALES
 export const STORED_LOCALE = 'tsuburu.locale'
 
 export function isLocale(value: string): value is Locale {
-  // Not `Object.hasOwn`: WKWebView before iOS 15.4 lacks it, and this runs
-  // at module load, so a throw here blanks the whole interface.
+  // Not `Object.hasOwn`: it is ES2022, past the ES2021 library the type
+  // check allows while no Android WebView minimum is named, and this runs at
+  // module load, so a throw here blanks the whole interface.
   return Object.prototype.hasOwnProperty.call(LOCALES, value)
 }
 
