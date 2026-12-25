@@ -142,6 +142,16 @@ impl Priority {
     }
 }
 
+/// What became of a result handed to [`DialogueStore::complete`] or
+/// [`DialogueStore::fail`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorded {
+    Stored,
+    /// The work was no longer recorded: it was deleted while it was read,
+    /// and storing the result would bring it back.
+    Dropped,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -874,10 +884,12 @@ impl DialogueStore {
 
     // --- queue ---
 
-    /// Adds galleries to the queue. Finished ones are skipped; a pending one
-    /// is promoted if the new priority is higher. No work is ever demoted:
-    /// a failed one is retried at the higher of its old and the new
-    /// priority.
+    /// Adds galleries to the queue. Finished ones are not queued again, but
+    /// take a higher priority, so a work the reader chose after the sweep
+    /// finished it leaves the background-only share; a pending one is
+    /// promoted if the new priority is higher. No work is ever demoted: a
+    /// failed one is retried at the higher of its old and the new priority.
+    /// Returns how many were queued.
     pub fn enqueue(&self, ids: &[i32], priority: Priority) -> Result<usize, DialogueError> {
         self.enqueue_with(ids, priority, false)
     }
@@ -903,7 +915,14 @@ impl DialogueStore {
                 let has_text = texts.get(id).map_err(db_err)?.is_some();
                 let found = readable_job(&jobs, &mut queue, id)?.beside_text(has_text);
                 let priority = match found.record() {
-                    Some(job) if job.status == Status::Done && !force => continue,
+                    Some(job) if job.status == Status::Done && !force => {
+                        if priority > job.priority {
+                            let chosen = JobRecord { priority, ..job.clone() };
+                            jobs.insert(id, serde_json::to_string(&chosen)?.as_str())
+                                .map_err(db_err)?;
+                        }
+                        continue;
+                    }
                     Some(job) if job.status == Status::Pending && job.priority >= priority => {
                         continue;
                     }
@@ -966,7 +985,7 @@ impl DialogueStore {
     ///
     /// A result for a job that is no longer recorded is dropped: the work was
     /// deleted while it was being read, and storing it would bring it back.
-    pub fn complete(&self, id: i32, pages: &[PageText]) -> Result<(), DialogueError> {
+    pub fn complete(&self, id: i32, pages: &[PageText]) -> Result<Recorded, DialogueError> {
         let encoded = Encoded::from_pages(pages);
         let lines: usize = pages.iter().map(|p| p.lines.len()).sum();
         self.finish(
@@ -987,7 +1006,7 @@ impl DialogueStore {
 
     /// Marks the job failed, keeping any text it already had. Dropped, like
     /// `complete`, when the job is no longer recorded.
-    pub fn fail(&self, id: i32, error: &str) -> Result<(), DialogueError> {
+    pub fn fail(&self, id: i32, error: &str) -> Result<Recorded, DialogueError> {
         self.finish(
             id,
             Outcome {
@@ -1000,7 +1019,7 @@ impl DialogueStore {
         )
     }
 
-    fn finish(&self, id: i32, outcome: Outcome<'_>) -> Result<(), DialogueError> {
+    fn finish(&self, id: i32, outcome: Outcome<'_>) -> Result<Recorded, DialogueError> {
         let tx = begin_write(&self.db)?;
         {
             let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
@@ -1010,7 +1029,7 @@ impl DialogueStore {
             let previous = readable_job(&jobs, &mut queue, id)?;
             if matches!(previous, FoundJob::Missing) {
                 tracing::debug!(id, "dropping the result for a work deleted while it was read");
-                return Ok(());
+                return Ok(Recorded::Dropped);
             }
             Self::finish_within(
                 &mut jobs, &mut queue, &mut texts, &mut codes, id, &previous, outcome,
@@ -1018,7 +1037,7 @@ impl DialogueStore {
         }
         tx.commit().map_err(db_err)?;
         self.changed();
-        Ok(())
+        Ok(Recorded::Stored)
     }
 
     fn finish_within(
@@ -2233,7 +2252,11 @@ mod tests {
     /// Finishes `id` as the sweep would, queueing it first if nothing has:
     /// the sweep only reads queued works, and drops a result whose job is
     /// gone.
-    fn sweep(store: &DialogueStore, id: i32, pages: &[PageText]) -> Result<(), DialogueError> {
+    fn sweep(
+        store: &DialogueStore,
+        id: i32,
+        pages: &[PageText],
+    ) -> Result<Recorded, DialogueError> {
         if store.job(id)?.is_none() {
             store.enqueue(&[id], Priority::Background)?;
         }
@@ -2241,7 +2264,11 @@ mod tests {
     }
 
     /// As `sweep`, for a work the sweep could not read.
-    fn sweep_failed(store: &DialogueStore, id: i32, error: &str) -> Result<(), DialogueError> {
+    fn sweep_failed(
+        store: &DialogueStore,
+        id: i32,
+        error: &str,
+    ) -> Result<Recorded, DialogueError> {
         if store.job(id)?.is_none() {
             store.enqueue(&[id], Priority::Background)?;
         }
@@ -2502,6 +2529,55 @@ mod tests {
         assert!(queued(&store).is_empty());
     }
 
+    /// The sweep counts what it stored, so it has to be told when a result
+    /// was dropped rather than stored.
+    #[test]
+    fn a_result_for_a_deleted_work_says_it_was_dropped() {
+        let (store, _dir) = store();
+        store.enqueue(&[7, 8], Priority::Background).unwrap();
+        store.forget(7).unwrap();
+
+        assert_eq!(store.complete(7, &[page(0, "다시 색인")]).unwrap(), Recorded::Dropped);
+        assert_eq!(store.fail(7, "no page could be recognised").unwrap(), Recorded::Dropped);
+        assert_eq!(store.complete(8, &[page(0, "배경 색인")]).unwrap(), Recorded::Stored);
+    }
+
+    /// A hunt or a work queued from history names a work the reader chose,
+    /// even when the sweep had already finished it and nothing new is read.
+    /// It used to be skipped as done and stayed in the background-only share.
+    #[test]
+    fn a_work_hunted_after_the_sweep_finished_it_leaves_the_background_only_share() {
+        let (store, _dir) = store();
+        let lines = [(1, "첫 작품의 대사"), (2, "둘째 작품의 대사"), (3, "셋째 작품의 대사")];
+        for (id, line) in lines {
+            sweep(&store, id, &pages(&[&[line]])).unwrap();
+        }
+
+        assert_eq!(store.enqueue(&[1], Priority::Hunt).unwrap(), 0, "a done work was queued");
+        assert_eq!(store.enqueue(&[2], Priority::Imported).unwrap(), 0, "a done work was queued");
+        assert_eq!(store.enqueue(&[3], Priority::Background).unwrap(), 0);
+
+        let ids_of = |background_only| -> Vec<i32> {
+            store
+                .export_shards(1_000, background_only)
+                .unwrap()
+                .iter()
+                .flat_map(|s| s.entries.iter().map(|e| e.gallery_id))
+                .collect()
+        };
+        assert_eq!(ids_of(true), [3], "a chosen work stayed in the background-only share");
+        assert_eq!(ids_of(false), [1, 2, 3]);
+        assert!(queued(&store).is_empty(), "queued again: {:?}", queued(&store));
+        let job = store.job(1).unwrap().unwrap();
+        assert_eq!((job.status, job.priority), (Status::Done, Priority::Hunt));
+        let job = store.job(2).unwrap().unwrap();
+        assert_eq!((job.status, job.priority), (Status::Done, Priority::Imported));
+        for (id, line) in lines {
+            let found = store.search(line, 10).unwrap();
+            assert!(found.iter().any(|h| h.gallery_id == id), "{id} is no longer searchable");
+        }
+    }
+
     /// The list offers what "Delete all of it" removes, so it has to show
     /// the same works: one queued again, and one whose record is damaged.
     #[test]
@@ -2671,7 +2747,9 @@ mod tests {
             ("forced enqueue", |store| {
                 store.enqueue_with(&[7], Priority::Background, true).unwrap();
             }),
-            ("fail", |store| store.fail(7, "no page could be recognised").unwrap()),
+            ("fail", |store| {
+                store.fail(7, "no page could be recognised").unwrap();
+            }),
             ("merge_pages", |store| {
                 store.merge_pages(7, &[page(1, "읽은 쪽")], true).unwrap();
             }),

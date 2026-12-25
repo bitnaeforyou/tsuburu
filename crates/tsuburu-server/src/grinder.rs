@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{RwLock, Semaphore, mpsc};
 use tsuburu_dialogue::artifact::{ChunkReader, WorkGrouper};
+use tsuburu_dialogue::store::Recorded;
 use tsuburu_dialogue::{DialogueError, DialogueStore, PageText, Priority};
 use tsuburu_fetch::HttpFetcher;
 use tsuburu_hitomi::Fetcher;
@@ -178,12 +179,14 @@ pub enum Processed {
     /// failed. The sweep stops: every later write on the same store would be
     /// refused too, so going on would only download galleries for nothing.
     NotStored,
+    /// Neither stored nor counted: the work was deleted while it was read.
+    Dropped,
 }
 
 /// How long the sweep waits after one gallery before it takes the next.
 fn pause_after(processed: Processed) -> Option<Duration> {
     match processed {
-        Processed::Indexed | Processed::Failed | Processed::NotStored => None,
+        Processed::Indexed | Processed::Failed | Processed::NotStored | Processed::Dropped => None,
         Processed::Held => Some(HOLD_RECHECK),
     }
 }
@@ -794,28 +797,7 @@ impl Grinder {
         let elapsed = started.elapsed().as_secs_f32().max(0.001);
 
         let processed = match result {
-            Ok(pages) => {
-                let count = pages.len() as u64;
-                match self.store.complete(id, &pages) {
-                    Err(err) => {
-                        self.stop_for_restart(format!("could not store gallery {id}: {err}")).await;
-                        Processed::NotStored
-                    }
-                    Ok(()) => {
-                        self.pages_done.fetch_add(count, Ordering::Relaxed);
-                        self.galleries_done.fetch_add(1, Ordering::Relaxed);
-                        let mut status = self.status.write().await;
-                        let rate = count as f32 / elapsed;
-                        status.pages_per_second = if status.pages_per_second == 0.0 {
-                            rate
-                        } else {
-                            status.pages_per_second * 0.8 + rate * 0.2
-                        };
-                        status.last_error = None;
-                        Processed::Indexed
-                    }
-                }
-            }
+            Ok(pages) => self.record_indexed(id, &pages, elapsed).await,
             Err(err) => match setback(err) {
                 Setback::Hold { status } => {
                     self.show_hold(status).await;
@@ -829,6 +811,31 @@ impl Grinder {
         processed
     }
 
+    /// Stores the text recognised for gallery `id` in `elapsed` seconds and
+    /// counts it for this session.
+    async fn record_indexed(&self, id: i32, pages: &[PageText], elapsed: f32) -> Processed {
+        match self.store.complete(id, pages) {
+            Err(err) => {
+                self.stop_for_restart(format!("could not store gallery {id}: {err}")).await;
+                return Processed::NotStored;
+            }
+            Ok(Recorded::Dropped) => return Processed::Dropped,
+            Ok(Recorded::Stored) => {}
+        }
+        let count = pages.len() as u64;
+        self.pages_done.fetch_add(count, Ordering::Relaxed);
+        self.galleries_done.fetch_add(1, Ordering::Relaxed);
+        let mut status = self.status.write().await;
+        let rate = count as f32 / elapsed;
+        status.pages_per_second = if status.pages_per_second == 0.0 {
+            rate
+        } else {
+            status.pages_per_second * 0.8 + rate * 0.2
+        };
+        status.last_error = None;
+        Processed::Indexed
+    }
+
     /// Records `reason` against gallery `id` and takes it off the queue.
     ///
     /// Any refusal here stops the sweep. The store writes a fresh record over
@@ -836,9 +843,13 @@ impl Grinder {
     /// cannot record would be taken from the head of the queue again at once.
     async fn fail_gallery(&self, id: i32, reason: String) -> Processed {
         tracing::warn!(id, err = %reason, "gallery failed");
-        if let Err(err) = self.store.fail(id, &reason) {
-            self.stop_for_restart(format!("could not record failure for {id}: {err}")).await;
-            return Processed::NotStored;
+        match self.store.fail(id, &reason) {
+            Err(err) => {
+                self.stop_for_restart(format!("could not record failure for {id}: {err}")).await;
+                return Processed::NotStored;
+            }
+            Ok(Recorded::Dropped) => return Processed::Dropped,
+            Ok(Recorded::Stored) => {}
         }
         self.status.write().await.last_error = Some(format!("gallery {id}: {reason}"));
         Processed::Failed
@@ -1084,6 +1095,37 @@ mod tests {
         assert_eq!(pause_after(Processed::Held), Some(HOLD_RECHECK));
         assert_eq!(pause_after(Processed::Indexed), None);
         assert_eq!(pause_after(Processed::Failed), None);
+        assert_eq!(pause_after(Processed::Dropped), None);
+    }
+
+    fn grinder_over(dir: &tempfile::TempDir) -> Grinder {
+        let store = DialogueStore::open(dir.path().join("dialogue.redb")).unwrap();
+        let fetcher = Arc::new(HttpFetcher::new(tsuburu_fetch::FetchConfig::default()).unwrap());
+        Grinder::new(
+            fetcher,
+            Config::default(),
+            Arc::new(store),
+            Arc::new(tsuburu_ocr::MockOcr::saying(&[])),
+        )
+    }
+
+    /// A work deleted while the sweep read it is not stored, so it is not
+    /// one more work indexed this session either.
+    #[tokio::test]
+    async fn a_dropped_result_is_not_counted_as_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let grinder = grinder_over(&dir);
+        grinder.store.enqueue(&[46, 47], Priority::Background).unwrap();
+        grinder.store.forget(46).unwrap();
+        let pages = [PageText { page: 0, lines: vec!["읽은 줄".into()] }];
+
+        assert_eq!(grinder.record_indexed(46, &pages, 1.0).await, Processed::Dropped);
+        let status = grinder.status().await;
+        assert_eq!(status.galleries_this_session, 0, "a dropped work was counted");
+        assert_eq!(status.pages_per_second, 0.0);
+
+        assert_eq!(grinder.record_indexed(47, &pages, 1.0).await, Processed::Indexed);
+        assert_eq!(grinder.status().await.galleries_this_session, 1);
     }
 
     /// A reader paging through a work in a language with no recognition data
