@@ -18,6 +18,9 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tower::ServiceExt;
 use tsuburu_server::launch_key::LaunchKey;
 
+#[cfg(any(target_os = "ios", test))]
+mod back_swipe;
+
 /// Whether the window is opened with a launch key and every request must
 /// carry it.
 const REQUIRES_LAUNCH_KEY: bool = cfg!(target_os = "android");
@@ -70,9 +73,13 @@ pub fn run() {
             let url = format!("http://{address}{entry}");
             // The address alone: the entry carries the key.
             tracing::info!(%address, "serving");
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("tsuburu")
                 .build()?;
+            #[cfg(target_os = "ios")]
+            window.with_webview(|webview| back_swipe::follow_reader(webview.inner()))?;
+            #[cfg(not(target_os = "ios"))]
+            let _ = window;
             Ok(())
         })
         .run(tauri::generate_context!())

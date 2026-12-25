@@ -1,5 +1,6 @@
 /// A number is an address, not a search term. These say which is which.
 
+import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, test } from 'vitest'
 import { remember } from './preferences'
 import {
@@ -175,5 +176,28 @@ describe('a page in a gallery address', () => {
     expect(page('#/g/1?p=1.5')).toBeNull()
     expect(page('#/g/1?p=x')).toBeNull()
     expect(page('#/g/1?p=Infinity')).toBeNull()
+  })
+})
+
+describe('the addresses the iOS shell takes for the reader', () => {
+  // The shell turns the back swipe off on these by reading the address
+  // itself (`mobile/src-tauri/src/back_swipe.rs`), against the same list.
+  const listed = readFileSync(new URL('./readerAddresses.txt', import.meta.url), 'utf8')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => {
+      const [kind, fragment] = line.split(' ')
+      return { kind, fragment }
+    })
+
+  test('are listed', () => {
+    expect(listed.length).toBeGreaterThan(0)
+    expect(listed.every(({ kind }) => kind === 'reader' || kind === 'elsewhere')).toBe(true)
+  })
+
+  test.each(listed)('$kind: $fragment', ({ kind, fragment }) => {
+    const route = parse(`#${fragment}`)
+    const reading = route.name === 'gallery' && route.page !== null
+    expect(reading).toBe(kind === 'reader')
   })
 })
