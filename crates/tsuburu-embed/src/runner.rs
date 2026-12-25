@@ -1226,6 +1226,31 @@ mod tests {
         assert!(args.contains("--host 127.0.0.1"), "{args}");
     }
 
+    /// With no client there is no way to ask the model server whether it
+    /// answers, so it is never started.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_runner_whose_client_failed_to_build_starts_no_model_server() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let started = dir.path().join("started");
+        let server = dir.path().join("llama-server");
+        std::fs::write(&server, format!("#!/bin/sh\ntouch '{}'\n", started.display())).unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let built = reqwest::Client::builder().user_agent("not\na header").build();
+        assert!(built.is_err(), "the builder took a broken header");
+        let runner = Runner::with_client(Some(dir.path().to_path_buf()), built);
+
+        let refused = runner.start(&server, &dir.path().join("weights.gguf")).await;
+
+        assert!(matches!(refused, Err(RunError::Start(_))), "{refused:?}");
+        // Long enough for a started script to have run.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!started.exists(), "the model server was started");
+        assert!(runner.serving.lock().unwrap().is_none());
+    }
+
     #[test]
     fn the_key_goes_only_to_the_model_this_program_runs() {
         let runner = Runner::new(None);
