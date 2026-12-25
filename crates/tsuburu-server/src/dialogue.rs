@@ -1439,12 +1439,16 @@ mod tests {
         assert!(!store.shares_all(&[OPENED], true).unwrap(), "the file would still be offered");
         assert_eq!(std::fs::read_dir(&shards).unwrap().count(), 1, "removed under the lock");
         drop(held);
+        // The file goes before the count is written, so both are waited for.
+        let removed_and_counted = || {
+            std::fs::read_dir(&shards).unwrap().count() == 0
+                && store.setting("exported_shards_removed").unwrap().as_deref() == Some("1")
+        };
         let deadline = std::time::Instant::now() + UNLOCKED_REQUEST * 30;
-        while std::fs::read_dir(&shards).unwrap().count() > 0 {
+        while !removed_and_counted() {
             assert!(std::time::Instant::now() < deadline, "not removed once the lock was free");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        assert_eq!(store.setting("exported_shards_removed").unwrap().as_deref(), Some("1"));
     }
 
     /// Deleting everything forgets the lines first, so a file that then
