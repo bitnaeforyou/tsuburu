@@ -144,10 +144,11 @@ mod windows_languages;
 pub use winrt::WindowsOcr;
 
 // Compiled on macOS too, where Vision is preferred, so that the parsing this
-// backend does is type-checked and tested on every Unix.
-#[cfg(unix)]
+// backend does is type-checked and tested on every Unix. Not on a phone,
+// where starting the programs it needs can hang the app (see `backend_for`).
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 mod tesseract;
-#[cfg(unix)]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 pub use tesseract::TesseractOcr;
 
 /// What a page's first bytes say it is.
@@ -185,24 +186,80 @@ pub fn describe(encoded: &[u8]) -> String {
     }
 }
 
+/// The kind of system tsuburu was built for, as far as choosing an OCR goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "a build names only its own target; the tests name every one")
+)]
+enum Target {
+    Macos,
+    Windows,
+    Android,
+    Ios,
+    /// Any other Unix: Linux, the BSDs, a container.
+    OtherUnix,
+    Other,
+}
+
+/// Which OCR a target reads pages with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    Vision,
+    Windows,
+    Tesseract,
+    None,
+}
+
+#[cfg(target_os = "macos")]
+const THIS_TARGET: Target = Target::Macos;
+#[cfg(windows)]
+const THIS_TARGET: Target = Target::Windows;
+#[cfg(target_os = "android")]
+const THIS_TARGET: Target = Target::Android;
+#[cfg(target_os = "ios")]
+const THIS_TARGET: Target = Target::Ios;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+const THIS_TARGET: Target = Target::OtherUnix;
+#[cfg(not(any(unix, windows)))]
+const THIS_TARGET: Target = Target::Other;
+
+/// The OCR `target` uses.
+///
+/// A phone gets none. Its system offers no recognition this crate calls, and
+/// the tesseract backend works by starting programs: a phone has no
+/// tesseract to start, and on Android merely trying (std forks and then
+/// execs) could leave the child blocked before its exec and the app waiting
+/// on it for ever, on the opening page.
+const fn backend_for(target: Target) -> Backend {
+    match target {
+        Target::Macos => Backend::Vision,
+        Target::Windows => Backend::Windows,
+        Target::OtherUnix => Backend::Tesseract,
+        Target::Android | Target::Ios | Target::Other => Backend::None,
+    }
+}
+
+// Breaks the phone build, rather than a phone's start, if the rule changes.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const _: () = assert!(matches!(backend_for(THIS_TARGET), Backend::None));
+
 /// The OCR this platform provides, if any.
+///
+/// Starts no program on Android or iOS; elsewhere the tesseract backend asks
+/// the system for its tools, which does.
 pub fn platform_ocr(options: OcrOptions) -> Option<Box<dyn Ocr>> {
-    #[cfg(target_os = "macos")]
-    {
-        Some(Box::new(VisionOcr::new(options)))
-    }
-    #[cfg(windows)]
-    {
-        Some(Box::new(WindowsOcr::new(options)))
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        TesseractOcr::new(options).map(|ocr| Box::new(ocr) as Box<dyn Ocr>)
-    }
-    #[cfg(not(any(target_os = "macos", windows, unix)))]
-    {
-        let _ = options;
-        None
+    match backend_for(THIS_TARGET) {
+        #[cfg(target_os = "macos")]
+        Backend::Vision => Some(Box::new(VisionOcr::new(options))),
+        #[cfg(windows)]
+        Backend::Windows => Some(Box::new(WindowsOcr::new(options))),
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+        Backend::Tesseract => TesseractOcr::new(options).map(|ocr| Box::new(ocr) as Box<dyn Ocr>),
+        _ => {
+            drop(options);
+            None
+        }
     }
 }
 
@@ -402,6 +459,20 @@ mod tests {
         assert_eq!(OcrOptions::for_language("korean").languages, ["ko-KR"]);
         // Nothing is refused; an unknown name falls back rather than failing.
         assert_eq!(OcrOptions::for_language("klingon").languages, ["en-US"]);
+    }
+
+    #[test]
+    fn a_phone_gets_no_recognition_and_so_starts_no_program() {
+        assert_eq!(backend_for(Target::Android), Backend::None);
+        assert_eq!(backend_for(Target::Ios), Backend::None);
+    }
+
+    #[test]
+    fn computers_keep_the_recognition_they_had() {
+        assert_eq!(backend_for(Target::Macos), Backend::Vision);
+        assert_eq!(backend_for(Target::Windows), Backend::Windows);
+        assert_eq!(backend_for(Target::OtherUnix), Backend::Tesseract);
+        assert_eq!(backend_for(Target::Other), Backend::None);
     }
 
     #[cfg(target_os = "macos")]

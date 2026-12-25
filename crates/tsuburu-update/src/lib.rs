@@ -1283,6 +1283,17 @@ eeee  tsuburu-x86_64-unknown-linux-gnu.tar.gz
         assert_eq!(asset_for("freebsd", "x86_64"), None);
     }
 
+    /// No file for a phone is what keeps `replace_self` from reaching `tar`
+    /// there: Android hands the package to the installer, and on iOS the
+    /// missing file ends the update before anything is started.
+    #[test]
+    fn a_phone_has_no_file_to_unpack() {
+        for arch in ["aarch64", "x86_64"] {
+            assert_eq!(asset_for("ios", arch), None, "{arch}");
+            assert_eq!(asset_for("android", arch), None, "{arch}");
+        }
+    }
+
     async fn serving(bytes: usize) -> wiremock::MockServer {
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
