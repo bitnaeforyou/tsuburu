@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import * as api from '../lib/api'
   import { MESSAGES, contentTag, i18n, kindName, t, type Key, number } from '../lib/i18n.svelte'
   import AppHeader from '../lib/AppHeader.svelte'
@@ -47,6 +48,7 @@
   let cacheError = $state<unknown>(null)
   let cacheListError = $state<unknown>(null)
   let cacheLoading = $state(false)
+  let cacheHeading = $state<HTMLElement | null>(null)
   // Each read of the list takes a number; only the latest may draw its answer.
   let cacheReads = 0
   let forgetting = $state(false)
@@ -243,9 +245,15 @@
 
   // `aria-disabled` rather than `disabled`: disabling the focused button
   // would drop keyboard focus to the page body while the read is in flight.
-  function retryCache() {
+  // A read that succeeds removes the button, so focus goes to the list's
+  // heading instead, unless the reader has already moved it elsewhere.
+  async function retryCache() {
     if (cacheLoading) return
-    void loadCache()
+    await loadCache()
+    if (cacheListError) return
+    await tick()
+    if (document.activeElement && document.activeElement !== document.body) return
+    cacheHeading?.focus()
   }
 
   // What a delete took leaves the list at once, so a list that then cannot be
@@ -953,7 +961,7 @@
   {#if !status || status.supported}
     <section class="panel">
       <div class="exchange">
-        <h2>{t('dialogue.cache')}</h2>
+        <h2 bind:this={cacheHeading} tabindex="-1">{t('dialogue.cache')}</h2>
         <p class="muted small">{t('dialogue.cacheNote')}</p>
         {#if cache && cache.total > 0}
           <div class="row">
@@ -1009,7 +1017,12 @@
             cacheListError,
             explainRefusal(cacheListError, 'settings.failed.cacheList'),
           )}
-          <button onclick={retryCache} aria-disabled={cacheLoading} aria-describedby="cache-list-failure">
+          <button
+            class="retry"
+            onclick={retryCache}
+            aria-disabled={cacheLoading}
+            aria-describedby="cache-list-failure"
+          >
             {t('common.retry')}
           </button>
         {/if}
@@ -1289,6 +1302,14 @@
   .chips .drop:hover {
     color: var(--danger);
     border-color: transparent;
+  }
+
+  /* Looks like the app's `button:disabled`, and takes no hover or press
+     look from the app's `button:not(:disabled)` rules either; the keyboard
+     path is stopped in `retryCache()`. */
+  .retry[aria-disabled='true'] {
+    opacity: 0.5;
+    pointer-events: none;
   }
 
   .kept {

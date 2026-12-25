@@ -1,11 +1,16 @@
 /// Adding first-screen and hidden tags, several at once with `or`.
 
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { tick } from 'svelte'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render } from '@testing-library/svelte'
 import { ApiError } from '../lib/api'
 import { i18n, kindName, number, t } from '../lib/i18n.svelte'
 import Settings from './Settings.svelte'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
 
 /// Stands in for `PUT /api/home`: answers with what it was sent.
 const saving = vi.hoisted(() => vi.fn(async (tags: string[]) => ({ tags })))
@@ -974,6 +979,7 @@ describe('deleting what reading kept', () => {
       expect(retry()?.getAttribute('aria-disabled'), 'the retry is busy').toBe('true')
       expect((retry() as HTMLButtonElement).disabled, 'a busy retry stays focusable').toBe(false)
       expect(document.activeElement, 'focus stays on the retry').toBe(retry())
+      expect(retry(), 'a busy retry takes the busy look').toHaveClass('retry')
       const readsBefore = listing.mock.calls.length
       await fireEvent.click(retry() as HTMLElement)
       await settle()
@@ -995,6 +1001,41 @@ describe('deleting what reading kept', () => {
       kept.refusal = null
       kept.answers.length = 0
     }
+  })
+
+  test('a retry that reads the list moves focus to the list heading', async () => {
+    kept.refusal = new Error('Failed to fetch')
+    try {
+      const screen = render(Settings)
+      await settle()
+      kept.refusal = null
+      kept.works = works as never
+      const retry = screen
+        .getAllByRole('button', { name: t('common.retry') })
+        .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
+      ;(retry as HTMLElement).focus()
+      await fireEvent.click(retry as HTMLElement)
+      await settle()
+      expect(retry, 'the retry is gone once the list is read').not.toBeInTheDocument()
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: t('dialogue.cache') }))
+    } finally {
+      kept.works = null
+      kept.refusal = null
+    }
+  })
+
+  // The component's own CSS is not loaded in the DOM under test, so the busy
+  // look is checked against the source: it must match the app's disabled look.
+  test('a busy retry looks like a disabled button and takes no hover or press', () => {
+    const settings = readFileSync(join(HERE, 'Settings.svelte'), 'utf8')
+    const app = readFileSync(join(HERE, '..', 'app.css'), 'utf8')
+    const busy = settings.match(/\.retry\[aria-disabled='true'\]\s*\{([^}]*)\}/)
+    const disabled = app.match(/^button:disabled\s*\{([^}]*)\}/m)
+    expect(busy, 'the busy retry has its own rule').not.toBeNull()
+    expect(disabled).not.toBeNull()
+    const opacity = (rule: string) => rule.match(/opacity:\s*([\d.]+)/)?.[1]
+    expect(opacity(busy![1])).toBe(opacity(disabled![1]))
+    expect(busy![1]).toMatch(/pointer-events:\s*none/)
   })
 
   test('a list that cannot be read is not shown as empty', async () => {
