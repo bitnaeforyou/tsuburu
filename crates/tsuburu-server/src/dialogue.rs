@@ -1060,6 +1060,10 @@ pub struct StoredResponse {
     pub bytes: u64,
     /// Passages that also have an embedding, so meaning search reaches them.
     pub vectors: u64,
+    /// Works the reader opened that are kept out of every share and not
+    /// listed, so "Delete all of it" is offered for them too.
+    #[serde(flatten)]
+    pub kept_out: tsuburu_dialogue::KeptOut,
 }
 
 /// What this machine is keeping, newest first.
@@ -1069,10 +1073,11 @@ pub async fn stored(
 ) -> Result<Json<StoredResponse>, ApiError> {
     let store = Arc::clone(dialogue(&state)?);
     let limit = params.limit.clamp(1, 500);
-    let (all, vectors) = tokio::task::spawn_blocking(move || {
+    let (all, vectors, kept_out) = tokio::task::spawn_blocking(move || {
         Ok::<_, tsuburu_dialogue::DialogueError>((
             store.stored(params.reading_only, usize::MAX)?,
             store.vector_count()?,
+            store.kept_out()?,
         ))
     })
     .await
@@ -1080,7 +1085,13 @@ pub async fn stored(
 
     let total = all.len();
     let bytes = all.iter().map(|s| s.bytes).sum();
-    Ok(Json(StoredResponse { items: all.into_iter().take(limit).collect(), total, bytes, vectors }))
+    Ok(Json(StoredResponse {
+        items: all.into_iter().take(limit).collect(),
+        total,
+        bytes,
+        vectors,
+        kept_out,
+    }))
 }
 
 /// Forgets one gallery's text.
@@ -1441,12 +1452,11 @@ mod tests {
             }
 
             let handed = {
-                crate::handoff::HANDED_OVER.lock().unwrap().clear();
                 let Json(_handed) =
                     hand_over_shards(State(Arc::clone(&state)), Json(HandOverBody { names }))
                         .await
                         .unwrap();
-                let paths = std::mem::take(&mut *crate::handoff::HANDED_OVER.lock().unwrap());
+                let paths = crate::handoff::take_handed_over_under(&shards);
                 ids_in(paths.iter().map(|path| std::fs::read(path).unwrap()))
             };
             settings.push((exported, ids_in(downloaded), handed));

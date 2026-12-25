@@ -115,14 +115,25 @@ pub fn replace(
     dir: &Path,
     files: &[(String, Vec<u8>)],
 ) -> Result<(), ExportedError> {
-    replace_with(store, dir, files, |file, bytes| file.write_all(bytes))
+    let ops = FileOps {
+        write: |file: &mut File, bytes: &[u8]| file.write_all(bytes),
+        remove: |path| std::fs::remove_file(path),
+    };
+    replace_with(store, dir, files, ops)
+}
+
+/// How [`replace_with`] writes a file and removes a temporary one it cut
+/// short; tests make either fail.
+struct FileOps<W> {
+    write: W,
+    remove: fn(&Path) -> std::io::Result<()>,
 }
 
 fn replace_with(
     store: &DialogueStore,
     dir: &Path,
     files: &[(String, Vec<u8>)],
-    write: impl Fn(&mut File, &[u8]) -> std::io::Result<()>,
+    ops: FileOps<impl Fn(&mut File, &[u8]) -> std::io::Result<()>>,
 ) -> Result<(), ExportedError> {
     let new_names: HashSet<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
     if let Some((name, _)) = files.iter().find(|(name, bytes)| !free_for(&dir.join(name), bytes)) {
@@ -151,9 +162,15 @@ fn replace_with(
 
     let mut recorded = earlier;
     let mut cut_short = None;
+    // Temporary files this export created and could not remove: still this
+    // program's, so they stay pending for a later export to remove.
+    let mut stuck = Vec::new();
     for (name, bytes) in files {
-        if let Err(source) = write_whole(dir, name, bytes, &write) {
-            cut_short = Some(ExportedError::Write { name: name.clone(), source });
+        if let Err(failed) = write_whole(dir, name, bytes, &ops) {
+            if failed.temporary_left {
+                stuck.push(name.as_str());
+            }
+            cut_short = Some(ExportedError::Write { name: name.clone(), source: failed.source });
             break;
         }
         // Only now is the file under this name one this program wrote.
@@ -168,7 +185,7 @@ fn replace_with(
         recorded.into_iter().partition(|written| !new_names.contains(written.name.as_str()));
     let (kept, failure) = remove(dir, stale);
     record(store, &[current, kept].concat())?;
-    set_pending(store, std::iter::empty())?;
+    set_pending(store, still_there(dir, &left_pending).chain(stuck))?;
     match cut_short.or(failure) {
         Some(err) => Err(err),
         None => Ok(()),
@@ -195,7 +212,7 @@ pub fn remove_all(
             .map(|written| written.name.as_str())
             .chain(left_pending.iter().map(String::as_str)),
     );
-    set_pending(store, std::iter::empty())?;
+    set_pending(store, still_there(dir, &left_pending))?;
     let (kept, failure) = remove(dir, earlier);
     record(store, &kept)?;
     failure.map_or(Ok(()), Err)
@@ -335,27 +352,38 @@ fn temporary_name(name: &str) -> String {
     format!("{TEMPORARY_PREFIX}{name}{TEMPORARY_SUFFIX}")
 }
 
+/// Why [`write_whole`] failed, and whether the temporary file it created is
+/// still there.
+struct WriteFailure {
+    source: std::io::Error,
+    temporary_left: bool,
+}
+
 /// Writes `bytes` to a new temporary file beside `name` and renames it into
 /// place. A rename replaces the directory entry and follows no link.
 fn write_whole(
     dir: &Path,
     name: &str,
     bytes: &[u8],
-    write: impl Fn(&mut File, &[u8]) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+    ops: &FileOps<impl Fn(&mut File, &[u8]) -> std::io::Result<()>>,
+) -> Result<(), WriteFailure> {
     let temporary = dir.join(temporary_name(name));
     // `create_new` refuses anything already there, a link included.
-    let mut file = File::options().write(true).create_new(true).open(&temporary)?;
-    let whole = write(&mut file, bytes).and_then(|()| file.sync_all());
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|source| WriteFailure { source, temporary_left: false })?;
+    let whole = (ops.write)(&mut file, bytes).and_then(|()| file.sync_all());
     // Closed before the rename: Windows refuses to rename a file that is
     // open without delete sharing, and some scanners open it that way.
     drop(file);
-    let placed = whole.and_then(|()| std::fs::rename(&temporary, dir.join(name)));
-    if placed.is_err() {
-        if let Err(err) = std::fs::remove_file(&temporary) {
+    if let Err(source) = whole.and_then(|()| std::fs::rename(&temporary, dir.join(name))) {
+        let removed = (ops.remove)(&temporary);
+        if let Err(err) = &removed {
             tracing::warn!(%name, %err, "could not remove a shard file that was cut short");
         }
-        return placed;
+        return Err(WriteFailure { source, temporary_left: removed.is_err() });
     }
     sync_folder(dir);
     Ok(())
@@ -372,6 +400,15 @@ fn sync_folder(dir: &Path) {
     }
     #[cfg(not(unix))]
     let _ = dir;
+}
+
+/// The names in `names` whose temporary file is still a plain file in
+/// `dir`: one [`remove_temporaries`] could not remove stays pending.
+fn still_there<'a>(dir: &'a Path, names: &'a [String]) -> impl Iterator<Item = &'a str> {
+    names.iter().map(String::as_str).filter(|name| {
+        std::fs::symlink_metadata(dir.join(temporary_name(name)))
+            .is_ok_and(|meta| meta.file_type().is_file())
+    })
 }
 
 /// Removes the temporary file of every name in `names`. Each is a name the
@@ -573,6 +610,13 @@ mod tests {
         OldFile { name: name.to_string(), bytes: 0, modified: String::new() }
     }
 
+    /// Writes with `write` and removes as the program does.
+    fn writing(
+        write: impl Fn(&mut File, &[u8]) -> std::io::Result<()>,
+    ) -> FileOps<impl Fn(&mut File, &[u8]) -> std::io::Result<()>> {
+        FileOps { write, remove: |path| std::fs::remove_file(path) }
+    }
+
     fn recorded_names_of(store: &DialogueStore) -> Vec<String> {
         let mut names: Vec<String> = recorded_names(store).unwrap().into_iter().collect();
         names.sort_unstable();
@@ -585,10 +629,15 @@ mod tests {
         let (store, files) = exported(dir.path(), &[777_000_001]);
         let shards = folder(dir.path());
 
-        let cut_short = replace_with(&store, &shards, &files, |file, bytes| {
-            file.write_all(&bytes[..bytes.len() / 2])?;
-            Err(std::io::Error::other("the disk is full"))
-        });
+        let cut_short = replace_with(
+            &store,
+            &shards,
+            &files,
+            writing(|file, bytes| {
+                file.write_all(&bytes[..bytes.len() / 2])?;
+                Err(std::io::Error::other("the disk is full"))
+            }),
+        );
 
         assert!(matches!(cut_short, Err(ExportedError::Write { .. })), "{cut_short:?}");
         assert!(names_in(&shards).is_empty(), "left behind: {:?}", names_in(&shards));
@@ -933,12 +982,17 @@ mod tests {
         let (there, bytes) = &files[1];
         std::fs::write(shards.join(there), bytes).unwrap();
 
-        let failed = replace_with(&store, &shards, &files, |file, contents| {
-            if contents == bytes.as_slice() {
-                return Err(std::io::Error::other("the disk is full"));
-            }
-            file.write_all(contents)
-        });
+        let failed = replace_with(
+            &store,
+            &shards,
+            &files,
+            writing(|file, contents| {
+                if contents == bytes.as_slice() {
+                    return Err(std::io::Error::other("the disk is full"));
+                }
+                file.write_all(contents)
+            }),
+        );
 
         assert!(matches!(failed, Err(ExportedError::Write { .. })), "{failed:?}");
         assert_eq!(recorded_names_of(&store), std::slice::from_ref(first), "only what was written");
@@ -959,9 +1013,12 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         let (_, later) = exported(elsewhere.path(), &[777_000_002]);
 
-        let failed = replace_with(&store, &shards, &later, |_, _| {
-            Err(std::io::Error::other("the disk is full"))
-        });
+        let failed = replace_with(
+            &store,
+            &shards,
+            &later,
+            writing(|_, _| Err(std::io::Error::other("the disk is full"))),
+        );
 
         assert!(matches!(failed, Err(ExportedError::Write { .. })), "{failed:?}");
         assert!(names_in(&shards).is_empty(), "left: {:?}", names_in(&shards));
@@ -1022,6 +1079,37 @@ mod tests {
         assert!(matches!(failed, Err(ExportedError::Write { .. })), "{failed:?}");
         assert_eq!(std::fs::read(&stray).unwrap(), b"somebody else's");
         assert!(recorded_names_of(&store).is_empty());
+    }
+
+    /// A write fails and its temporary file cannot be removed (a scanner
+    /// holds it on Windows): the name stays pending, so the next export of
+    /// the same files removes that leftover and writes them.
+    #[test]
+    fn a_temporary_file_that_could_not_be_removed_is_removed_by_the_next_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, files) = exported(dir.path(), &[777_000_001]);
+        let shards = folder(dir.path());
+        let temporary = shards.join(temporary_name(&files[0].0));
+
+        let failed = replace_with(
+            &store,
+            &shards,
+            &files,
+            FileOps {
+                write: |_: &mut File, _: &[u8]| Err(std::io::Error::other("held by a scanner")),
+                remove: |_| Err(std::io::Error::other("held by a scanner")),
+            },
+        );
+
+        assert!(matches!(failed, Err(ExportedError::Write { .. })), "{failed:?}");
+        assert!(temporary.is_file(), "the leftover is there");
+        assert_eq!(pending(&store).unwrap(), [files[0].0.clone()]);
+
+        replace(&exclusive(), &store, &shards, &files).unwrap();
+
+        assert_eq!(names_in(&shards), [files[0].0.clone()]);
+        assert_eq!(recorded_names_of(&store), [files[0].0.clone()]);
+        assert!(pending(&store).unwrap().is_empty());
     }
 
     #[test]

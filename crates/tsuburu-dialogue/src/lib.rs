@@ -15,6 +15,7 @@ pub use matcher::{Match, Query};
 pub use shard::{RANGE as SHARD_RANGE, Shard, ShardEntry, ShardError};
 pub use store::Found;
 pub use store::{
-    Among, Counts, DialogueError, DialogueStore, Hit, HitOrder, ImportSummary, JobRecord, PageText,
-    Priority, Recorded, Status, Stored, decode_pages, encode_pages,
+    Among, Counts, DialogueError, DialogueStore, Hit, HitOrder, ImportSummary, JobRecord, KeptOut,
+    PageText, Priority, ReadingHistory, ReadingMark, Recorded, Status, Stored, decode_pages,
+    encode_pages,
 };

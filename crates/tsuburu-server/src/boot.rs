@@ -5,8 +5,10 @@
 //! sweep, the same router. This is that part, in one place, so the two cannot
 //! drift apart.
 
+use std::path::Path;
 use std::sync::Arc;
 
+use tsuburu_dialogue::{DialogueError, DialogueStore, ReadingHistory, ReadingMark};
 use tsuburu_fetch::{FetchConfig, HttpFetcher};
 use tsuburu_hitomi::Config;
 
@@ -61,10 +63,17 @@ pub async fn assemble(cfg: Config) -> Result<Arc<AppState>, BootError> {
             .map_err(|e| BootError::Fatal(format!("failed to build the HTTP client: {e}")))?,
     );
 
-    let dialogue = open_dialogue();
-    let grinder = match &dialogue {
-        Some(dialogue) => open_grinder(&cfg, Arc::clone(dialogue))?,
-        None => None,
+    // Asked before the index opens: whether pages can be recognised here
+    // decides how works read before this version are kept out of the share.
+    let ocr = tsuburu_ocr::platform_ocr(tsuburu_ocr::OcrOptions::default());
+    let dialogue = open_dialogue(store.as_ref(), ocr.is_some());
+    let grinder = match (&dialogue, ocr) {
+        (Some(dialogue), Some(ocr)) => Some(open_grinder(&cfg, Arc::clone(dialogue), ocr)?),
+        (Some(_), None) => {
+            tracing::info!("no text recognition on this platform; the index cannot grow here");
+            None
+        }
+        (None, _) => None,
     };
     if let Some(grinder) = &grinder {
         tokio::spawn(Arc::clone(grinder).run());
@@ -144,9 +153,12 @@ fn shards_dir(data: &std::path::Path) -> std::path::PathBuf {
 /// Opened on every platform. Searching what is in it, and taking in a corpus
 /// somebody else's machine recognised, is text work - only growing it from
 /// pictures needs recognition, and that is [`open_grinder`].
-fn open_dialogue() -> Option<Arc<tsuburu_dialogue::DialogueStore>> {
+fn open_dialogue(
+    library: Option<&tsuburu_store::Store>,
+    recognition: bool,
+) -> Option<Arc<DialogueStore>> {
     let opened = tsuburu_store::data_dir().map_err(|e| e.to_string()).and_then(|dir| {
-        tsuburu_dialogue::DialogueStore::open(dir.join(tsuburu_store::DIALOGUE_FILE))
+        open_dialogue_at(&dir.join(tsuburu_store::DIALOGUE_FILE), library, recognition)
             .map_err(|e| e.to_string())
     });
     match opened {
@@ -161,18 +173,48 @@ fn open_dialogue() -> Option<Arc<tsuburu_dialogue::DialogueStore>> {
     }
 }
 
-/// The sweep that turns pages into text, which needs the platform's OCR.
+/// Opens the dialogue index at `path` with the reading history of
+/// `library`, so the first open of this version keeps every work read before
+/// it out of the background-only share (see
+/// [`DialogueStore::open_with_history`]). `recognition` says whether this
+/// machine can recognise pages, which with the stored read-indexing switch
+/// decides the mark, as the history route decides it.
+///
+/// A library that could not be opened, or whose history cannot be read,
+/// reconciles nothing now; the next start tries again.
+///
+/// # Errors
+///
+/// As [`DialogueStore::open`].
+pub fn open_dialogue_at(
+    path: &Path,
+    library: Option<&tsuburu_store::Store>,
+    recognition: bool,
+) -> Result<DialogueStore, DialogueError> {
+    DialogueStore::open_with_history(path, reading_history(library, recognition))
+}
+
+fn reading_history(library: Option<&tsuburu_store::Store>, recognition: bool) -> ReadingHistory {
+    let works = match library {
+        Some(library) => library.history_ids().map_err(|err| err.to_string()),
+        None => Err("the library could not be opened".to_string()),
+    };
+    ReadingHistory {
+        works,
+        setting: crate::grinder::SETTINGS_KEY,
+        mark: if recognition { crate::grinder::reading_mark } else { |_| ReadingMark::Withheld },
+    }
+}
+
+/// The sweep that turns pages into text with the platform's OCR.
 ///
 /// Where there is none the index is still searchable; it just cannot grow
 /// from pictures on this machine.
 fn open_grinder(
     cfg: &Config,
-    dialogue: Arc<tsuburu_dialogue::DialogueStore>,
-) -> Result<Option<Arc<crate::grinder::Grinder>>, BootError> {
-    let Some(ocr) = tsuburu_ocr::platform_ocr(tsuburu_ocr::OcrOptions::default()) else {
-        tracing::info!("no text recognition on this platform; the index cannot grow here");
-        return Ok(None);
-    };
+    dialogue: Arc<DialogueStore>,
+    ocr: Box<dyn tsuburu_ocr::Ocr>,
+) -> Result<Arc<crate::grinder::Grinder>, BootError> {
     // Its own connection pool: a page burst must not queue behind the index
     // warm-up, and must never slow down browsing.
     let fetcher = HttpFetcher::new(FetchConfig {
@@ -184,13 +226,13 @@ fn open_grinder(
         ..FetchConfig::default()
     })
     .map_err(|e| BootError::Fatal(format!("failed to build the indexing HTTP client: {e}")))?;
-    Ok(Some(Arc::new(crate::grinder::Grinder::with_factory(
+    Ok(Arc::new(crate::grinder::Grinder::with_factory(
         Arc::new(fetcher),
         cfg.clone(),
         dialogue,
         Arc::from(ocr),
         tsuburu_ocr::platform_ocr,
-    ))))
+    )))
 }
 
 #[cfg(test)]
@@ -232,6 +274,102 @@ mod tests {
         let runner = model_runner(data.path());
         assert!(!runner.wanted());
         assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+    }
+
+    /// A library holding a reading history from 0.6.22, and a dialogue index
+    /// with one work read then (swept, imported, no record) and one never
+    /// read, with the stored read-indexing switch as given.
+    fn upgraded_from_0_6_22(
+        data: &Path,
+        read_indexing: Option<bool>,
+    ) -> (tsuburu_store::Store, std::path::PathBuf) {
+        let library = tsuburu_store::Store::open(data.join("library.redb")).unwrap();
+        for id in [777_000_011, 777_000_012, 777_000_013] {
+            let summary: tsuburu_store::Summary =
+                serde_json::from_value(serde_json::json!({ "id": id })).unwrap();
+            library.record_progress(summary, 0).unwrap();
+        }
+        let path = data.join(tsuburu_store::DIALOGUE_FILE);
+        let dialogue = DialogueStore::open(&path).unwrap();
+        let page = |line: &str| tsuburu_dialogue::PageText { page: 0, lines: vec![line.into()] };
+        for id in [777_000_011, 777_000_014] {
+            dialogue.enqueue(&[id], tsuburu_dialogue::Priority::Background).unwrap();
+            let recorded = dialogue.complete(id, &[page("쓸어 둔 줄")]).unwrap();
+            assert_eq!(recorded, tsuburu_dialogue::Recorded::Stored);
+        }
+        dialogue
+            .import_works(vec![(777_000_012, vec![page("가져온 줄")])], "corpus", 10, |_| {})
+            .unwrap();
+        if let Some(read_indexing) = read_indexing {
+            let settings = crate::grinder::GrinderSettings {
+                read_indexing,
+                ..crate::grinder::GrinderSettings::default()
+            };
+            dialogue
+                .set_setting(
+                    crate::grinder::SETTINGS_KEY,
+                    &serde_json::to_string(&settings).unwrap(),
+                )
+                .unwrap();
+        }
+        (library, path)
+    }
+
+    fn published_background_only(dialogue: &DialogueStore) -> Vec<i32> {
+        let shards =
+            dialogue.export_shards_with(tsuburu_dialogue::SHARD_RANGE, true, true).unwrap();
+        shards.iter().flat_map(|s| s.entries.iter().map(|e| e.gallery_id)).collect()
+    }
+
+    /// The boot's open keeps every work in the reading history out, marked
+    /// read or withheld as the history route would mark it now.
+    #[test]
+    fn the_first_start_keeps_works_read_before_the_upgrade_out_of_the_share() {
+        let cases = [
+            (Some(true), true, tsuburu_dialogue::ReadingMark::Read),
+            (None, true, tsuburu_dialogue::ReadingMark::Read),
+            (Some(false), true, tsuburu_dialogue::ReadingMark::Withheld),
+            (Some(true), false, tsuburu_dialogue::ReadingMark::Withheld),
+        ];
+        for (read_indexing, recognition, mark) in cases {
+            let data = tempfile::tempdir().unwrap();
+            let (library, path) = upgraded_from_0_6_22(data.path(), read_indexing);
+
+            let dialogue = open_dialogue_at(&path, Some(&library), recognition).unwrap();
+
+            let case = format!("{read_indexing:?} {recognition}");
+            assert_eq!(published_background_only(&dialogue), [777_000_014], "{case}");
+            assert_eq!(
+                dialogue.export_shards(tsuburu_dialogue::SHARD_RANGE, true).unwrap().len(),
+                1
+            );
+            for id in [777_000_011, 777_000_012, 777_000_013] {
+                let job = dialogue.job(id).unwrap().unwrap();
+                let kept = match mark {
+                    tsuburu_dialogue::ReadingMark::Read => job.from_reading,
+                    tsuburu_dialogue::ReadingMark::Withheld => {
+                        job.is_withheld() && !job.from_reading
+                    }
+                };
+                assert!(kept, "{case}: {id} {job:?}");
+            }
+            assert_eq!(dialogue.next_pending().unwrap(), None, "{case}: queued");
+        }
+    }
+
+    /// No library at this start: nothing is reconciled, and the start that
+    /// has one does it.
+    #[test]
+    fn a_start_without_the_library_leaves_the_reconcile_to_the_next() {
+        let data = tempfile::tempdir().unwrap();
+        let (library, path) = upgraded_from_0_6_22(data.path(), Some(false));
+
+        let dialogue = open_dialogue_at(&path, None, true).unwrap();
+        assert!(published_background_only(&dialogue).contains(&777_000_011));
+        drop(dialogue);
+
+        let dialogue = open_dialogue_at(&path, Some(&library), true).unwrap();
+        assert_eq!(published_background_only(&dialogue), [777_000_014]);
     }
 
     #[test]

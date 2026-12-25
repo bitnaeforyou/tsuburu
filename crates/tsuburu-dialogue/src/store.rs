@@ -53,6 +53,17 @@ const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 /// does not visit again.
 const READ_MARK_REPAIRED: &str = "read_mark_repaired";
 
+/// Meta key set once the reading history has been reconciled with this
+/// store, to how many works that changed.
+///
+/// Up to 0.6.22 reading a work the sweep had stored left no trace in this
+/// store, so a work read then stayed in every background-only share. The
+/// reading history ([`ReadingHistory`]) still names it; the first open given
+/// that history keeps each of its works out once, by the read-indexing mode
+/// at that moment, as reading it now would. Set in the same commit, after
+/// the [`READ_MARK_REPAIRED`] repair.
+const HISTORY_RECONCILED: &str = "history_reconciled";
+
 /// The source a record names for text whose origin no record could say: kept
 /// beside a record that would not parse, or with none at all. It may be an
 /// import or the reader's, so no share passes it on, the published corpus
@@ -220,6 +231,18 @@ impl JobRecord {
         }
         !background_only || self.is_background_only()
     }
+}
+
+/// Works the reader opened that are kept out of every share and not listed
+/// under "Kept from reading".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct KeptOut {
+    /// Records that hold no text and carry the read mark or the withheld
+    /// source; "Delete all of it" removes them.
+    pub unlisted: usize,
+    /// Withheld records with text the sweep or an import stored; "Delete all
+    /// of it" leaves them, so they stay out.
+    pub withheld: usize,
 }
 
 /// One gallery's stored text, as the cache screen sees it.
@@ -595,62 +618,85 @@ impl Marker {
 }
 
 /// What [`DialogueStore::amend_or_mark`] writes for `id`, if anything: the
-/// parsed record as `change` leaves it when it says it changed, or a marker
-/// when there is neither a record nor text.
+/// parsed record with `mark` applied when that changed it, or a marker when
+/// there is neither a record nor text.
 fn amended_record(
     jobs: &impl ReadableTable<i32, &'static str>,
     texts: &impl ReadableTable<i32, &'static [u8]>,
     id: i32,
-    change: &impl Fn(&mut JobRecord) -> bool,
-    marker: &impl Fn() -> Marker,
+    mark: ReadingMark,
 ) -> Result<Option<JobRecord>, DialogueError> {
     if let Some(raw) = jobs.get(id).map_err(db_err)? {
-        return Ok(parsed_job(raw.value()).and_then(|mut job| change(&mut job).then_some(job)));
+        return Ok(parsed_job(raw.value()).and_then(|mut job| mark.amend(&mut job).then_some(job)));
     }
     if texts.get(id).map_err(db_err)?.is_some() {
         return Ok(None);
     }
-    Ok(Some(marker().record(now_millis())))
+    Ok(Some(mark.marker().record(now_millis())))
 }
 
-/// Every work "Kept from reading" lists, with its record when it parses.
-///
-/// That is every work marked as read, whatever its status (one queued again
-/// still holds the text reading kept), and every work with text whose record
-/// will not parse: nothing says it was not read. A [`Status::Marked`] record
-/// keeps nothing to list; "delete what I read" takes it all the same (see
-/// [`marked_works`]).
-fn read_works(
+/// Applies `mark` to every work in `works` as reading it would, inside the
+/// caller's transaction, and returns how many records it wrote. Nothing is
+/// queued.
+fn keep_read_works_out(
+    jobs: &mut redb::Table<'_, i32, &'static str>,
+    texts: &redb::Table<'_, i32, &'static [u8]>,
+    works: &[i32],
+    mark: ReadingMark,
+) -> Result<usize, DialogueError> {
+    let mut kept = 0;
+    for &id in works {
+        let Some(job) = amended_record(&*jobs, texts, id, mark)? else { continue };
+        jobs.insert(id, serde_json::to_string(&job)?.as_str()).map_err(db_err)?;
+        kept += 1;
+    }
+    Ok(kept)
+}
+
+/// The works reading left in the store, sorted by what "Kept from reading"
+/// and "Delete all of it" do with them.
+#[derive(Default)]
+struct ReadingTraces {
+    /// Listed: every work marked as read that holds text, whatever its status
+    /// (one queued again still holds the text reading kept), and every work
+    /// with text whose record will not parse: nothing says it was not read.
+    listed: Vec<(i32, Option<JobRecord>)>,
+    /// Not listed, as they hold no text, and deleted with the listed ones: a
+    /// read-marked record with no text yet (a [`Status::Marked`] one, or one
+    /// a later sweep took up and has not recognised), and every withheld
+    /// [`Status::Marked`] record.
+    unlisted: Vec<i32>,
+    /// Withheld records with text: neither listed nor deleted, since the
+    /// reader asked for no trace of reading and the text is the sweep's or
+    /// an import's.
+    withheld: usize,
+}
+
+fn reading_traces(
     jobs: &impl ReadableTable<i32, &'static str>,
     texts: &impl ReadableTable<i32, &'static [u8]>,
-) -> Result<Vec<(i32, Option<JobRecord>)>, DialogueError> {
-    let mut works = Vec::new();
+) -> Result<ReadingTraces, DialogueError> {
+    let mut traces = ReadingTraces::default();
     for entry in jobs.iter().map_err(db_err)? {
         let (key, value) = entry.map_err(db_err)?;
         let id = key.value();
-        match parsed_job(value.value()) {
-            Some(job) if job.from_reading && job.status != Status::Marked => {
-                works.push((id, Some(job)));
+        let job = parsed_job(value.value());
+        let has_text = || texts.get(id).map_err(db_err).map(|text| text.is_some());
+        match job {
+            Some(job) if job.status == Status::Marked => traces.unlisted.push(id),
+            // A done record always has text; looking it up would load every
+            // swept work's whole text.
+            Some(job) if job.from_reading && (job.status == Status::Done || has_text()?) => {
+                traces.listed.push((id, Some(job)));
             }
+            Some(job) if job.from_reading => traces.unlisted.push(id),
+            Some(job) if job.is_withheld() => traces.withheld += 1,
             Some(_) => {}
-            None if texts.get(id).map_err(db_err)?.is_some() => works.push((id, None)),
+            None if has_text()? => traces.listed.push((id, None)),
             None => {}
         }
     }
-    Ok(works)
-}
-
-/// Every [`Status::Marked`] record: a trace of reading with nothing stored,
-/// read-marked or withheld alike, which "delete what I read" removes.
-fn marked_works(jobs: &impl ReadableTable<i32, &'static str>) -> Result<Vec<i32>, DialogueError> {
-    let mut works = Vec::new();
-    for entry in jobs.iter().map_err(db_err)? {
-        let (key, value) = entry.map_err(db_err)?;
-        if parsed_job(value.value()).is_some_and(|job| job.status == Status::Marked) {
-            works.push(key.value());
-        }
-    }
-    Ok(works)
+    Ok(traces)
 }
 
 /// What one hit costs to hold: its own fields, and the lines it quotes.
@@ -768,13 +814,90 @@ fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+/// How a work the reader read is kept out of every background-only share,
+/// which depends on whether read indexing is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadingMark {
+    /// Read indexing on: the work is marked read, as recognising its pages
+    /// would have marked it (see [`DialogueStore::mark_read`]).
+    Read,
+    /// Read indexing off, or no recognition: the reader asked for no trace
+    /// of reading, so the work is only withheld, as an unknown source (see
+    /// [`DialogueStore::mark_source_unknown`]).
+    Withheld,
+}
+
+impl ReadingMark {
+    /// Applies the mark to a record, and says whether that changed it.
+    fn amend(self, job: &mut JobRecord) -> bool {
+        match self {
+            Self::Read => {
+                if job.from_reading {
+                    return false;
+                }
+                job.from_reading = true;
+            }
+            Self::Withheld => {
+                if job.from_reading || job.priority != Priority::Background || job.is_withheld() {
+                    return false;
+                }
+                job.source = Some(UNKNOWN_SOURCE.to_string());
+            }
+        }
+        true
+    }
+
+    /// The text-less record that carries the mark for a work with none.
+    fn marker(self) -> Marker {
+        match self {
+            Self::Read => Marker { source: None, from_reading: true },
+            Self::Withheld => {
+                Marker { source: Some(UNKNOWN_SOURCE.to_string()), from_reading: false }
+            }
+        }
+    }
+}
+
+/// The reading history, given to [`DialogueStore::open_with_history`] so
+/// works read before this store kept a trace of reading are kept out of the
+/// share once (see [`HISTORY_RECONCILED`]).
+#[derive(Debug)]
+pub struct ReadingHistory {
+    /// Every work the history names, or why it could not be read. Then
+    /// nothing is reconciled, and the next open given a history tries again.
+    pub works: Result<Vec<i32>, String>,
+    /// The setting holding the read-indexing switch.
+    pub setting: &'static str,
+    /// The mark the stored value of `setting` asks for (`None` when unset).
+    pub mark: fn(Option<&str>) -> ReadingMark,
+}
+
 impl DialogueStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DialogueError> {
-        let path = path.as_ref().to_path_buf();
-        let file = open_private(&path).map_err(|e| DialogueError::Open(e.to_string()))?;
+        Self::open_file(path.as_ref(), None)
+    }
+
+    /// Opens the store as [`Self::open`] does, and the first time it is given
+    /// a readable history, keeps every work in it out of every
+    /// background-only share by [`ReadingHistory::mark`], in the commit of
+    /// the read-mark repair and after it. Nothing is queued or recognised for
+    /// it. Logged once when it runs, and when the history could not be read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_with_history(
+        path: impl AsRef<Path>,
+        history: ReadingHistory,
+    ) -> Result<Self, DialogueError> {
+        Self::open_file(path.as_ref(), Some(history))
+    }
+
+    fn open_file(path: &Path, history: Option<ReadingHistory>) -> Result<Self, DialogueError> {
+        let file = open_private(path).map_err(|e| DialogueError::Open(e.to_string()))?;
         let backend = redb::backends::FileBackend::new(file)
             .map_err(|e| DialogueError::Open(e.to_string()))?;
-        Self::open_on(path, backend)
+        Self::open_on_with(path.to_path_buf(), backend, history)
     }
 
     /// Opens the store over `backend` instead of a file of its own, so the
@@ -789,7 +912,14 @@ impl DialogueStore {
         path: impl Into<PathBuf>,
         backend: impl redb::StorageBackend,
     ) -> Result<Self, DialogueError> {
-        let path = path.into();
+        Self::open_on_with(path.into(), backend, None)
+    }
+
+    fn open_on_with(
+        path: PathBuf,
+        backend: impl redb::StorageBackend,
+        history: Option<ReadingHistory>,
+    ) -> Result<Self, DialogueError> {
         // redb sizes its page cache from the machine's memory, which for a
         // corpus this large means a search leaves a gigabyte resident. The
         // scan reads the codes table straight through, so a cache big enough
@@ -806,7 +936,7 @@ impl DialogueStore {
             tallied: RwLock::new(None),
             answers: Mutex::new(Vec::new()),
         };
-        store.init_schema()?;
+        store.init_schema(history)?;
         Ok(store)
     }
 
@@ -814,9 +944,9 @@ impl DialogueStore {
         &self.path
     }
 
-    fn init_schema(&self) -> Result<(), DialogueError> {
+    fn init_schema(&self, history: Option<ReadingHistory>) -> Result<(), DialogueError> {
         let tx = begin_write(&self.db)?;
-        let repaired = {
+        let (repaired, reconciled) = {
             let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
             tx.open_table(QUEUE).map_err(db_err)?;
             let texts = tx.open_table(TEXT).map_err(db_err)?;
@@ -841,13 +971,35 @@ impl DialogueStore {
             }
             // In the same commit as its key, so a repair cut short leaves the
             // store as it was and runs again on the next open.
-            if meta.get(READ_MARK_REPAIRED).map_err(db_err)?.is_none() {
+            let repaired = if meta.get(READ_MARK_REPAIRED).map_err(db_err)?.is_none() {
                 let marked = mark_local_text_as_read(&mut jobs, &texts)?;
                 meta.insert(READ_MARK_REPAIRED, marked.to_string().as_str()).map_err(db_err)?;
                 Some(marked)
             } else {
                 None
-            }
+            };
+            // After the repair, so text it files as read stays read rather
+            // than being withheld as nobody's.
+            let reconciled = match history {
+                Some(history) if meta.get(HISTORY_RECONCILED).map_err(db_err)?.is_none() => {
+                    match history.works {
+                        Ok(works) => {
+                            let setting = meta
+                                .get(history.setting)
+                                .map_err(db_err)?
+                                .map(|value| value.value().to_string());
+                            let mark = (history.mark)(setting.as_deref());
+                            let kept = keep_read_works_out(&mut jobs, &texts, &works, mark)?;
+                            meta.insert(HISTORY_RECONCILED, kept.to_string().as_str())
+                                .map_err(db_err)?;
+                            Some(Ok((works.len(), kept, mark)))
+                        }
+                        Err(why) => Some(Err(why)),
+                    }
+                }
+                _ => None,
+            };
+            (repaired, reconciled)
         };
         tx.commit().map_err(db_err)?;
         if let Some(marked) = repaired {
@@ -855,6 +1007,20 @@ impl DialogueStore {
                 marked,
                 "filed text recognised here by an earlier version as the reader's"
             );
+        }
+        match reconciled {
+            Some(Ok((read, kept, mark))) => tracing::info!(
+                read,
+                kept,
+                ?mark,
+                "kept the works in the reading history out of the background-only share"
+            ),
+            Some(Err(why)) => tracing::warn!(
+                %why,
+                "could not read the reading history; works read before this version are kept \
+                 out of the background-only share at the next start"
+            ),
+            None => {}
         }
         self.changed();
         Ok(())
@@ -1123,17 +1289,7 @@ impl DialogueStore {
     /// record gets a [`Status::Marked`] one carrying the read mark, so a
     /// later sweep of it does not share it; it is not queued for that.
     pub fn mark_read(&self, id: i32) -> Result<bool, DialogueError> {
-        self.amend_or_mark(
-            id,
-            |job| {
-                if job.from_reading {
-                    return false;
-                }
-                job.from_reading = true;
-                true
-            },
-            || Marker { source: None, from_reading: true },
-        )
+        self.amend_or_mark(id, ReadingMark::Read)
     }
 
     /// Takes a work out of every share without marking it read, and says
@@ -1150,39 +1306,23 @@ impl DialogueStore {
     /// background-only share and is left alone. A work with no record gets a
     /// [`Status::Marked`] one with that source; it is not queued for that.
     pub fn mark_source_unknown(&self, id: i32) -> Result<bool, DialogueError> {
-        self.amend_or_mark(
-            id,
-            |job| {
-                if job.from_reading || job.priority != Priority::Background || job.is_withheld() {
-                    return false;
-                }
-                job.source = Some(UNKNOWN_SOURCE.to_string());
-                true
-            },
-            || Marker { source: Some(UNKNOWN_SOURCE.to_string()), from_reading: false },
-        )
+        self.amend_or_mark(id, ReadingMark::Withheld)
     }
 
-    /// Applies `change` to the parsed record of `id` and keeps it when
-    /// `change` says it changed something; with no record and no text, writes
-    /// the [`Status::Marked`] record `marker` describes. Read first and
-    /// written only then, since the reader's page asks each time it rests on
-    /// a page.
+    /// Applies `mark` to the parsed record of `id` and keeps it when that
+    /// changed something; with no record and no text, writes the
+    /// [`Status::Marked`] record that carries `mark`. Read first and written
+    /// only then, since the reader's page asks each time it rests on a page.
     ///
     /// A record that will not parse is left alone: every share already leaves
     /// it out. Text with no record beside it is left alone too, for the same
     /// reason; a record there would make it shareable.
-    fn amend_or_mark(
-        &self,
-        id: i32,
-        change: impl Fn(&mut JobRecord) -> bool,
-        marker: impl Fn() -> Marker,
-    ) -> Result<bool, DialogueError> {
+    fn amend_or_mark(&self, id: i32, mark: ReadingMark) -> Result<bool, DialogueError> {
         let would_change = {
             let tx = self.db.begin_read().map_err(db_err)?;
             let jobs = tx.open_table(JOBS).map_err(db_err)?;
             let texts = tx.open_table(TEXT).map_err(db_err)?;
-            amended_record(&jobs, &texts, id, &change, &marker)?.is_some()
+            amended_record(&jobs, &texts, id, mark)?.is_some()
         };
         if !would_change {
             return Ok(false);
@@ -1191,7 +1331,7 @@ impl DialogueStore {
         let changed = {
             let mut jobs = tx.open_table(JOBS).map_err(db_err)?;
             let texts = tx.open_table(TEXT).map_err(db_err)?;
-            match amended_record(&jobs, &texts, id, &change, &marker)? {
+            match amended_record(&jobs, &texts, id, mark)? {
                 Some(job) => {
                     jobs.insert(id, serde_json::to_string(&job)?.as_str()).map_err(db_err)?;
                     true
@@ -1529,10 +1669,10 @@ impl DialogueStore {
         Ok(existed)
     }
 
-    /// Forgets every gallery whose text was read off pages the user opened,
-    /// as `read_works` counts them, and every [`Status::Marked`] record, in
-    /// one commit. Returns how many of the listed works it forgot: a marked
-    /// record is not listed, so it is not counted either.
+    /// Forgets every work reading left that [`ReadingTraces`] lists or
+    /// leaves unlisted, in one commit: withheld records with text stay.
+    /// Returns how many of the listed works it forgot: an unlisted one is
+    /// not counted.
     ///
     /// After the read-mark repair the list can hold every work swept before
     /// the upgrade; a commit per work made that thousands of durable writes
@@ -1543,8 +1683,8 @@ impl DialogueStore {
             let (read, marked): (Vec<i32>, Vec<i32>) = {
                 let jobs = tx.open_table(JOBS).map_err(db_err)?;
                 let texts = tx.open_table(TEXT).map_err(db_err)?;
-                let read = read_works(&jobs, &texts)?.into_iter().map(|(id, _)| id).collect();
-                (read, marked_works(&jobs)?)
+                let traces = reading_traces(&jobs, &texts)?;
+                (traces.listed.into_iter().map(|(id, _)| id).collect(), traces.unlisted)
             };
             let mut tables = WorkTables::open(&tx)?;
             let mut gone = 0;
@@ -1567,8 +1707,9 @@ impl DialogueStore {
     ///
     /// `reading_only` narrows it to what was picked up from pages the user
     /// opened, which is the part worth offering to delete: the rest is either
-    /// an import or a sweep the user asked for. It lists exactly what
-    /// `forget_read` removes, queued or damaged works included.
+    /// an import or a sweep the user asked for. It lists every work holding
+    /// text that `forget_read` removes, queued or damaged works included; the
+    /// rest of what reading left is counted by [`Self::kept_out`].
     pub fn stored(&self, reading_only: bool, limit: usize) -> Result<Vec<Stored>, DialogueError> {
         let tx = self.db.begin_read().map_err(db_err)?;
         let jobs = tx.open_table(JOBS).map_err(db_err)?;
@@ -1579,7 +1720,7 @@ impl DialogueStore {
         if reading_only {
             // The same works "delete what I read" takes, so the list, its
             // count and its size show all that the delete would remove.
-            for (id, job) in read_works(&jobs, &texts)? {
+            for (id, job) in reading_traces(&jobs, &texts)?.listed {
                 out.push(match job {
                     Some(job) => Stored::of(id, &job),
                     None => Stored {
@@ -1615,6 +1756,16 @@ impl DialogueStore {
                 as u64;
         }
         Ok(out)
+    }
+
+    /// The works reading kept out of every share that "Kept from reading"
+    /// does not list, as it holds no text of them.
+    pub fn kept_out(&self) -> Result<KeptOut, DialogueError> {
+        let tx = self.db.begin_read().map_err(db_err)?;
+        let jobs = tx.open_table(JOBS).map_err(db_err)?;
+        let texts = tx.open_table(TEXT).map_err(db_err)?;
+        let traces = reading_traces(&jobs, &texts)?;
+        Ok(KeptOut { unlisted: traces.unlisted.len(), withheld: traces.withheld })
     }
 
     pub fn text(&self, id: i32) -> Result<Option<Vec<PageText>>, DialogueError> {
@@ -3902,5 +4053,275 @@ mod tests {
         let store = open();
         assert!(!store.job(5).unwrap().unwrap().from_reading);
         assert_eq!(shared_ids(&store), [5]);
+    }
+
+    /// The reading history as `open_with_history` takes it, read indexing in
+    /// the stored switch decided by `mark` alone.
+    fn history_of(works: &[i32], mark: ReadingMark) -> ReadingHistory {
+        ReadingHistory {
+            works: Ok(works.to_vec()),
+            setting: "grinder",
+            mark: match mark {
+                ReadingMark::Read => |_| ReadingMark::Read,
+                ReadingMark::Withheld => |_| ReadingMark::Withheld,
+            },
+        }
+    }
+
+    fn published_background_only(store: &DialogueStore) -> Vec<i32> {
+        let shards = store.export_shards_with(1000, true, true).unwrap();
+        shards.iter().flat_map(|s| s.entries.iter().map(|e| e.gallery_id)).collect()
+    }
+
+    /// Fills `path` as 0.6.22 left it after the reader read works 101 (swept),
+    /// 102 (imported), 103 (no record) and 105 (hunted): nothing of that
+    /// reading in the dialogue index, and 104 swept and never read.
+    fn store_as_0_6_22(path: &Path) {
+        let store = DialogueStore::open(path).unwrap();
+        sweep(&store, 777_000_101, &[page(0, "배경 색인")]).unwrap();
+        store
+            .import_works(vec![(777_000_102, vec![page(0, "남의 코퍼스")])], "artifact", 10, |_| {})
+            .unwrap();
+        sweep(&store, 777_000_104, &[page(0, "아무도 안 읽은 것")]).unwrap();
+        store.enqueue(&[777_000_105], Priority::Hunt).unwrap();
+        assert_eq!(store.complete(777_000_105, &[page(0, "찾아본 것")]).unwrap(), Recorded::Stored);
+        assert!(store.setting(HISTORY_RECONCILED).unwrap().is_none(), "0.6.22 had no such key");
+    }
+
+    const READ_IN_0_6_22: [i32; 4] = [777_000_101, 777_000_102, 777_000_103, 777_000_105];
+
+    /// Works read in 0.6.22 or earlier are in the reading history and nowhere
+    /// in the index. The first open with the history keeps each out of every
+    /// background-only share by the read-indexing mode, once; the second
+    /// open changes nothing.
+    #[test]
+    fn works_read_before_the_upgrade_are_kept_out_once_by_the_read_indexing_mode() {
+        for mark in [ReadingMark::Read, ReadingMark::Withheld] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("d.redb");
+            store_as_0_6_22(&path);
+            let done_before = DialogueStore::open(&path).unwrap().counts().unwrap().done;
+
+            let store =
+                DialogueStore::open_with_history(&path, history_of(&READ_IN_0_6_22, mark)).unwrap();
+
+            assert_eq!(shared_ids(&store), [777_000_104], "{mark:?}");
+            assert_eq!(published_background_only(&store), [777_000_104], "{mark:?}");
+            assert!(queued(&store).is_empty(), "{mark:?}: the reconcile queued a work");
+            assert_eq!(store.counts().unwrap().done, done_before, "{mark:?}");
+            let job = |id| store.job(id).unwrap().unwrap();
+            let unknown = Some(UNKNOWN_SOURCE);
+            match mark {
+                ReadingMark::Read => {
+                    for id in [777_000_101, 777_000_102, 777_000_105] {
+                        assert!(job(id).from_reading, "{id}");
+                    }
+                    assert_eq!(job(777_000_102).source.as_deref(), Some("artifact"));
+                    assert_eq!(job(777_000_103).status, Status::Marked);
+                    assert!(job(777_000_103).from_reading);
+                    let listed: Vec<i32> =
+                        store.stored(true, 100).unwrap().iter().map(|s| s.id).collect();
+                    let mut listed = listed;
+                    listed.sort_unstable();
+                    assert_eq!(listed, [777_000_101, 777_000_102, 777_000_105]);
+                }
+                ReadingMark::Withheld => {
+                    for id in [777_000_101, 777_000_102] {
+                        assert!(!job(id).from_reading, "{id}");
+                        assert_eq!(job(id).source.as_deref(), unknown, "{id}");
+                    }
+                    assert_eq!(job(777_000_103).status, Status::Marked);
+                    assert_eq!(job(777_000_103).source.as_deref(), unknown);
+                    assert!(!job(777_000_103).from_reading);
+                    // Chosen, so already out of every background-only share.
+                    assert_eq!(job(777_000_105).source, None);
+                    assert!(store.stored(true, 100).unwrap().is_empty());
+                }
+            }
+            assert!(!job(777_000_104).from_reading);
+            // The hunted work is changed only by the read mark.
+            let changed = match mark {
+                ReadingMark::Read => "4",
+                ReadingMark::Withheld => "3",
+            };
+            assert_eq!(store.setting(HISTORY_RECONCILED).unwrap().as_deref(), Some(changed));
+            let after = raw_jobs(&store);
+            drop(store);
+
+            // A later start, a later history and the other mode change nothing.
+            let other = match mark {
+                ReadingMark::Read => ReadingMark::Withheld,
+                ReadingMark::Withheld => ReadingMark::Read,
+            };
+            let store = DialogueStore::open_with_history(
+                &path,
+                history_of(&[777_000_101, 777_000_104, 777_000_106], other),
+            )
+            .unwrap();
+            assert_eq!(raw_jobs(&store), after, "{mark:?}: the second open changed a record");
+            assert_eq!(store.setting(HISTORY_RECONCILED).unwrap().as_deref(), Some(changed));
+        }
+    }
+
+    /// A store from before the read-mark repair, opened with a reading
+    /// history: the repair runs first and the reconcile after it, in that
+    /// one open, and neither runs again.
+    #[test]
+    fn the_read_mark_repair_runs_before_the_reconcile_and_neither_runs_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.redb");
+        {
+            let store = DialogueStore::open(&path).unwrap();
+            let tx = store.db.begin_write().unwrap();
+            tx.open_table(META).unwrap().remove(READ_MARK_REPAIRED).unwrap();
+            tx.commit().unwrap();
+            // Text recognised here by 0.6.21, filed as swept.
+            put_as_0_6_18(
+                &store,
+                777_000_201,
+                r#"{"status":"done","priority":"background","added_at":1,"finished_at":2,"pages":1,"lines":1,"error":null,"source":null,"from_reading":false}"#,
+                Some(&[page(0, "읽은 쪽")]),
+            );
+            put_as_0_6_18(
+                &store,
+                777_000_202,
+                r#"{"status":"done","priority":"background","added_at":1,"finished_at":2,"pages":1,"lines":1,"error":null,"source":"artifact","from_reading":false}"#,
+                Some(&[page(0, "남의 코퍼스")]),
+            );
+            put_as_0_6_18(
+                &store,
+                777_000_204,
+                r#"{"status":"done","priority":"background","added_at":1,"finished_at":2,"pages":1,"lines":1,"error":null,"source":"artifact","from_reading":false}"#,
+                Some(&[page(0, "안 읽은 코퍼스")]),
+            );
+        }
+        let history =
+            || history_of(&[777_000_201, 777_000_202, 777_000_203], ReadingMark::Withheld);
+
+        let store = DialogueStore::open_with_history(&path, history()).unwrap();
+
+        assert_eq!(store.setting(READ_MARK_REPAIRED).unwrap().as_deref(), Some("1"));
+        assert_eq!(store.setting(HISTORY_RECONCILED).unwrap().as_deref(), Some("2"));
+        // The repair filed 201 as read first, so the reconcile, which
+        // withholds only what nobody marked, left it read; the other way
+        // round it would be withheld and unlisted.
+        let job = |id| store.job(id).unwrap().unwrap();
+        assert!(job(777_000_201).from_reading);
+        assert_eq!(job(777_000_201).source, None);
+        assert_eq!(job(777_000_202).source.as_deref(), Some(UNKNOWN_SOURCE));
+        assert_eq!(job(777_000_203).status, Status::Marked);
+        assert_eq!(job(777_000_203).source.as_deref(), Some(UNKNOWN_SOURCE));
+        assert_eq!(published_background_only(&store), [777_000_204]);
+        let after = raw_jobs(&store);
+        drop(store);
+
+        let store = DialogueStore::open_with_history(&path, history()).unwrap();
+        assert_eq!(raw_jobs(&store), after, "the second open changed a record");
+        assert_eq!(store.setting(READ_MARK_REPAIRED).unwrap().as_deref(), Some("1"));
+        assert_eq!(store.setting(HISTORY_RECONCILED).unwrap().as_deref(), Some("2"));
+    }
+
+    /// A history that could not be read reconciles nothing and leaves the key
+    /// unset, so the next start tries again.
+    #[test]
+    fn a_reading_history_that_cannot_be_read_is_reconciled_at_the_next_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.redb");
+        store_as_0_6_22(&path);
+        let unreadable = ReadingHistory {
+            works: Err("reading history (history.redb): locked".into()),
+            ..history_of(&[], ReadingMark::Withheld)
+        };
+
+        let store = DialogueStore::open_with_history(&path, unreadable).unwrap();
+        assert!(store.setting(HISTORY_RECONCILED).unwrap().is_none());
+        assert_eq!(shared_ids(&store), [777_000_101, 777_000_104]);
+        drop(store);
+
+        let store = DialogueStore::open_with_history(
+            &path,
+            history_of(&READ_IN_0_6_22, ReadingMark::Withheld),
+        )
+        .unwrap();
+        assert_eq!(shared_ids(&store), [777_000_104]);
+        assert_eq!(store.setting(HISTORY_RECONCILED).unwrap().as_deref(), Some("3"));
+    }
+
+    /// The stored switch decides the mark: the reconcile reads it inside the
+    /// open.
+    #[test]
+    fn the_reconcile_takes_its_mode_from_the_stored_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.redb");
+        store_as_0_6_22(&path);
+        DialogueStore::open(&path).unwrap().set_setting("grinder", "off").unwrap();
+        let history = ReadingHistory {
+            works: Ok(vec![777_000_101]),
+            setting: "grinder",
+            mark: |stored| match stored {
+                Some("off") => ReadingMark::Withheld,
+                _ => ReadingMark::Read,
+            },
+        };
+
+        let store = DialogueStore::open_with_history(&path, history).unwrap();
+
+        let job = store.job(777_000_101).unwrap().unwrap();
+        assert!(!job.from_reading);
+        assert_eq!(job.source.as_deref(), Some(UNKNOWN_SOURCE));
+    }
+
+    /// A read-marked work the refill took up but has not recognised yet
+    /// holds no text: it is not a card of 0 pages under "Kept from reading",
+    /// and "Delete all of it" still removes it.
+    #[test]
+    fn a_read_work_with_no_text_yet_is_not_listed_but_is_still_deleted() {
+        let (store, _dir) = store();
+        store.mark_read(777_000_301).unwrap();
+        store.enqueue(&[777_000_301], Priority::Background).unwrap();
+        assert_eq!(store.job(777_000_301).unwrap().unwrap().status, Status::Pending);
+        store.merge_pages(777_000_302, &[page(0, "읽은 쪽")], true).unwrap();
+
+        let listed: Vec<i32> = store.stored(true, 100).unwrap().iter().map(|s| s.id).collect();
+        assert_eq!(listed, [777_000_302]);
+
+        store.forget_read().unwrap();
+        assert!(store.job(777_000_301).unwrap().is_none(), "the delete left the pending work");
+        assert!(store.job(777_000_302).unwrap().is_none());
+    }
+
+    /// Times the reconcile over a reading history of 20,000 works, every one
+    /// swept here. Run it in a release build: `cargo test --release -p
+    /// tsuburu-dialogue -- --ignored --nocapture reconciling_a_long_history`.
+    #[test]
+    #[ignore = "a timing, not a check; run it in a release build"]
+    fn reconciling_a_long_history_is_timed() {
+        const WORKS: i32 = 20_000;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.redb");
+        let works: Vec<i32> = (0..WORKS).map(|n| 777_000_000 + n).collect();
+        {
+            let store = DialogueStore::open(&path).unwrap();
+            let swept: Vec<(i32, Vec<PageText>)> = works[..WORKS as usize / 2]
+                .iter()
+                .map(|&id| (id, (0..20).map(|n| page(n, "배경으로 색인한 대사 한 줄")).collect()))
+                .collect();
+            store.import_works(swept, "artifact", 500, |_| {}).unwrap();
+        }
+        for mark in [ReadingMark::Read, ReadingMark::Withheld] {
+            let copy = dir.path().join(format!("{mark:?}.redb"));
+            std::fs::copy(&path, &copy).unwrap();
+            let started = std::time::Instant::now();
+            let store = DialogueStore::open_with_history(&copy, history_of(&works, mark)).unwrap();
+            let elapsed = started.elapsed();
+            let plain = std::time::Instant::now();
+            drop(store);
+            let reopened = DialogueStore::open(&copy).unwrap();
+            let reopen = plain.elapsed();
+            drop(reopened);
+            println!(
+                "{mark:?}: open with a {WORKS}-work history {elapsed:?} (half with a record, half without); a plain reopen {reopen:?}"
+            );
+        }
     }
 }

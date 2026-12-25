@@ -40,7 +40,7 @@ const PIPELINE_DEPTH: usize = 4;
 const DOWNLOAD_WORKERS: usize = 6;
 /// How many galleries to pull from the popularity list per refill.
 const REFILL_BATCH: usize = 200;
-const SETTINGS_KEY: &str = "grinder";
+pub(crate) const SETTINGS_KEY: &str = "grinder";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GrinderSettings {
@@ -72,6 +72,22 @@ pub struct GrinderSettings {
 
 fn yes() -> bool {
     true
+}
+
+/// The settings a stored value under [`SETTINGS_KEY`] holds; the defaults
+/// when there is none or it does not parse.
+fn stored_settings(stored: Option<&str>) -> GrinderSettings {
+    stored.and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default()
+}
+
+/// How a work read with these stored settings is kept out of the share, as
+/// the history route decides it when the sweep can recognise pages.
+pub(crate) fn reading_mark(stored: Option<&str>) -> tsuburu_dialogue::ReadingMark {
+    if stored_settings(stored).read_indexing {
+        tsuburu_dialogue::ReadingMark::Read
+    } else {
+        tsuburu_dialogue::ReadingMark::Withheld
+    }
 }
 
 impl Default for GrinderSettings {
@@ -309,12 +325,7 @@ impl Grinder {
         ocr: Arc<dyn Ocr>,
         make_ocr: fn(tsuburu_ocr::OcrOptions) -> Option<Box<dyn Ocr>>,
     ) -> Self {
-        let settings: GrinderSettings = store
-            .setting(SETTINGS_KEY)
-            .ok()
-            .flatten()
-            .and_then(|json| serde_json::from_str(&json).ok())
-            .unwrap_or_default();
+        let settings = stored_settings(store.setting(SETTINGS_KEY).ok().flatten().as_deref());
         Self {
             fetcher,
             cfg,

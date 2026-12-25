@@ -1510,6 +1510,25 @@ impl Store {
         self.get(HISTORY, id)
     }
 
+    /// Every work the reading history names, in no particular order, a row
+    /// that does not parse included: it still says the work was read.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::History`] when the history file is unavailable.
+    pub fn history_ids(&self) -> Result<Vec<i32>, StoreError> {
+        let (db, file) = self.database_for(HISTORY)?;
+        file.run(|| {
+            let tx = db.begin_read().map_err(db_err)?;
+            let table = tx.open_table(HISTORY).map_err(db_err)?;
+            let mut ids = Vec::new();
+            for row in table.iter().map_err(db_err)? {
+                ids.push(row.map_err(db_err)?.0.value());
+            }
+            Ok(ids)
+        })
+    }
+
     /// 최근에 본 것부터.
     pub fn history(&self) -> Result<Vec<HistoryEntry>, StoreError> {
         let mut all: Vec<HistoryEntry> = self.list(HISTORY)?;
@@ -2371,6 +2390,22 @@ mod tests {
         }
         let ids: Vec<i32> = store.history().unwrap().iter().map(|h| h.summary.id).collect();
         assert_eq!(ids, vec![30, 20, 10]);
+    }
+
+    /// The boot's reconcile reads only the ids, a row that does not parse
+    /// included: it still says the work was read.
+    #[test]
+    fn history_ids_name_every_work_in_the_history() {
+        let (store, _dir) = store();
+        for id in [777_000_010, 777_000_020] {
+            store.record_progress(summary(id), 0).unwrap();
+        }
+        store.put(HISTORY, 777_000_030, &"not a history entry").unwrap();
+
+        let mut ids = store.history_ids().unwrap();
+        ids.sort_unstable();
+        assert_eq!(ids, [777_000_010, 777_000_020, 777_000_030]);
+        assert_eq!(store.history().unwrap().len(), 2);
     }
 
     #[test]
@@ -3331,6 +3366,7 @@ mod tests {
         assert_library_intact(&store);
         assert_history_unavailable(&store);
         assert!(store.history().unwrap_err().to_string().contains("newer version"));
+        assert!(store.history_ids().is_err(), "an unavailable history names no work");
     }
 
     /// Clearing has to reach a table the library still holds, or the next

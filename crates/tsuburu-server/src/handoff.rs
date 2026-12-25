@@ -93,12 +93,23 @@ pub fn hand_over(paths: &[PathBuf]) -> Result<(), ApiError> {
 /// the file manager, which a test must never do, so a test build keeps the
 /// paths here instead and the routes are tested up to the platform call.
 #[cfg(test)]
-pub(crate) static HANDED_OVER: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static HANDED_OVER: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
 pub fn hand_over(paths: &[PathBuf]) -> Result<(), ApiError> {
     HANDED_OVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend_from_slice(paths);
     Ok(())
+}
+
+/// Takes from [`HANDED_OVER`] the paths under `dir` and leaves the rest, so
+/// tests running at once, each in its own folder, never see each other's.
+#[cfg(test)]
+pub(crate) fn take_handed_over_under(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut all = HANDED_OVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (taken, rest): (Vec<PathBuf>, Vec<PathBuf>) =
+        all.drain(..).partition(|path| path.starts_with(dir));
+    *all = rest;
+    taken
 }
 
 /// A file name and nothing else.

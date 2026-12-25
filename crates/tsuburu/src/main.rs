@@ -158,8 +158,16 @@ async fn main() -> Result<()> {
 
         Command::ExportCorpus { dir, background_only } => {
             let path = tsuburu_store::data_dir()?.join(tsuburu_store::DIALOGUE_FILE);
-            let store = tsuburu_dialogue::DialogueStore::open(&path)
-                .map_err(|e| anyhow::anyhow!("{e} (is the server running? stop it first)"))?;
+            // With the reading history, so a corpus exported before this
+            // version first started still leaves out what was read earlier.
+            let library = tsuburu_store::Store::open_default()
+                .map_err(|e| eprintln!("the reading history is unavailable: {e}"))
+                .ok();
+            let recognition =
+                tsuburu_ocr::platform_ocr(tsuburu_ocr::OcrOptions::default()).is_some();
+            let store =
+                tsuburu_server::boot::open_dialogue_at(&path, library.as_ref(), recognition)
+                    .map_err(|e| anyhow::anyhow!("{e} (is the server running? stop it first)"))?;
             std::fs::create_dir_all(&dir)
                 .with_context(|| format!("could not make {}", dir.display()))?;
 

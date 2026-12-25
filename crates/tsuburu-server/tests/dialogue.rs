@@ -2561,6 +2561,43 @@ async fn restoring_a_backup_keeps_every_work_in_its_history_out_of_the_share() {
     }
 }
 
+/// With read indexing off nothing is listed under "Kept from reading", yet
+/// the list says how many works the reader opened are kept out, so "Delete
+/// all of it" is offered for the markers; it removes them and leaves the
+/// withheld work with sweep text.
+#[tokio::test]
+async fn the_kept_from_reading_list_counts_the_works_it_does_not_list() {
+    const SWEPT: i32 = 777_000_901;
+    const NO_RECORD: i32 = 777_000_902;
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store) = grinder_reading_as(&dir, false).await;
+    store.enqueue(&[SWEPT], Priority::Background).unwrap();
+    finish_sweeping(&store, SWEPT);
+    let app = reading_app(&dir, Arc::clone(&grinder));
+    let (_, before) = call(app.clone(), "GET", "/api/dialogue/stored", None).await;
+    assert_eq!((before["unlisted"].as_u64(), before["withheld"].as_u64()), (Some(0), Some(0)));
+
+    for id in [SWEPT, NO_RECORD] {
+        let (status, saved) =
+            call(app.clone(), "PUT", &format!("/api/history/{id}"), Some(reader_progress(0))).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+    }
+
+    let (status, listed) = call(app.clone(), "GET", "/api/dialogue/stored", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["total"], 0, "{listed}");
+    assert_eq!(listed["unlisted"], 1, "the marker: {listed}");
+    assert_eq!(listed["withheld"], 1, "the swept work: {listed}");
+
+    let (status, gone) = call(app.clone(), "DELETE", "/api/dialogue/stored", None).await;
+    assert_eq!(status, StatusCode::OK, "{gone}");
+    let (_, after) = call(app, "GET", "/api/dialogue/stored", None).await;
+    assert_eq!(after["unlisted"], 0, "{after}");
+    assert_eq!(after["withheld"], 1, "{after}");
+    assert!(store.job(NO_RECORD).unwrap().is_none());
+    assert!(store.job(SWEPT).unwrap().unwrap().is_withheld());
+}
+
 /// A work queued from history after the sweep finished it is the reader's,
 /// through the route the history import calls.
 #[tokio::test]

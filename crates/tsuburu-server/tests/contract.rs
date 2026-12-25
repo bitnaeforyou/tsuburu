@@ -307,6 +307,8 @@ async fn the_dialogue_index_answers_with_what_was_put_in_it() {
             }],
             "total": 1,
             "vectors": 0,
+            "unlisted": 0,
+            "withheld": 0,
         })
     );
 
