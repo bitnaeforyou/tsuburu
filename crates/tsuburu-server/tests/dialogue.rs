@@ -2135,25 +2135,38 @@ async fn two_swept_works(
     ids: [i32; 2],
     read_indexing: bool,
 ) -> (Arc<Grinder>, Arc<DialogueStore>) {
+    let (grinder, store) = grinder_reading_as(dir, read_indexing).await;
+    for id in ids {
+        store.enqueue(&[id], Priority::Background).unwrap();
+        finish_sweeping(&store, id);
+    }
+    (grinder, store)
+}
+
+async fn grinder_reading_as(
+    dir: &tempfile::TempDir,
+    read_indexing: bool,
+) -> (Arc<Grinder>, Arc<DialogueStore>) {
     let (grinder, store) = reading_grinder(dir);
     let settings = grinder.settings().await;
     grinder
         .update_settings(tsuburu_server::grinder::GrinderSettings { read_indexing, ..settings })
         .await
         .unwrap();
-    for id in ids {
-        store.enqueue(&[id], Priority::Background).unwrap();
-        assert_eq!(
-            store
-                .complete(
-                    id,
-                    &[tsuburu_dialogue::PageText { page: 0, lines: vec!["쓸어 둔 줄".into()] }]
-                )
-                .unwrap(),
-            tsuburu_dialogue::Recorded::Stored
-        );
-    }
     (grinder, store)
+}
+
+/// What the sweep stores once it has recognised a queued work.
+fn finish_sweeping(store: &DialogueStore, id: i32) {
+    assert_eq!(
+        store
+            .complete(
+                id,
+                &[tsuburu_dialogue::PageText { page: 0, lines: vec!["쓸어 둔 줄".into()] }]
+            )
+            .unwrap(),
+        tsuburu_dialogue::Recorded::Stored
+    );
 }
 
 /// The reader's page with a library to keep history in and the dialogue
@@ -2232,6 +2245,55 @@ async fn a_page_read_with_read_indexing_off_takes_a_swept_work_out_of_the_share_
     let (status, _) = call(app, "DELETE", "/api/dialogue/stored", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(store.text(READ).unwrap().unwrap().len(), 1, "deleting what was read kept it");
+}
+
+/// With read indexing off, a work the sweep has queued but not finished is
+/// taken out of the share when a page of it is read, and the sweep finishing
+/// it afterwards only fills in the text: it does not bring the work back.
+#[tokio::test]
+async fn a_work_read_with_read_indexing_off_stays_out_once_the_sweep_finishes_it() {
+    const READ: i32 = 777_000_209;
+    const SWEPT: i32 = 777_000_210;
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store) = grinder_reading_as(&dir, false).await;
+    store.enqueue(&[READ, SWEPT], Priority::Background).unwrap();
+    let app = reading_app(&dir, grinder);
+
+    let (status, saved) =
+        call(app.clone(), "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(store.job(READ).unwrap().unwrap().source.as_deref(), Some("unknown"));
+    finish_sweeping(&store, READ);
+    finish_sweeping(&store, SWEPT);
+
+    let job = store.job(READ).unwrap().unwrap();
+    assert!(!job.from_reading, "{job:?}");
+    assert_eq!(job.source.as_deref(), Some("unknown"), "{job:?}");
+    assert_eq!(background_only_share(&store), [SWEPT]);
+    assert!(kept_from_reading(app).await.is_empty());
+}
+
+/// The same with read indexing on: the read mark a page gave a queued work
+/// survives the sweep finishing it.
+#[tokio::test]
+async fn a_work_read_with_read_indexing_on_stays_read_once_the_sweep_finishes_it() {
+    const READ: i32 = 777_000_211;
+    const SWEPT: i32 = 777_000_212;
+    let dir = tempfile::tempdir().unwrap();
+    let (grinder, store) = grinder_reading_as(&dir, true).await;
+    store.enqueue(&[READ, SWEPT], Priority::Background).unwrap();
+    let app = reading_app(&dir, grinder);
+
+    let (status, saved) =
+        call(app.clone(), "PUT", &format!("/api/history/{READ}"), Some(reader_progress(0))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    finish_sweeping(&store, READ);
+    finish_sweeping(&store, SWEPT);
+
+    let job = store.job(READ).unwrap().unwrap();
+    assert!(job.from_reading, "{job:?}");
+    assert_eq!(background_only_share(&store), [SWEPT]);
+    assert_eq!(kept_from_reading(app).await, [i64::from(READ)]);
 }
 
 /// Without the library the progress is not kept, but the work still leaves

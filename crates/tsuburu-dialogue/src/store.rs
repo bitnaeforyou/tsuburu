@@ -389,6 +389,26 @@ impl FoundJob {
             Self::Record(job) => job.source.clone(),
         }
     }
+
+    /// The source a write that brings new text gives the record.
+    ///
+    /// [`UNKNOWN_SOURCE`] stays whatever the write says: it keeps out of
+    /// every share a work the reader read with read indexing off, or an
+    /// import whose mark was lost, and the sweep finishing the work must not
+    /// bring it back. Any other source is the writer's: a local pass over an
+    /// import is this machine's own text, which is how re-indexing knows it
+    /// is done.
+    fn withheld_source(&self, written: Option<&str>) -> Option<String> {
+        let held = match self {
+            Self::Missing => None,
+            Self::Unreadable { source } => source.as_deref(),
+            Self::Record(job) => job.source.as_deref(),
+        };
+        match held {
+            Some(UNKNOWN_SOURCE) => Some(UNKNOWN_SOURCE.to_string()),
+            _ => written.map(str::to_string),
+        }
+    }
 }
 
 /// The source a record that will not parse as a [`JobRecord`] still names.
@@ -1016,20 +1036,20 @@ impl DialogueStore {
         })
     }
 
-    /// Takes a work the sweep finished out of every share without marking it
-    /// read, and says whether that changed anything.
+    /// Takes a work the sweep queued or finished out of every share without
+    /// marking it read, and says whether that changed anything.
     ///
     /// For a reader who turned read indexing off and so asked for no trace of
     /// what they read: a read mark would list the work as kept from reading.
     /// Its source becomes [`UNKNOWN_SOURCE`], which no share passes on as
-    /// this machine's and "Delete all of it" leaves alone. Only a record the
-    /// sweep finished changes: one the reader chose, read, or that came from
-    /// an import is already out of the background-only share, and the sweep
-    /// finishing a queued one would write its own source over this.
+    /// this machine's, "Delete all of it" leaves alone, and the sweep
+    /// finishing the work keeps. Only the sweep's own records change: one the
+    /// reader chose, read, or that came from an import is already out of the
+    /// background-only share. A work with no record has nothing that could
+    /// be shared, and none is made for it.
     pub fn mark_source_unknown(&self, id: i32) -> Result<bool, DialogueError> {
         self.amend_record(id, |job| {
-            let swept = job.status == Status::Done && job.priority == Priority::Background;
-            if job.from_reading || job.source.is_some() || !swept {
+            if job.from_reading || job.source.is_some() || job.priority != Priority::Background {
                 return false;
             }
             job.source = Some(UNKNOWN_SOURCE.to_string());
@@ -1162,7 +1182,7 @@ impl DialogueStore {
             // With no new text, what stays is the old text, and the record
             // keeps saying where it came from and how much of it there is.
             let (source, pages, lines) = match &text {
-                Some(new) => (source.map(str::to_string), new.pages, new.lines),
+                Some(new) => (previous.withheld_source(source), new.pages, new.lines),
                 None => {
                     let has_text = texts.get(id).map_err(db_err)?.is_some();
                     let (pages, lines) =
@@ -1247,7 +1267,10 @@ impl DialogueStore {
         for row in jobs.iter().map_err(db_err)? {
             let (key, value) = row.map_err(db_err)?;
             let Some(job) = parsed_job(value.value()) else { continue };
-            if job.status == Status::Done && job.source.is_none() {
+            // A work kept out as unknown keeps that source through a local
+            // pass, so it counts as redone once it is done.
+            let local = matches!(job.source.as_deref(), None | Some(UNKNOWN_SOURCE));
+            if job.status == Status::Done && local {
                 out.insert(key.value());
             }
         }
@@ -2233,10 +2256,45 @@ mod tests {
         assert!(!store.mark_source_unknown(9).unwrap(), "no record, nothing to change");
         store.enqueue(&[5], Priority::Hunt).unwrap();
         assert!(!store.mark_source_unknown(5).unwrap(), "the reader's choice stays theirs");
-        store.enqueue(&[6], Priority::Background).unwrap();
-        assert!(!store.mark_source_unknown(6).unwrap(), "only what the sweep finished");
         assert!(store.mark_read(1).unwrap());
         assert!(!store.mark_source_unknown(1).unwrap(), "a read work stays read");
+    }
+
+    /// A work taken out before the sweep finished it stays out: finishing,
+    /// failing or importing it only fills in what it lacks.
+    #[test]
+    fn a_queued_work_taken_out_unmarked_stays_out_whatever_writes_it_next() {
+        let (store, _dir) = store();
+        sweep(&store, 1, &[page(0, "배경 색인")]).unwrap();
+        store.enqueue(&[6, 7, 8], Priority::Background).unwrap();
+        for id in [6, 7, 8] {
+            assert!(store.mark_source_unknown(id).unwrap(), "{id}");
+        }
+
+        assert_eq!(store.complete(6, &[page(0, "나중에 쓸었다")]).unwrap(), Recorded::Stored);
+        assert_eq!(store.fail(7, "could not fetch").unwrap(), Recorded::Stored);
+        store.import_works(vec![(8, pages(&[&["남의 코퍼스"]]))], "corpus", 10, |_| {}).unwrap();
+
+        for id in [6, 7, 8] {
+            let job = store.job(id).unwrap().unwrap();
+            assert_eq!(job.source.as_deref(), Some(UNKNOWN_SOURCE), "{job:?}");
+            assert!(!job.from_reading, "{job:?}");
+        }
+        assert_eq!(shared_ids(&store), [1]);
+        assert!(store.stored(true, usize::MAX).unwrap().is_empty());
+    }
+
+    /// Re-indexing imports goes over what this machine did not recognise
+    /// itself. A work the sweep finished and the reader then read with read
+    /// indexing off was recognised here, so it is not recognised again on
+    /// every refill.
+    #[test]
+    fn a_swept_work_taken_out_unmarked_counts_as_indexed_here() {
+        let (store, _dir) = store();
+        sweep(&store, 7, &[page(0, "배경 색인")]).unwrap();
+        assert!(store.mark_source_unknown(7).unwrap());
+
+        assert!(store.locally_indexed_ids().unwrap().contains(&7));
     }
 
     #[test]
