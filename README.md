@@ -694,9 +694,10 @@ any time) or [import a corpus](#requirements).
 <a id="faq-share"></a>
 
 **What does a background-only share leave out?** The Settings export passes on
-either what this machine recognised, apart from works you opened with "Read
-the pages I look at" off, or only what the background sweep read; the
-background-only one leaves out every work you chose or read. Comparing two
+either what this machine recognised, apart from works the background sweep or
+an import brought in that you opened with "Read the pages I look at" off or on
+a device that cannot recognise pages, or only what the background sweep read;
+the background-only one leaves out every work you chose or read. Comparing two
 background-only shares made at different times can show which works were
 withheld in between.
 
