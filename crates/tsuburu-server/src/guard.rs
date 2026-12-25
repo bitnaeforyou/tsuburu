@@ -112,6 +112,33 @@ fn is_name_char(c: char) -> bool {
 
 /// Why no `Host` would ever equal `name`, the port-less `entry`, if so.
 fn why_never_matched(entry: &str, name: &str) -> Option<NeverMatched> {
+    if let Some(fault) = fault_before_the_colon(entry, name) {
+        return Some(fault);
+    }
+    let bare = entry.trim_end_matches(':');
+    if bare.len() == entry.len() {
+        return fault_in_the_name(name);
+    }
+    // The colon is named only when it is the one fault: removing it from
+    // `http://tsuburu.lan:` would still leave an entry that never matches.
+    // An address ends in at most two colons (`fe80::`), so of the shorter
+    // forms only those can be one; the rest are not tried, however many
+    // colons the operator typed.
+    for kept in [2, 1, 0] {
+        let Some(form) = entry.get(..bare.len() + kept).filter(|form| form.len() < entry.len())
+        else {
+            continue;
+        };
+        if let Some(fault) = fault_before_the_colon(form, &host_of(form).to_ascii_lowercase()) {
+            return Some(fault);
+        }
+    }
+    let name = host_of(bare).to_ascii_lowercase();
+    Some(fault_in_the_name(&name).unwrap_or(NeverMatched::EmptyPort))
+}
+
+/// What makes `entry` never match whatever follows it.
+fn fault_before_the_colon(entry: &str, name: &str) -> Option<NeverMatched> {
     // `fe80::1` loses its last group to port stripping, so it is tried whole.
     if entry.parse::<std::net::IpAddr>().is_ok() || name.parse::<std::net::IpAddr>().is_ok() {
         return Some(NeverMatched::IpAddress);
@@ -119,12 +146,12 @@ fn why_never_matched(entry: &str, name: &str) -> Option<NeverMatched> {
     if entry.starts_with('[') {
         return Some(NeverMatched::NotAName);
     }
-    // The colon is named only when it is the one fault: removing it from
-    // `http://tsuburu.lan:` would still leave an entry that never matches.
-    if let Some(before) = entry.strip_suffix(':') {
-        let name = host_of(before).to_ascii_lowercase();
-        return Some(why_never_matched(before, &name).unwrap_or(NeverMatched::EmptyPort));
-    }
+    None
+}
+
+/// What keeps the host name of an entry with no trailing colon from ever
+/// matching.
+fn fault_in_the_name(name: &str) -> Option<NeverMatched> {
     if name.is_empty() || !name.chars().all(is_name_char) {
         return Some(NeverMatched::NotAName);
     }
@@ -298,28 +325,27 @@ fn host_refusal(admission: &Admission, host: &str) -> Option<String> {
         Reach::Network if is_unspecified(host) => Some(open_instead_of_unspecified(host)),
         Reach::Network if is_address_or_localhost(host) => None,
         Reach::Network if admission.allowed_hosts.admits(host) => None,
-        Reach::Network if host.parse::<std::net::Ipv6Addr>().is_ok() => {
-            Some(unbracketed_ipv6_refusal(host))
-        }
-        Reach::Network => Some(match shown_name(host) {
-            Some(name) => format!("refused the name {name}: {NAME_NOT_ALLOWED}"),
-            None => NAME_NOT_ALLOWED.to_string(),
+        Reach::Network => Some(match host.parse::<std::net::Ipv6Addr>() {
+            Ok(ip) => unbracketed_ipv6_refusal(host, ip),
+            Err(_) => match shown_name(host) {
+                Some(name) => format!("refused the name {name}: {NAME_NOT_ALLOWED}"),
+                None => NAME_NOT_ALLOWED.to_string(),
+            },
         }),
     }
 }
 
 /// The refusal for an IPv6 address written without brackets, which is no
-/// address in a `Host` and no name either. `host` parsed as one, so it is
+/// address in a `Host` and no name either. `host` parsed as `ip`, so it is
 /// printable and short enough to show whole.
-fn unbracketed_ipv6_refusal(host: &str) -> String {
+fn unbracketed_ipv6_refusal(host: &str, ip: std::net::Ipv6Addr) -> String {
     let refusal = format!(
         "refused {host}: an IPv6 address in a Host is read only in brackets, such as [::1]:8420"
     );
-    match host.parse::<std::net::Ipv6Addr>() {
-        Ok(ip) if ip.to_canonical().is_unspecified() => {
-            format!("{refusal}; {}", open_instead_of_unspecified(""))
-        }
-        _ => refusal,
+    if ip.to_canonical().is_unspecified() {
+        format!("{refusal}; {}", open_instead_of_unspecified(""))
+    } else {
+        refusal
     }
 }
 
@@ -810,6 +836,17 @@ mod tests {
             assert!(text.contains(said), "{entry}: {text}");
             assert!(!text.contains("no port after it"), "{entry}: {text}");
         }
+    }
+
+    /// The entry comes from the operator, who may type any number of
+    /// colons; a long run is judged in one pass, not one call per colon.
+    #[test]
+    fn an_entry_ending_in_a_long_run_of_colons_is_judged_without_running_out_of_stack() {
+        let entry = format!("tsuburu.lan{}", ":".repeat(1_000_000));
+        let text = AllowedHosts::parse([entry.as_str()]).unwrap_err().to_string();
+        assert!(text.contains("no port after it"), "{}", &text[..80]);
+        let text = AllowedHosts::parse(["fe80:::"]).unwrap_err().to_string();
+        assert!(text.contains("is an IP address"), "{text}");
     }
 
     /// `.tsuburu.lan` is how other tools say "and its subdomains"; here no
