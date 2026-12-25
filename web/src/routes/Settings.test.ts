@@ -1538,7 +1538,8 @@ describe('shard files tsuburu did not export', () => {
     expect(screen.getByRole('link', { name: 'b.tsd' })).toBeInTheDocument()
   })
 
-  const shareHeading = () => document.querySelector('h2#share-heading') as HTMLElement
+  const shareHeading = () =>
+    [...document.querySelectorAll('h2')].find((heading) => heading.textContent === t('dialogue.share')) as HTMLElement
 
   test('removing every old file takes focus to the heading and says how many went', async () => {
     oldFiles.names = [...OLD]
@@ -1597,7 +1598,7 @@ describe('shard files tsuburu did not export', () => {
     expect(removingOld).not.toHaveBeenCalled()
   })
 
-  test('a count that finds none by the time it is asked takes focus to the heading', async () => {
+  test('a count that finds none by the time it is asked takes focus to the heading and says so', async () => {
     oldFiles.names = [...OLD]
     const screen = render(Settings)
     await settle()
@@ -1607,6 +1608,7 @@ describe('shard files tsuburu did not export', () => {
 
     expect(screen.queryByRole('button', removeButton(2))).toBeNull()
     expect(document.activeElement).toBe(shareHeading())
+    expect(screen.getByText(t('dialogue.noOldLeft'))).toHaveAttribute('role', 'status')
   })
 
   test('on a phone the lines about exported and old files name no folder', async () => {

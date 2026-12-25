@@ -278,7 +278,14 @@ export function recordProgress(
   page: number,
   summary: Omit<Summary, 'id'>,
 ): Promise<HistoryEntry> {
-  return send('PUT', `/api/history/${id}`, { page, ...summary })
+  // Kept alive because the page sends it once more as it goes away, and a
+  // request without it is cancelled with the page.
+  return request(`/api/history/${id}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ page, ...summary }),
+    keepalive: true,
+  })
 }
 
 export function clearHistory(): Promise<{ removed: boolean }> {

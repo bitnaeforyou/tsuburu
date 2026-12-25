@@ -515,5 +515,6 @@ export const ja: Messages = {
   'dialogue.removeOldYes': 'はい、消します',
   'dialogue.removedOld': '古い書き出しファイルを{n}件消しました。',
   'dialogue.removedOld.one': '古い書き出しファイルを{n}件消しました。',
+  'dialogue.noOldLeft': '古い書き出しファイルはもう残っていません。',
   'dialogue.importShards': '.tsd ファイルを取り込む',
 }

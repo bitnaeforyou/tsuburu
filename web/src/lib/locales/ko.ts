@@ -515,5 +515,6 @@ export const ko: Messages = {
   'dialogue.removeOldYes': '네, 지웁니다',
   'dialogue.removedOld': '예전 내보내기 파일 {n}개를 지웠습니다.',
   'dialogue.removedOld.one': '예전 내보내기 파일 {n}개를 지웠습니다.',
+  'dialogue.noOldLeft': '남은 예전 내보내기 파일이 없습니다.',
   'dialogue.importShards': '.tsd 파일 가져오기',
 }

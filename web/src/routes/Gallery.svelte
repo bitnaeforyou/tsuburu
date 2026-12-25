@@ -1,6 +1,7 @@
 <script lang="ts">
   import * as api from '../lib/api'
   import { keptThisVisit } from '../lib/kept'
+  import { settling } from '../lib/settle'
   import { untrack } from 'svelte'
   import { contentTag, i18n, kindName, languageName, t, number } from '../lib/i18n.svelte'
   import ErrorNote from '../lib/ErrorNote.svelte'
@@ -257,17 +258,36 @@
   }
 
   // 진행 상황 저장. 페이지를 넘길 때마다 쓰지 않고 잠잠해지면 한 번 쓴다.
+  //
+  // The same request is what tells the server the work was read, so it keeps
+  // it out of what the reader shares. It goes also when the library could
+  // not be opened, and at once when the reader leaves reading or the page
+  // before the quiet second is up: a quick look must not go unsaid.
+  const saving = settling(SAVE_DELAY)
+
   $effect(() => {
     const page = current
-    if (!gallery || !reading || library.unavailable) return
-    const timer = setTimeout(() => {
-      const pages = gallery?.pages.length ?? 0
+    if (!gallery || !reading) return
+    const work = id
+    const pages = gallery.pages.length
+    const about = summary()
+    saving.later(() => {
       void api
-        .recordProgress(id, page, summary())
-        .then(() => readSoFar.note(id, page, pages))
+        .recordProgress(work, page, about)
+        .then(() => readSoFar.note(work, page, pages))
         .catch(() => {})
-    }, SAVE_DELAY)
-    return () => clearTimeout(timer)
+    })
+  })
+
+  $effect(() => {
+    if (!reading) return
+    void id
+    const leave = () => saving.now()
+    addEventListener('pagehide', leave)
+    return () => {
+      removeEventListener('pagehide', leave)
+      leave()
+    }
   })
 
   // 갤러리 URL로 바로 들어오면 돌아갈 히스토리가 없다. 그럴 때는 마지막

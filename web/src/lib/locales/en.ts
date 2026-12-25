@@ -517,5 +517,6 @@ export const en = {
   'dialogue.removeOldYes': 'Yes, remove',
   'dialogue.removedOld': 'Removed {n} old export files.',
   'dialogue.removedOld.one': 'Removed {n} old export file.',
+  'dialogue.noOldLeft': 'No old export files are left.',
   'dialogue.importShards': 'Import .tsd files',
 } as const

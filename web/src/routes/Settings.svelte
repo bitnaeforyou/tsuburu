@@ -413,7 +413,9 @@
     oldShards = counted
     confirmedOld = counted
     if (counted.length === 0) {
-      // The button that asked is gone with the line it sat beside.
+      // The button that asked is gone with the line it sat beside, so focus
+      // moves on and the status says why it went.
+      oldOutcome = t('dialogue.noOldLeft')
       await tick()
       shareHeading?.focus()
       return
@@ -1245,7 +1247,7 @@
 
     <section class="panel">
       <div class="exchange">
-        <h2 id="share-heading" bind:this={shareHeading} tabindex="-1">{t('dialogue.share')}</h2>
+        <h2 bind:this={shareHeading} tabindex="-1">{t('dialogue.share')}</h2>
         <p class="muted small">{t('dialogue.shareNote')}</p>
         <div class="row">
           <label class="check">
@@ -1271,7 +1273,7 @@
             {#if removingOld}
               <!-- A group named by the question, so the answer that takes
                    focus is announced with what it answers. -->
-              <span class="confirm" role="group" aria-labelledby="remove-old-question">
+              <span class="forget-confirm" role="group" aria-labelledby="remove-old-question">
                 <span class="muted small" id="remove-old-question">
                   {t('dialogue.removeOldConfirm', { n: number(confirmedOld.length) })}
                 </span>
@@ -1566,7 +1568,7 @@
      border and the fill rather than `opacity`, so the focus ring the busy
      retry or Cancel holds keeps its full contrast. It takes no hover or
      press look, from a pointer or from Space held down; the keyboard path is
-     stopped in `retryCache()` and `cancelForgetAll()`. */
+     stopped in `retryCache()`, `cancelForgetAll()` and `cancelRemoveOld()`. */
   .forget-confirm [aria-disabled='true'],
   .retry[aria-disabled='true'] {
     color: color-mix(in srgb, currentColor 50%, transparent);
@@ -1584,30 +1586,6 @@
     }
   }
   .forget-confirm {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.75rem;
-    align-items: center;
-  }
-
-  /* Cancel while the removal runs: dimmed through the label, the border and
-     the fill, so the focus ring it holds keeps its full contrast; the
-     keyboard path is stopped in `cancelRemoveOld()`. */
-  .confirm [aria-disabled='true'] {
-    color: color-mix(in srgb, currentColor 50%, transparent);
-    border-color: color-mix(in srgb, var(--edge) 50%, transparent);
-    background-color: color-mix(in srgb, var(--surface) 50%, transparent);
-    pointer-events: none;
-    scale: none;
-  }
-  /* Forced colours replace the mixed colours above with system ones. */
-  @media (forced-colors: active) {
-    .confirm [aria-disabled='true'] {
-      color: GrayText;
-      border-color: GrayText;
-    }
-  }
-  .confirm {
     display: flex;
     flex-wrap: wrap;
     gap: 0.75rem;
