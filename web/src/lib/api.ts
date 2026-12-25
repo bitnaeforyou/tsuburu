@@ -491,9 +491,11 @@ export function huntDialogue(body: {
 // --- shard exchange ---
 
 export type ShardFile = { name: string; bytes: number; galleries: number }
-/// `withdrawn` counts files an earlier export wrote that are no longer
-/// offered, because a work in them has become the reader's since.
-export type ShardListing = { directory: string; files: ShardFile[]; withdrawn: number }
+/// `removed` counts files an earlier export wrote that were removed since the
+/// last export, because a work in them has become the reader's since;
+/// `withdrawn` counts such files that could not be removed and are no longer
+/// offered.
+export type ShardListing = { directory: string; files: ShardFile[]; removed: number; withdrawn: number }
 export type ImportSummary = { galleries: number; added: number; skipped: number }
 
 export function exportShards(backgroundOnly: boolean): Promise<ShardListing> {

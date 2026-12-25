@@ -72,6 +72,7 @@
   // Earlier export files no longer offered because a work in them became the
   // reader's since; the delete still removes them, and the next export too.
   let withdrawnExports = $state(0)
+  let removedExports = $state(0)
   // Exported files the delete would still remove, so it is offered even once
   // nothing read is kept, and can be tried again after a removal failed.
   const exportFilesLeft = $derived((shards?.files.length ?? 0) + withdrawnExports)
@@ -360,6 +361,8 @@
       cacheError = cause
     } finally {
       await loadCache()
+      // The delete removes the export files that held the work.
+      void reloadShards()
       cacheBusy = false
     }
   }
@@ -503,14 +506,23 @@
   async function reloadShards() {
     try {
       const listing = await api.storedShards()
-      shards = listing.files.length ? listing : null
-      withdrawnExports = listing.withdrawn ?? 0
+      // The list does not say how many works a file holds; the export's own
+      // answer did, and a file still listed holds the same.
+      const counted = new Map((shards?.files ?? []).map((file) => [file.name, file.galleries]))
+      const files = listing.files.map((file) => ({ ...file, galleries: counted.get(file.name) ?? file.galleries }))
+      shards = files.length ? { ...listing, files } : null
+      countWithdrawn(listing)
     } catch {
       // A folder that cannot be read offers no file, rather than names that
       // may be gone.
       shards = null
       withdrawnExports = 0
     }
+  }
+
+  function countWithdrawn(listing: api.ShardListing) {
+    withdrawnExports = listing.withdrawn ?? 0
+    removedExports = listing.removed ?? 0
   }
 
   async function savePack() {
@@ -623,6 +635,7 @@
       shards = await api.exportShards(backgroundOnly)
       // An export replaces every earlier file, withdrawn ones included.
       withdrawnExports = 0
+      removedExports = 0
       // The directory is only worth naming where the reader can open it. On
       // a phone it is inside the app, reachable by nothing on the device.
       exchangeResult =
@@ -655,6 +668,8 @@
       await api.handOverShards(names)
     } catch (cause) {
       handoffFailure = { cause, names }
+      // A file may have been withdrawn and removed since the list was drawn.
+      void reloadShards()
     }
   }
 
@@ -673,7 +688,7 @@
       .storedShards()
       .then((listing) => {
         if (!shards && listing.files.length) shards = listing
-        withdrawnExports = listing.withdrawn ?? 0
+        countWithdrawn(listing)
       })
       .catch(() => {})
     void reloadOldShards()
@@ -1320,6 +1335,9 @@
         <p class="muted small">
           {t(handoff === 'share' ? 'dialogue.exportReplacesHere' : 'dialogue.exportReplaces')}
         </p>
+        {#if removedExports > 0}
+          <p class="muted small">{t('dialogue.removedExports', { n: number(removedExports) })}</p>
+        {/if}
         {#if withdrawnExports > 0}
           <p class="muted small">{t('dialogue.withdrawnExports', { n: number(withdrawnExports) })}</p>
         {/if}
@@ -1392,7 +1410,10 @@
                 {#if handoff === 'share'}
                   <span>{file.name}</span>
                 {:else}
-                  <a href={api.shardUrl(file.name)} download={file.name}>{file.name}</a>
+                  <!-- The download is refused for a file withdrawn since the
+                       list was drawn, which the page cannot see; the list
+                       read again says so. -->
+                  <a href={api.shardUrl(file.name)} download={file.name} onclick={() => void reloadShards()}>{file.name}</a>
                 {/if}
                 <span class="muted small">
                   {formatBytes(file.bytes)}{file.galleries
