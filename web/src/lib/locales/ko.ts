@@ -433,6 +433,7 @@ export const ko: Messages = {
   'dialogue.forget': '지우기',
   'dialogue.forgetConfirm': '여기 담긴 {works}편({size})을 전부 지울까요? 이전 버전이 이 기기에서 읽어 둔 대사가 있다면 함께 지워집니다.',
   'dialogue.forgetConfirm.one': '여기 담긴 {works}편({size})을 전부 지울까요? 이전 버전이 이 기기에서 읽어 둔 대사가 있다면 함께 지워집니다.',
+  'dialogue.forgetYes': '네, 지웁니다',
   'dialogue.reindexImported': '가져온 작품도 다시 읽기',
   'dialogue.downloadCap': '다운로드 상한',
   'dialogue.mode': '찾는 방식',

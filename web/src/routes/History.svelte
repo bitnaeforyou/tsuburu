@@ -171,12 +171,17 @@
     gap: 0.5rem;
     align-items: center;
   }
-  /* Looks like the app's `button:disabled`, and takes no hover or press
-     look from the app's `button:not(:disabled)` rules either; the keyboard
-     path is stopped in `clear()` and `cancel()`. */
+  /* Dimmed like the app's `button:disabled`, but through the label, the
+     border and the fill rather than `opacity`, so the focus ring Cancel
+     holds while the clear runs keeps its full contrast. It takes no hover or
+     press look, from a pointer or from Space held down; the keyboard path is
+     stopped in `clear()` and `cancel()`. */
   .choices [aria-disabled='true'] {
-    opacity: 0.5;
+    color: color-mix(in srgb, currentColor 50%, transparent);
+    border-color: color-mix(in srgb, var(--edge) 50%, transparent);
+    background-color: color-mix(in srgb, var(--surface) 50%, transparent);
     pointer-events: none;
+    scale: none;
   }
   main {
     max-width: var(--page);

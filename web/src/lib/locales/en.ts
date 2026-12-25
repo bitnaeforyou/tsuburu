@@ -434,6 +434,7 @@ export const en = {
   'dialogue.forget': 'Delete',
   'dialogue.forgetConfirm': 'Delete all {works} works kept here ({size})? This includes any text an earlier version recognised on this device.',
   'dialogue.forgetConfirm.one': 'Delete the {works} work kept here ({size})? This includes any text an earlier version recognised on this device.',
+  'dialogue.forgetYes': 'Yes, delete',
   'dialogue.reindexImported': 'Re-read imported galleries',
   'dialogue.downloadCap': 'Download cap',
   'dialogue.mode': 'How to match',

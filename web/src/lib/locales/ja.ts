@@ -433,6 +433,7 @@ export const ja: Messages = {
   'dialogue.forget': '消す',
   'dialogue.forgetConfirm': 'ここにある{works}件（{size}）をすべて消しますか？以前のバージョンがこの端末で読み取ったセリフがあれば、それも消えます。',
   'dialogue.forgetConfirm.one': 'ここにある{works}件（{size}）をすべて消しますか？以前のバージョンがこの端末で読み取ったセリフがあれば、それも消えます。',
+  'dialogue.forgetYes': 'はい、消します',
   'dialogue.reindexImported': '取り込んだ作品も読み直す',
   'dialogue.downloadCap': 'ダウンロード上限',
   'dialogue.mode': '照合の仕方',

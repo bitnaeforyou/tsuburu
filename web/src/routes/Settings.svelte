@@ -51,7 +51,12 @@
   let cacheHeading = $state<HTMLElement | null>(null)
   // Each read of the list takes a number; only the latest may draw its answer.
   let cacheReads = 0
+  // Counts the list reads that failed, so a failure that repeats the same
+  // sentence is drawn anew and spoken again.
+  let cacheListFailures = $state(0)
   let forgetting = $state(false)
+  let forgetAllButton = $state<HTMLButtonElement | null>(null)
+  let forgetCancelButton = $state<HTMLButtonElement | null>(null)
   let pack = $state<api.EmbedderSettings | null>(null)
   let packCheck = $state<api.PackCheck | null>(null)
   let packBusy = $state(false)
@@ -227,17 +232,21 @@
   // A list that could not be read keeps what it showed: the fault that
   // refused a delete usually refuses the read too, and an empty list would
   // say the read text is gone while all of it is kept.
-  async function loadCache() {
+  // Answers whether this read was the latest, so its answer is on screen.
+  async function loadCache(): Promise<boolean> {
     const read = ++cacheReads
     cacheLoading = true
     try {
       const answer = await api.stored(true, 24)
-      if (read !== cacheReads) return
+      if (read !== cacheReads) return false
       cache = answer
       cacheListError = null
+      return true
     } catch (cause) {
-      if (read !== cacheReads) return
+      if (read !== cacheReads) return false
       cacheListError = cause
+      cacheListFailures += 1
+      return true
     } finally {
       if (read === cacheReads) cacheLoading = false
     }
@@ -246,14 +255,38 @@
   // `aria-disabled` rather than `disabled`: disabling the focused button
   // would drop keyboard focus to the page body while the read is in flight.
   // A read that succeeds removes the button, so focus goes to the list's
-  // heading instead, unless the reader has already moved it elsewhere.
-  async function retryCache() {
+  // heading instead. Only when the button held focus at the press: WebKit
+  // does not focus a tapped button, and moving focus for a pointer press
+  // would scroll the page up past the list. Not when the reader has moved
+  // focus since, nor when a later read took this one's place.
+  async function retryCache(event: MouseEvent) {
     if (cacheLoading) return
-    await loadCache()
-    if (cacheListError) return
+    const hadFocus = document.activeElement === event.currentTarget
+    const drawn = await loadCache()
+    if (!hadFocus || !drawn || cacheListError) return
     await tick()
     if (document.activeElement && document.activeElement !== document.body) return
     cacheHeading?.focus()
+  }
+
+  // The question takes the place of the button that asked it, so focus
+  // would fall to the page; it goes to the safe answer instead.
+  async function askForgetAll() {
+    forgetting = true
+    await tick()
+    forgetCancelButton?.focus()
+  }
+
+  async function cancelForgetAll() {
+    forgetting = false
+    await tick()
+    forgetAllButton?.focus()
+  }
+
+  function onForgetConfirmKey(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    void cancelForgetAll()
   }
 
   // What a delete took leaves the list at once, so a list that then cannot be
@@ -298,7 +331,17 @@
     } finally {
       await loadCache()
       cacheBusy = false
+      await settleForgetAll()
     }
+  }
+
+  // The pressed answer was disabled while it ran and the row it sat in may
+  // be gone, so focus may have fallen to the page: back to the question if
+  // it still stands, else to what is left of the list.
+  async function settleForgetAll() {
+    await tick()
+    if (document.activeElement && document.activeElement !== document.body) return
+    ;(forgetCancelButton ?? forgetAllButton ?? cacheHeading)?.focus()
   }
 
   async function savePack() {
@@ -980,12 +1023,14 @@
                   size: formatBytes(cache.bytes),
                 })}
               </span>
-              <button onclick={forgetEverything} disabled={cacheBusy}>
-                {t('history.confirmYes')}
+              <button onclick={forgetEverything} onkeydown={onForgetConfirmKey} disabled={cacheBusy}>
+                {t('dialogue.forgetYes')}
               </button>
-              <button onclick={() => (forgetting = false)}>{t('common.cancel')}</button>
+              <button bind:this={forgetCancelButton} onclick={cancelForgetAll} onkeydown={onForgetConfirmKey}>
+                {t('common.cancel')}
+              </button>
             {:else}
-              <button onclick={() => (forgetting = true)} disabled={cacheBusy}>
+              <button bind:this={forgetAllButton} onclick={askForgetAll} disabled={cacheBusy}>
                 {t('dialogue.forgetAll')}
               </button>
             {/if}
@@ -1012,19 +1057,24 @@
           {@render failure('cache-failure', cacheError, explainRefusal(cacheError, 'settings.failed.forget'))}
         {/if}
         {#if cacheListError}
-          {@render failure(
-            'cache-list-failure',
-            cacheListError,
-            explainRefusal(cacheListError, 'settings.failed.cacheList'),
-          )}
+          {#key cacheListFailures}
+            {@render failure(
+              'cache-list-failure',
+              cacheListError,
+              explainRefusal(cacheListError, 'settings.failed.cacheList'),
+            )}
+          {/key}
           <button
             class="retry"
             onclick={retryCache}
-            aria-disabled={cacheLoading}
+            aria-disabled={cacheLoading || undefined}
             aria-describedby="cache-list-failure"
           >
             {t('common.retry')}
           </button>
+          <!-- In the page before the read starts, so the busy line is spoken;
+               on screen the dimmed retry says it. -->
+          <p class="sr-only" role="status">{cacheLoading ? t('dialogue.cacheLoading') : ''}</p>
         {/if}
       </div>
 
@@ -1304,12 +1354,16 @@
     border-color: transparent;
   }
 
-  /* Looks like the app's `button:disabled`, and takes no hover or press
-     look from the app's `button:not(:disabled)` rules either; the keyboard
-     path is stopped in `retryCache()`. */
+  /* Dimmed like the app's `button:disabled`, but through the label, the
+     border and the fill rather than `opacity`, so the focus ring the busy
+     retry holds keeps its full contrast. It takes no hover or press look, from a pointer or
+     from Space held down; the keyboard path is stopped in `retryCache()`. */
   .retry[aria-disabled='true'] {
-    opacity: 0.5;
+    color: color-mix(in srgb, currentColor 50%, transparent);
+    border-color: color-mix(in srgb, var(--edge) 50%, transparent);
+    background-color: color-mix(in srgb, var(--surface) 50%, transparent);
     pointer-events: none;
+    scale: none;
   }
 
   .kept {

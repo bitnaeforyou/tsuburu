@@ -134,6 +134,7 @@ async function settle() {
   }
 }
 
+
 async function add(draft: string, label = t('home.add')) {
   const screen = render(Settings)
   await settle()
@@ -784,7 +785,7 @@ describe('deleting what reading kept', () => {
       await settle()
       const asked = listing.mock.calls.length
       await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
-      await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
       await settle()
       expect(forgettingRead).toHaveBeenCalled()
       // Deleting goes one work at a time, so some may be gone already.
@@ -808,7 +809,7 @@ describe('deleting what reading kept', () => {
       await settle()
       kept.refusal = new ApiError('storage', 'disk full', 'index_storage')
       await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
-      await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
       await settle()
       expect(screen.getByRole('button', { name: t('dialogue.forget') })).toBeInTheDocument()
       expect(screen.queryByText(t('dialogue.cacheEmpty'))).toBeNull()
@@ -879,7 +880,7 @@ describe('deleting what reading kept', () => {
       await settle()
       kept.refusal = new Error('Failed to fetch')
       await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
-      await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
       await settle()
       expect(forgettingRead).toHaveBeenCalled()
       expect(screen.queryByRole('button', { name: t('dialogue.forget') })).toBeNull()
@@ -927,6 +928,62 @@ describe('deleting what reading kept', () => {
     }
   })
 
+  test('the delete confirmation takes focus to Cancel, and Escape takes it back', async () => {
+    kept.works = works as never
+    try {
+      const screen = render(Settings)
+      await settle()
+      const ask = screen.getByRole('button', { name: t('dialogue.forgetAll') })
+      ask.focus()
+      await fireEvent.click(ask)
+      await settle()
+      expect(ask, 'the question takes the place of the button').not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: t('dialogue.forgetYes') })).toBeInTheDocument()
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: t('common.cancel') }))
+
+      await fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      await settle()
+      expect(screen.queryByRole('button', { name: t('dialogue.forgetYes') })).toBeNull()
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+    } finally {
+      kept.works = null
+    }
+  })
+
+  test('Cancel on the delete confirmation goes back to the button that asked', async () => {
+    kept.works = works as never
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('common.cancel') }))
+      await settle()
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+    } finally {
+      kept.works = null
+    }
+  })
+
+  test('deleting everything leaves focus on the list heading', async () => {
+    kept.works = works as never
+    forgettingRead.mockClear()
+    forgettingRead.mockResolvedValueOnce(undefined)
+    try {
+      const screen = render(Settings)
+      await settle()
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
+      await settle()
+      kept.works = { items: [], total: 0, bytes: 0, vectors: 0 } as never
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
+      await settle()
+      expect(screen.getByText(t('dialogue.cacheEmpty'))).toBeInTheDocument()
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: t('dialogue.cache') }))
+    } finally {
+      kept.works = null
+    }
+  })
+
   test('a refusal in Japanese runs its two sentences together', async () => {
     i18n.set('ja')
     kept.works = works as never
@@ -936,7 +993,7 @@ describe('deleting what reading kept', () => {
       const screen = render(Settings)
       await settle()
       await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetAll') }))
-      await fireEvent.click(screen.getByRole('button', { name: t('history.confirmYes') }))
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forgetYes') }))
       await settle()
       expect(screen.getByRole('alert').textContent).toBe(
         `${t('settings.failed.forget')}${t('error.code.index_storage')}`,
@@ -970,6 +1027,7 @@ describe('deleting what reading kept', () => {
           .getAllByRole('button', { name: t('common.retry') })
           .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
       expect(retry()).toBeDefined()
+      expect(retry(), 'an idle retry carries no busy mark').not.toHaveAttribute('aria-disabled')
 
       const slow = deferred()
       kept.answers.push(slow.promise)
@@ -979,7 +1037,7 @@ describe('deleting what reading kept', () => {
       expect(retry()?.getAttribute('aria-disabled'), 'the retry is busy').toBe('true')
       expect((retry() as HTMLButtonElement).disabled, 'a busy retry stays focusable').toBe(false)
       expect(document.activeElement, 'focus stays on the retry').toBe(retry())
-      expect(retry(), 'a busy retry takes the busy look').toHaveClass('retry')
+      expect(retry(), 'the retry is the button the busy rule styles').toHaveClass('retry')
       const readsBefore = listing.mock.calls.length
       await fireEvent.click(retry() as HTMLElement)
       await settle()
@@ -1024,18 +1082,150 @@ describe('deleting what reading kept', () => {
     }
   })
 
-  // The component's own CSS is not loaded in the DOM under test, so the busy
-  // look is checked against the source: it must match the app's disabled look.
-  test('a busy retry looks like a disabled button and takes no hover or press', () => {
-    const settings = readFileSync(join(HERE, 'Settings.svelte'), 'utf8')
+  test('a retry pressed without focus leaves focus where it was', async () => {
+    kept.refusal = new Error('Failed to fetch')
+    try {
+      const screen = render(Settings)
+      await settle()
+      kept.refusal = null
+      kept.works = works as never
+      const retry = screen
+        .getAllByRole('button', { name: t('common.retry') })
+        .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
+      // A tap in WebKit does not focus the button.
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      await fireEvent.click(retry as HTMLElement)
+      await settle()
+      expect(retry, 'the list is read').not.toBeInTheDocument()
+      expect(document.activeElement).toBe(document.body)
+    } finally {
+      kept.works = null
+      kept.refusal = null
+    }
+  })
+
+  test('a retry leaves focus on a control the reader moved to during the read', async () => {
+    kept.refusal = new Error('Failed to fetch')
+    let answer: (value: unknown) => void = () => {}
+    try {
+      const screen = render(Settings)
+      await settle()
+      kept.refusal = null
+      kept.answers.push(new Promise<unknown>((resolve) => (answer = resolve)))
+      const retry = screen
+        .getAllByRole('button', { name: t('common.retry') })
+        .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
+      ;(retry as HTMLElement).focus()
+      await fireEvent.click(retry as HTMLElement)
+      await settle()
+      const elsewhere = screen.getAllByRole('textbox')[0]
+      elsewhere.focus()
+      answer(works)
+      await settle()
+      expect(retry, 'the list is read').not.toBeInTheDocument()
+      expect(document.activeElement).toBe(elsewhere)
+    } finally {
+      kept.refusal = null
+      kept.answers.length = 0
+    }
+  })
+
+  test('a retry whose read a later one replaced does not move focus', async () => {
+    kept.works = works as never
+    forgettingOne.mockClear()
+    forgettingOne.mockRejectedValueOnce(new Error('Failed to fetch'))
+    let answerRetry: (value: unknown) => void = () => {}
+    try {
+      const screen = render(Settings)
+      await settle()
+      kept.refusal = new Error('Failed to fetch')
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forget') }))
+      await settle()
+      kept.refusal = null
+      const retry = screen
+        .getAllByRole('button', { name: t('common.retry') })
+        .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
+      kept.answers.push(new Promise<unknown>((resolve) => (answerRetry = resolve)))
+      ;(retry as HTMLElement).focus()
+      await fireEvent.click(retry as HTMLElement)
+      await settle()
+      forgettingOne.mockResolvedValueOnce(undefined)
+      kept.answers.push(Promise.resolve({ items: [], total: 0, bytes: 0, vectors: 0 }))
+      await fireEvent.click(screen.getByRole('button', { name: t('dialogue.forget') }))
+      await settle()
+      expect(retry, 'the later read drew the list').not.toBeInTheDocument()
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      answerRetry(works)
+      await settle()
+      expect(document.activeElement).toBe(document.body)
+    } finally {
+      kept.works = null
+      kept.refusal = null
+      kept.answers.length = 0
+    }
+  })
+
+  test('a retry says it is reading, and a failure that repeats is said again', async () => {
+    kept.refusal = new Error('Failed to fetch')
+    let answer: (value: unknown) => void = () => {}
+    try {
+      const screen = render(Settings)
+      await settle()
+      const busyLine = () =>
+        screen.getAllByRole('status').find((line: HTMLElement) => line.classList.contains('sr-only'))
+      expect(busyLine(), 'the busy line is in the page before the read').toBeDefined()
+      expect(busyLine()?.textContent).toBe('')
+      const failureLine = () => screen.container.querySelector('#cache-list-failure')
+      const first = failureLine()
+      expect(first?.textContent).toBe(t('settings.failed.cacheList'))
+
+      kept.answers.push(new Promise<unknown>((resolve, reject) => (answer = (cause) => reject(cause))))
+      const retry = screen
+        .getAllByRole('button', { name: t('common.retry') })
+        .find((button: HTMLElement) => button.getAttribute('aria-describedby') === 'cache-list-failure')
+      await fireEvent.click(retry as HTMLElement)
+      await settle()
+      expect(busyLine()?.textContent).toBe(t('dialogue.cacheLoading'))
+
+      answer(new Error('Failed to fetch'))
+      await settle()
+      expect(busyLine()?.textContent).toBe('')
+      const second = failureLine()
+      expect(second?.textContent).toBe(t('settings.failed.cacheList'))
+      expect(second, 'the same sentence is drawn anew, so it is spoken again').not.toBe(first)
+    } finally {
+      kept.refusal = null
+      kept.answers.length = 0
+    }
+  })
+
+  // The components' own CSS is not loaded in the DOM under test, so the busy
+  // look is checked against the source. Each pattern follows its selector's
+  // present spelling; a rewrite of the rule that keeps its effect may need it
+  // updated. History's confirm holds focus while busy the same way.
+  test.each([
+    ['Settings.svelte', /\.retry\[aria-disabled='true'\]\s*\{([^}]*)\}/],
+    ['History.svelte', /\.choices \[aria-disabled='true'\]\s*\{([^}]*)\}/],
+  ])('a busy button in %s is dimmed without opacity and takes no hover or press', (file, selector) => {
     const app = readFileSync(join(HERE, '..', 'app.css'), 'utf8')
-    const busy = settings.match(/\.retry\[aria-disabled='true'\]\s*\{([^}]*)\}/)
-    const disabled = app.match(/^button:disabled\s*\{([^}]*)\}/m)
-    expect(busy, 'the busy retry has its own rule').not.toBeNull()
-    expect(disabled).not.toBeNull()
-    const opacity = (rule: string) => rule.match(/opacity:\s*([\d.]+)/)?.[1]
-    expect(opacity(busy![1])).toBe(opacity(disabled![1]))
-    expect(busy![1]).toMatch(/pointer-events:\s*none/)
+    const disabled = app.match(/^button:disabled\s*\{[^}]*opacity:\s*([\d.]+)/m)
+    expect(disabled, "the app's disabled look has an opacity").not.toBeNull()
+    const strength = `${Number(disabled![1]) * 100}%`
+    const busy = readFileSync(join(HERE, file), 'utf8').match(selector)
+    expect(busy, 'the busy button has its own rule').not.toBeNull()
+    const rule = busy![1]
+    // `opacity` would dim the focus ring the busy button holds as well.
+    expect(rule).not.toMatch(/opacity/)
+    for (const [property, colour] of [
+      ['color', 'currentColor'],
+      ['border-color', 'var(--edge)'],
+      ['background-color', 'var(--surface)'],
+    ]) {
+      expect(rule, property).toContain(`${property}: color-mix(in srgb, ${colour} ${strength}, transparent)`)
+    }
+    expect(rule).toMatch(/pointer-events:\s*none/)
+    // The app's press scale matches `:active` from a held Space too.
+    expect(rule).toMatch(/scale:\s*none/)
   })
 
   test('a list that cannot be read is not shown as empty', async () => {
