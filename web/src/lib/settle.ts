@@ -31,7 +31,7 @@ export function settling(delay: number, { maxWait }: SettlingOptions = {}): Sett
 
   return {
     later(run) {
-      const now = Date.now()
+      const now = performance.now()
       // The burst's deadline is set by its first call and kept by the rest.
       const due = waiting?.due ?? (maxWait === undefined ? Infinity : now + maxWait)
       take()
