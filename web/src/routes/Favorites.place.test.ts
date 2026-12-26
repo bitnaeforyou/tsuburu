@@ -166,3 +166,30 @@ test('a shelf gone since the entry was noted gives way to every work once the sh
   expect(links()).toHaveLength(12)
   expect(orderBox().value).toBe('title')
 })
+
+test('with the place kept while the view changes and the list is scrolled, Back brings both back', async () => {
+  // As under App: the place is kept the whole time the screen is open.
+  const first = render(Favorites)
+  const keeping = keepPlace({ returnFocus: true })
+  await waitFor(() => expect(links()).toHaveLength(12))
+  await fireEvent.click(shelfA())
+  await fireEvent.change(orderBox(), { target: { value: 'title' } })
+  await waitFor(() => expect(shown()).toEqual([777000012, 777000010, 777000008, 777000006, 777000004, 777000002]))
+  scrolled(450)
+  window.dispatchEvent(new Event('scroll'))
+  // The scroll note marks the new view's first card on the screen and keeps
+  // the view beside it.
+  await waitFor(() => expect(history.state?.tsuburuPlace?.at?.href).toBe('#/g/777000010'))
+  expect(history.state?.tsuburuView).toEqual({ shelf: 'A', order: 'title' })
+  card(777000008).click()
+  keeping()
+  first.unmount()
+  scrolled(0)
+
+  render(Favorites)
+  teardown = keepPlace({ returnFocus: true })
+  await waitFor(() => expect(document.activeElement).toBe(card(777000008)))
+  expect(shelfA()).toHaveAttribute('aria-pressed', 'true')
+  expect(orderBox().value).toBe('title')
+  expect(window.scrollY).toBe(450)
+})
