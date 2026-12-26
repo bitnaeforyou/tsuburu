@@ -124,8 +124,11 @@
     }
   })
 
-  // A find is noted once it is answered, not at every key: Safari refuses
-  // history writes that come too fast, and the place's own notes share them.
+  // A find is noted once it is answered: Safari refuses history writes that
+  // come too fast, and the place's own notes share them. Keys closer together
+  // than the typing pause ask, and so write, once; a reader who pauses longer
+  // between keys writes once a key, a few a second at most, which is far
+  // under that limit.
   $effect(() => {
     const find = lookingFor === '' || answer?.asked === lookingFor ? lookingFor : noted.find
     if (shelf === noted.shelf && order === noted.order && find === noted.find) return

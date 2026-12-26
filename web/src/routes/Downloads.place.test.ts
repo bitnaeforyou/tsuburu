@@ -18,6 +18,8 @@ const FOUND = [777000012, 777000010, 777000008, 777000004, 777000003]
 const NARROWED = [777000004, 777000008, 777000010, 777000012]
 
 const finding = vi.hoisted(() => vi.fn())
+/// How long the box waits after a key before it asks (`Downloads.svelte`).
+const TYPING_PAUSE = 250
 const shelvesAsked = vi.hoisted(() => vi.fn())
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
@@ -94,6 +96,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   teardown?.()
   teardown = undefined
   document.removeEventListener('click', stayOnList)
@@ -111,20 +114,30 @@ test('a fresh visit starts on every work, newest first, found by nothing', async
 })
 
 test('a shelf, an order and an answered find replace the entry rather than adding one', async () => {
+  // On the fake clock, so the keys land inside the typing pause however
+  // loaded the machine running the case is.
+  vi.useFakeTimers()
   render(Downloads)
-  await waitFor(() => expect(links()).toHaveLength(12))
+  await vi.advanceTimersByTimeAsync(50)
+  expect(links()).toHaveLength(12)
   const length = history.length
   const replacing = vi.spyOn(history, 'replaceState')
   await fireEvent.click(shelfA())
   await fireEvent.change(orderBox(), { target: { value: 'idAsc' } })
-  for (const typed of ['g', 'gl', 'gla', 'glasses']) await fireEvent.input(findBox(), { target: { value: typed } })
-  await waitFor(() => expect(history.state?.tsuburuView).toEqual({ shelf: 'A', order: 'idAsc', find: 'glasses' }))
+  for (const typed of ['g', 'gl', 'gla', 'glasses']) {
+    await fireEvent.input(findBox(), { target: { value: typed } })
+    await vi.advanceTimersByTimeAsync(TYPING_PAUSE - 50)
+  }
+  await vi.advanceTimersByTimeAsync(TYPING_PAUSE)
+  expect(history.state?.tsuburuView).toEqual({ shelf: 'A', order: 'idAsc', find: 'glasses' })
   // One write for the shelf, one for the order and one once the find was
   // answered, not one for every key.
+  expect(finding).toHaveBeenCalledTimes(1)
   expect(replacing).toHaveBeenCalledTimes(3)
   expect(history.length).toBe(length)
   await fireEvent.input(findBox(), { target: { value: '' } })
-  await waitFor(() => expect(history.state?.tsuburuView.find).toBe(''))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(history.state?.tsuburuView.find).toBe('')
 })
 
 test('Back brings the shelf, order and find back, and focus to the opened card', async () => {
