@@ -7,7 +7,7 @@
   import ErrorNote from '../lib/ErrorNote.svelte'
   import { keepMarking, overflows } from '../lib/layoutMark'
   import { downloaded, library, read as readSoFar } from '../lib/library.svelte'
-  import { toArtist, toGallery, toKeyword, toSearch, toSeries, toTerm } from '../lib/router'
+  import { parse, toArtist, toGallery, toKeyword, toSearch, toSeries, toTerm } from '../lib/router'
   import { split as splitTag } from '../lib/tags'
   import Card from '../lib/Card.svelte'
   import CopyNumber from '../lib/CopyNumber.svelte'
@@ -277,6 +277,19 @@
         .then(() => readSoFar.note(work, page, pages))
         .catch(() => {})
     })
+  })
+
+  // The reader's address keeps the page on screen, without a history entry of
+  // its own. Coming back to the reader through history (Back after the info
+  // button, the iPhone's edge swipe forward) opens the address's page, and the
+  // save above would otherwise put the page reading started at over the one
+  // it reached.
+  $effect(() => {
+    const page = current
+    if (!gallery || !reading) return
+    const shown = parse(location.hash)
+    if (shown.name !== 'gallery' || shown.id !== id || shown.page === null || shown.page === page) return
+    history.replaceState(history.state, '', toGallery(id, page))
   })
 
   $effect(() => {

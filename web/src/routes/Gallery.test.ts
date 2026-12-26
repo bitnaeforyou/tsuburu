@@ -6,6 +6,7 @@ import { tick } from 'svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/svelte'
 import Gallery from './Gallery.svelte'
+import { parse, toGallery } from '../lib/router'
 
 const saved = vi.hoisted(() => ({ calls: [] as [number, number][] }))
 const shelf = vi.hoisted(() => ({ unavailable: false }))
@@ -154,4 +155,41 @@ test('the gallery page itself, not reading, saves nothing', async () => {
   shown.unmount()
 
   expect(saved.calls).toEqual([])
+})
+
+// Back after the reader's info button, or the iPhone's forward edge swipe,
+// opens the reader at the page in its address. That must be the page reached,
+// not the one reading started at, or the save puts the place back.
+test('coming back to the reader through history keeps the page reached', async () => {
+  history.replaceState(null, '', toGallery(WORK, 0))
+  const entries = history.length
+  const shown = render(Gallery, { id: WORK, startPage: 0 })
+  await settle()
+  // The reader view is a stub here, so the page is turned through the address.
+  await shown.rerender({ id: WORK, startPage: 2 })
+  await settle()
+
+  const readerAddress = location.hash
+  expect(readerAddress).toBe(toGallery(WORK, 2))
+  expect(history.length).toBe(entries)
+
+  await shown.rerender({ id: WORK, startPage: null })
+  await settle()
+  const back = parse(readerAddress)
+  await shown.rerender({ id: WORK, startPage: back.name === 'gallery' ? back.page : null })
+  await settle()
+  vi.advanceTimersByTime(5000)
+
+  expect(saved.calls.at(-1)).toEqual([WORK, 2])
+  expect(saved.calls.some(([, page]) => page === 0)).toBe(false)
+})
+
+test('the address is left alone when it is not this reader', async () => {
+  history.replaceState(null, '', toGallery(WORK + 1, 0))
+  const shown = render(Gallery, { id: WORK, startPage: 0 })
+  await settle()
+  await shown.rerender({ id: WORK, startPage: 2 })
+  await settle()
+
+  expect(location.hash).toBe(toGallery(WORK + 1, 0))
 })
