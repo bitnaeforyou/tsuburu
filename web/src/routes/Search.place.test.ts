@@ -16,6 +16,9 @@ const status = vi.hoisted(() => ({
   /** From where on a tag search page waits until the case ends. */
   hangFrom: Infinity,
   held: [] as ((cause: unknown) => void)[],
+  /** Settles the snapshot status, when `localLate` held it back. */
+  answerLocal: (() => {}) as () => void,
+  localLate: false,
 }))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
@@ -27,7 +30,11 @@ vi.mock('../lib/DialogueHitList.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/library.svelte', () => ({ library: { load: async () => {} } }))
 vi.mock('../lib/api', async (original) => ({
   ...(await original<typeof import('../lib/api')>()),
-  metaStatus: async () => ({ available: false }),
+  metaStatus: () =>
+    new Promise((resolve) => {
+      if (!status.localLate) return resolve({ available: false })
+      status.answerLocal = () => resolve({ available: true })
+    }),
   // With recognition on, this asks hitomi, and may take many seconds.
   dialogueStatus: () =>
     new Promise((resolve) => {
@@ -44,7 +51,7 @@ vi.mock('../lib/api', async (original) => ({
     return { ids: [777000003, 777000004, 777000005], terms: [], total: 3, narrowed: false }
   },
   dialogueSearch: async () => ({ hits: [], total: 0, reachable: 0, narrowed: false }),
-  metaSearch: async () => ({ ids: [], total: 0 }),
+  metaSearch: async () => ({ ids: status.localLate ? [777000001, 777000002] : [], total: status.localLate ? 2 : 0 }),
 }))
 
 /// How long `Search.svelte` holds the restore for its statuses.
@@ -70,6 +77,8 @@ beforeEach(() => {
   status.pending = true
   status.answer = () => {}
   status.hangFrom = Infinity
+  status.localLate = false
+  status.answerLocal = () => {}
   forget()
   localStorage.clear()
   history.replaceState(null, '')
@@ -82,6 +91,7 @@ afterEach(() => {
   teardown = undefined
   // Settled before the screen goes, so nothing is left arriving for the next case.
   status.answer()
+  status.answerLocal()
   status.held.splice(0).forEach((fail) => fail(new Error('the case is over')))
   cleanup()
   vi.useRealTimers()
@@ -127,6 +137,32 @@ describe('the statuses an everywhere search waits for', () => {
     expect(document.activeElement).toBe(opened())
   })
 
+  test("a card whose section is still to come: no neighbour from another section takes focus first", async () => {
+    status.pending = false
+    status.localLate = true
+    const fromLocal = '#/g/777000002'
+    history.replaceState(
+      {
+        tsuburuPlace: {
+          at: { href: fromLocal, nth: 0, top: 0, section: 'local' },
+          after: [{ href: '#/g/777000003', nth: 0, top: 300, section: 'hitomi' }],
+          before: [{ href: '#/g/777000001', nth: 0, top: -300, section: 'local' }],
+          opened: true,
+        },
+      },
+      '',
+    )
+    render(Search, { params: everywhere })
+    teardown = keepPlace({ returnFocus: true })
+    await vi.advanceTimersByTimeAsync(STATUS_HOLD_MS + 500)
+    expect(document.querySelector('main a[href="#/g/777000003"]')).not.toBeNull()
+    expect(document.activeElement).toBe(document.body)
+
+    status.answerLocal()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(document.activeElement).toBe(document.querySelector(`main a[href="${fromLocal}"]`))
+  })
+
   test('mounted on a tag search, then back to an everywhere search: that entry waits too', async () => {
     const view = render(Search, { params: tagSearch })
     await vi.advanceTimersByTimeAsync(50)
@@ -169,5 +205,20 @@ describe('a reload asking again for every page it had', () => {
     teardown()
     teardown = undefined
     main.remove()
+  })
+
+  test('still out when the same screen moves on to an everywhere search, it does not hold that one back', async () => {
+    status.pending = false
+    status.hangFrom = 100
+    history.replaceState({ tsuburuPlace: { count: 150 } }, '')
+    const view = render(Search, { params: tagSearch })
+    await vi.advanceTimersByTimeAsync(50)
+
+    const first = '#/g/777000100'
+    history.replaceState({ tsuburuPlace: { at: { href: first, nth: 0, top: 0, section: 'hitomi' }, opened: true } }, '')
+    await view.rerender({ params: everywhere })
+    teardown = keepPlace({ returnFocus: true })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(document.activeElement).toBe(document.querySelector(`main a[href="${first}"]`))
   })
 })

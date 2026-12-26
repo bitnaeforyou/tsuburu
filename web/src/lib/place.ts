@@ -211,6 +211,24 @@ export function listArriving(): Arrival {
   }
 }
 
+let undecided = 0
+
+/// Says that which sections the screen has is not known yet: a section may
+/// still be added to it. Until the returned call, a card whose section has
+/// no card on the page is not stood in for by a neighbour from another
+/// section, which would take focus only to hand it on when the section
+/// lands. The list is not held for it: the card is placed, and focused,
+/// once its section is there.
+export function sectionsUndecided(): () => void {
+  undecided++
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    undecided--
+  }
+}
+
 /// The links a card can be found and focused by. A dialogue row has a second
 /// link on its cover, kept out of the tab order and hidden from screen
 /// readers; landing focus there would announce nothing.
@@ -294,9 +312,12 @@ function anchorFor(links: HTMLElement[], want: Place): { link: HTMLElement; mark
   if (arriving > 0) return null
   const after = want.after ?? []
   const before = want.before ?? []
+  const section = want.at.section
+  const sectionToCome =
+    undecided > 0 && section !== undefined && !links.some((link) => sectionOf(link) === section)
   for (let step = 0; step < Math.max(after.length, before.length); step++) {
     for (const mark of [after[step], before[step]]) {
-      if (!mark) continue
+      if (!mark || (sectionToCome && mark.section !== section)) continue
       const found = indexOf(links, mark)
       if (found >= 0) return { link: links[found], mark }
     }

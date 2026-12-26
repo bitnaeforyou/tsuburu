@@ -24,7 +24,7 @@
   import { forget as forgetCards } from '../lib/cards.svelte'
   import { keepThisVisit } from '../lib/kept'
   import { keepScroll } from '../lib/keepScroll.svelte'
-  import { heldCount, listArriving, noteCount, placeHeld, type Arrival } from '../lib/place'
+  import { heldCount, listArriving, noteCount, placeHeld, sectionsUndecided, type Arrival } from '../lib/place'
   import { MOST_PER_REQUEST } from '../lib/listings'
   import ErrorNote from '../lib/ErrorNote.svelte'
   import Card from '../lib/Card.svelte'
@@ -134,10 +134,13 @@
   $effect(() => {
     if (!sectioned || !statusesPending) return
     const hold = listArriving()
+    // Past the cap too: a section still to come is not one that failed.
+    const decided = sectionsUndecided()
     statusHold = hold
     const cap = setTimeout(releaseStatusHold, STATUS_HOLD_MS)
     return () => {
       clearTimeout(cap)
+      decided()
       if (statusHold !== hold) return
       statusHold = undefined
       hold.left()
@@ -265,6 +268,11 @@
     const asked = key
     stopRestore?.()
     stopRestore = undefined
+    // What was on its way is the search before's: an everywhere search
+    // starts no load of its own that would stop it, and its card would wait
+    // for it.
+    controller?.abort()
+    releaseRefills()
     ids = []
     terms = []
     hits = []
@@ -451,10 +459,11 @@
   /// What the refills running said, so the screen going releases them: the
   /// next screen's focus waits for every list said to be arriving.
   const refillArrivals = new Set<Arrival>()
-  $effect(() => () => {
+  function releaseRefills() {
     refillArrivals.forEach((arrival) => arrival.left())
     refillArrivals.clear()
-  })
+  }
+  $effect(() => releaseRefills)
 
   /// Asks for the first `count` results again, in as few answers as the
   /// server allows, going on from what a refill cut short had got. Stops when
