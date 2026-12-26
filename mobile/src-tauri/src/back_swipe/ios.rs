@@ -8,6 +8,9 @@ use objc2_foundation::{
     NSDictionary, NSKeyValueChangeKey, NSKeyValueObservingOptions,
     NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSString, NSURL,
 };
+// On a line of its own: the root's and the shell's rustfmt styles sort a
+// capitalised name among the lowercase `objc2` paths above differently.
+use objc2::AnyThread;
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and this class
@@ -50,7 +53,7 @@ pub unsafe fn follow_reader(webview: *mut c_void) {
     // SAFETY: the caller promises a live WKWebView or null, and a WKWebView
     // is an NSObject.
     let Some(webview) = (unsafe { webview.cast::<NSObject>().as_ref() }) else { return };
-    let allocated = <AddressObserver as objc2::AllocAnyThread>::alloc().set_ivars(());
+    let allocated = AddressObserver::alloc().set_ivars(());
     // SAFETY: NSObject's designated initializer, on a freshly allocated
     // instance whose (empty) ivars are set.
     let observer: Retained<AddressObserver> = unsafe { msg_send![super(allocated), init] };
