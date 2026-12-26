@@ -218,7 +218,8 @@ let undecided = 0
 /// no card on the page is not stood in for by a neighbour from another
 /// section, which would take focus only to hand it on when the section
 /// lands. The list is not held for it: the card is placed, and focused,
-/// once its section is there.
+/// once its section is there. When the page has settled and the section has
+/// still not come, the neighbour stands in after all.
 export function sectionsUndecided(): () => void {
   undecided++
   let done = false
@@ -295,9 +296,19 @@ function staysPut(links: HTMLElement[], index: number, want: Place): boolean {
   )
 }
 
+type AnchorOptions = {
+  /// Whether a neighbour from another section may stand in for a card whose
+  /// section is still to come: only once the restore can wait no longer.
+  lastResort: boolean
+}
+
 /// Which card on the screen to put back, and where: the one the place was
 /// kept by while it sits where it did, else the nearest neighbour still listed.
-function anchorFor(links: HTMLElement[], want: Place): { link: HTMLElement; mark: Mark } | null {
+function anchorFor(
+  links: HTMLElement[],
+  want: Place,
+  { lastResort }: AnchorOptions,
+): { link: HTMLElement; mark: Mark } | null {
   if (!want.at) return null
   const at = indexOf(links, want.at)
   if (at >= 0 && staysPut(links, at, want)) return { link: links[at], mark: want.at }
@@ -314,7 +325,7 @@ function anchorFor(links: HTMLElement[], want: Place): { link: HTMLElement; mark
   const before = want.before ?? []
   const section = want.at.section
   const sectionToCome =
-    undecided > 0 && section !== undefined && !links.some((link) => sectionOf(link) === section)
+    !lastResort && undecided > 0 && section !== undefined && !links.some((link) => sectionOf(link) === section)
   for (let step = 0; step < Math.max(after.length, before.length); step++) {
     for (const mark of [after[step], before[step]]) {
       if (!mark || (sectionToCome && mark.section !== section)) continue
@@ -392,7 +403,15 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     settling = true
     timers.forEach(clearTimeout)
     for (const after of SETTLE_MS) timers.push(setTimeout(attempt, after))
-    timers.push(setTimeout(stopRestoring, SETTLE_MS[SETTLE_MS.length - 1] + 1))
+    timers.push(setTimeout(endSettling, SETTLE_MS[SETTLE_MS.length - 1] + 1))
+  }
+
+  // A card whose section has still not come is given up on: its neighbour
+  // from another section stands in, as it would once the sections are known,
+  // rather than the reader being left on the noted offset with no focus.
+  function endSettling() {
+    attempt({ lastResort: true })
+    stopRestoring()
   }
 
   // More came after the page had started to settle: it settles again round
@@ -434,10 +453,10 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     if (window.scrollY !== before) scrolledOwn = true
   }
 
-  function attempt() {
+  function attempt({ lastResort }: AnchorOptions = { lastResort: false }) {
     if (!restoring || !want) return
     const links = workLinks()
-    const anchor = anchorFor(links, want)
+    const anchor = anchorFor(links, want, { lastResort })
     if (anchor) {
       const off = anchor.link.getBoundingClientRect().top - anchor.mark.top
       if (Math.abs(off) > NEAR_ENOUGH_PX) scrollOwn(() => scrollBy(0, off))

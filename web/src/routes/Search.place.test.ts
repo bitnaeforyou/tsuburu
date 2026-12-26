@@ -70,6 +70,30 @@ function openedHere(section?: string) {
 
 const opened = () => document.querySelector<HTMLElement>(`main a[href="${OPENED}"]`)
 
+/// How long the page settles once the card or the noted offset is placed
+/// (`SETTLE_MS` in `place.ts`).
+const SETTLE_WINDOW_MS = 3000
+const FROM_LOCAL = '#/g/777000002'
+const TAG_NEIGHBOUR = '#/g/777000003'
+
+/// Opened from the snapshot section, whose status answers only when the case
+/// says, with a tag-section card after it.
+function openedFromLocalBesideTag() {
+  status.pending = false
+  status.localLate = true
+  history.replaceState(
+    {
+      tsuburuPlace: {
+        at: { href: FROM_LOCAL, nth: 0, top: 0, section: 'local' },
+        after: [{ href: TAG_NEIGHBOUR, nth: 0, top: 300, section: 'hitomi' }],
+        before: [{ href: '#/g/777000001', nth: 0, top: -300, section: 'local' }],
+        opened: true,
+      },
+    },
+    '',
+  )
+}
+
 let teardown: (() => void) | undefined
 
 beforeEach(() => {
@@ -138,29 +162,43 @@ describe('the statuses an everywhere search waits for', () => {
   })
 
   test("a card whose section is still to come: no neighbour from another section takes focus first", async () => {
-    status.pending = false
-    status.localLate = true
-    const fromLocal = '#/g/777000002'
-    history.replaceState(
-      {
-        tsuburuPlace: {
-          at: { href: fromLocal, nth: 0, top: 0, section: 'local' },
-          after: [{ href: '#/g/777000003', nth: 0, top: 300, section: 'hitomi' }],
-          before: [{ href: '#/g/777000001', nth: 0, top: -300, section: 'local' }],
-          opened: true,
-        },
-      },
-      '',
-    )
+    openedFromLocalBesideTag()
     render(Search, { params: everywhere })
     teardown = keepPlace({ returnFocus: true })
     await vi.advanceTimersByTimeAsync(STATUS_HOLD_MS + 500)
-    expect(document.querySelector('main a[href="#/g/777000003"]')).not.toBeNull()
+    expect(document.querySelector(`main a[href="${TAG_NEIGHBOUR}"]`)).not.toBeNull()
     expect(document.activeElement).toBe(document.body)
 
     status.answerLocal()
     await vi.advanceTimersByTimeAsync(100)
-    expect(document.activeElement).toBe(document.querySelector(`main a[href="${fromLocal}"]`))
+    expect(document.activeElement).toBe(document.querySelector(`main a[href="${FROM_LOCAL}"]`))
+  })
+
+  test('its section landing just inside the settle window: the card takes focus, the neighbour never does', async () => {
+    openedFromLocalBesideTag()
+    render(Search, { params: everywhere })
+    teardown = keepPlace({ returnFocus: true })
+    await vi.advanceTimersByTimeAsync(STATUS_HOLD_MS + SETTLE_WINDOW_MS - 300)
+    expect(document.activeElement).toBe(document.body)
+
+    status.answerLocal()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(document.activeElement).toBe(document.querySelector(`main a[href="${FROM_LOCAL}"]`))
+  })
+
+  test('its section still to come when the settle window ends: the neighbour stands in, as before', async () => {
+    openedFromLocalBesideTag()
+    render(Search, { params: everywhere })
+    teardown = keepPlace({ returnFocus: true })
+    await vi.advanceTimersByTimeAsync(STATUS_HOLD_MS + SETTLE_WINDOW_MS + 300)
+    const neighbour = document.querySelector<HTMLElement>(`main a[href="${TAG_NEIGHBOUR}"]`)
+    expect(document.activeElement).toBe(neighbour)
+    expect(scrollBy).toHaveBeenCalled()
+
+    // The restore is over: the section landing later moves nothing.
+    status.answerLocal()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(document.activeElement).toBe(neighbour)
   })
 
   test('mounted on a tag search, then back to an everywhere search: that entry waits too', async () => {
