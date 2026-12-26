@@ -185,7 +185,8 @@ describe('the addresses the iOS shell takes for the reader', () => {
   // The shell turns the back swipe off on these by reading the address
   // itself (`mobile/src-tauri/src/back_swipe.rs`), against the same list.
   const listed = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'readerAddresses.txt'), 'utf8')
-    .split('\n')
+    // A Windows checkout ends each line with CRLF.
+    .split(/\r?\n/)
     .filter((line) => line.trim() !== '')
     .map((line) => {
       const [kind, fragment] = line.split(' ')
