@@ -656,7 +656,7 @@ struct Serving {
 
 #[cfg(test)]
 mod tests {
-    use super::launch::{API_KEY_VARIABLE, free_port, fresh_key};
+    use super::launch::{free_port, fresh_key};
     use super::*;
 
     // The mock answers on plain http, so the scheme rule is what refuses
@@ -1043,6 +1043,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_model_server_is_started_with_a_key_of_its_own() {
+        use super::launch::API_KEY_VARIABLE;
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
