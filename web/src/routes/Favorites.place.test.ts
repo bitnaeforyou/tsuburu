@@ -12,6 +12,8 @@ const HEIGHT = 300
 /// Twelve works, newest first. The even ones are on shelf `A`, and the titles
 /// run the other way round from the order they were added in.
 const IDS = Array.from({ length: 12 }, (_, at) => 777000012 - at)
+const ONLY_A = [{ name: 'A', works: 6 }]
+const shelvesKnown = vi.hoisted(() => ({ value: [] as { name: string; works: number }[] }))
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Card.svelte', async () => await import('../testing/CardStub.svelte'))
@@ -32,7 +34,7 @@ vi.mock('../lib/api', async (original) => ({
       folder: id % 2 === 0 ? 'A' : null,
     })),
   }),
-  folders: async () => [{ name: 'A', works: 6 }],
+  folders: async () => shelvesKnown.value,
   followedArtists: async () => [],
 }))
 
@@ -67,6 +69,7 @@ async function openedFromShelf() {
 }
 
 beforeEach(() => {
+  shelvesKnown.value = ONLY_A
   history.replaceState(null, '')
   document.addEventListener('click', stayOnList)
   scrolled(0)
@@ -154,4 +157,12 @@ test('a view the app does not know is the default one', async () => {
   await waitFor(() => expect(links()).toHaveLength(12))
   expect(everything()).toHaveAttribute('aria-pressed', 'true')
   expect(orderBox().value).toBe('added')
+})
+
+test('a shelf gone since the entry was noted gives way to every work once the shelves are known', async () => {
+  history.replaceState({ tsuburuView: { shelf: 'gone', order: 'title' } }, '')
+  render(Favorites)
+  await waitFor(() => expect(everything()).toHaveAttribute('aria-pressed', 'true'))
+  expect(links()).toHaveLength(12)
+  expect(orderBox().value).toBe('title')
 })

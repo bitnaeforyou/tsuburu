@@ -15,7 +15,7 @@
   import ViewToggle from '../lib/ViewToggle.svelte'
   import Shelves from '../lib/Shelves.svelte'
   import ShelfPicker from '../lib/ShelfPicker.svelte'
-  import { asPicked, onShelf, type Picked, moveTo } from '../lib/folders'
+  import { asPicked, onShelf, stillThere, type Picked, moveTo } from '../lib/folders'
   import { heldView, noteView } from '../lib/place'
   import { numberList } from '../lib/downloads'
 
@@ -195,7 +195,14 @@
       items = list.items
       downloaded.replace(list.items)
       bytes = list.bytes
-      shelves = await api.folders().catch(() => [])
+      try {
+        shelves = await api.folders()
+        shelf = stillThere(shelf, shelves, list.items)
+      } catch {
+        // Without the shelves the one picked cannot be told from one gone
+        // since, so it is left as it is.
+        shelves = []
+      }
       error = null
     } catch (cause) {
       error = cause

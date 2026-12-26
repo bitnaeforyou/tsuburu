@@ -11,7 +11,7 @@
   import { toArtist } from '../lib/router'
   import Shelves from '../lib/Shelves.svelte'
   import ShelfPicker from '../lib/ShelfPicker.svelte'
-  import { asPicked, onShelf, type Picked, moveTo } from '../lib/folders'
+  import { asPicked, onShelf, stillThere, type Picked, moveTo } from '../lib/folders'
   import { heldView, noteView } from '../lib/place'
 
   let items = $state<api.Favorite[]>([])
@@ -57,7 +57,14 @@
       items = favorites
       // The shelves are the library's, not this list's: one with nothing on
       // it is still a shelf.
-      shelves = await api.folders().catch(() => [])
+      try {
+        shelves = await api.folders()
+        shelf = stillThere(shelf, shelves, favorites)
+      } catch {
+        // Without the shelves the one picked cannot be told from one gone
+        // since, so it is left as it is.
+        shelves = []
+      }
       // Following is disabled without a snapshot; an empty list is fine.
       artists = await api.followedArtists().catch(() => [])
     } catch (cause) {

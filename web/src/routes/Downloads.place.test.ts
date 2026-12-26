@@ -18,6 +18,7 @@ const FOUND = [777000012, 777000010, 777000008, 777000004, 777000003]
 const NARROWED = [777000004, 777000008, 777000010, 777000012]
 
 const finding = vi.hoisted(() => vi.fn())
+const shelvesAsked = vi.hoisted(() => vi.fn())
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Card.svelte', async () => await import('../testing/CardStub.svelte'))
@@ -40,7 +41,7 @@ vi.mock('../lib/api', async (original) => ({
     ),
     bytes: 12 * 1024,
   }),
-  folders: async () => [{ name: 'A', works: 6 }],
+  folders: () => shelvesAsked(),
   findDownloads: (q: string) => finding(q),
 }))
 
@@ -78,6 +79,8 @@ async function openedFromFind() {
 
 beforeEach(() => {
   history.replaceState(null, '')
+  shelvesAsked.mockReset()
+  shelvesAsked.mockResolvedValue([{ name: 'A', works: 6 }])
   finding.mockReset()
   finding.mockResolvedValue({ ids: FOUND, untagged: 0, filling: false })
   document.addEventListener('click', stayOnList)
@@ -179,4 +182,22 @@ test('a view the app does not know is the default one', async () => {
   expect(everything()).toHaveAttribute('aria-pressed', 'true')
   expect(orderBox().value).toBe('added')
   expect(findBox().value).toBe('')
+})
+
+test('a shelf gone since the entry was noted gives way to every work once the shelves are known', async () => {
+  history.replaceState({ tsuburuView: { shelf: 'gone', order: 'title' } }, '')
+  render(Downloads)
+  await waitFor(() => expect(everything()).toHaveAttribute('aria-pressed', 'true'))
+  expect(links()).toHaveLength(12)
+  expect(orderBox().value).toBe('title')
+})
+
+test('a held shelf is kept when the shelves could not be asked', async () => {
+  shelvesAsked.mockRejectedValue(new Error('offline'))
+  history.replaceState({ tsuburuView: { shelf: 'gone' } }, '')
+  render(Downloads)
+  await waitFor(() => expect(shelvesAsked).toHaveBeenCalled())
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(everything()).toHaveAttribute('aria-pressed', 'false')
+  expect(history.state?.tsuburuView).toEqual({ shelf: 'gone' })
 })

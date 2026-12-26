@@ -19,6 +19,19 @@ export function asPicked(value: unknown): Picked {
   return typeof value === 'string' || value === null ? value : 'all'
 }
 
+/// The shelf a list was kept on, or every work once it is no shelf any more.
+///
+/// Shelves are shared by the screens that hold works, so one kept on a
+/// history entry may have been renamed or deleted on another screen since.
+/// It is still there while it is a shelf, has a shelf inside it, or a work
+/// is on it.
+export function stillThere(picked: Picked, shelves: Folder[], works: Filed[]): Picked {
+  if (picked === 'all' || picked === null) return picked
+  const known =
+    shelves.some((shelf) => within(shelf.name, picked)) || works.some((work) => within(work.folder, picked))
+  return known ? picked : 'all'
+}
+
 export function unfiled(works: Filed[]): number {
   return works.filter((work) => !work.folder).length
 }
