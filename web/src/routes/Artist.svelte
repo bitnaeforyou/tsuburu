@@ -71,10 +71,13 @@
     const listed = key
     if (!info || ids.length === 0) return
     keepListing(listed, { info, ids, offset })
-    // A refill that stopped partway is not what the reader had loaded; the
-    // entry keeps the count it is to be retried to.
-    if (!error) noteCount(ids.length)
+    // A refill on its way, or one that stopped partway, is not what the
+    // reader had loaded; the entry keeps the count it is to be filled to.
+    if (!error && !refilling) noteCount(ids.length)
   })
+
+  /// Set while a refill runs.
+  let refilling = false
 
   /// Asks again for as many works as were loaded before the reload, going on
   /// from what a refill that failed partway had got.
@@ -83,6 +86,7 @@
     loading = true
     error = null
     const arrived = listArriving()
+    refilling = true
     try {
       const page = (from: number, limit: number) =>
         namespace === 'series'
@@ -98,6 +102,7 @@
     } catch (cause) {
       if (mine === asked) error = cause
     } finally {
+      refilling = false
       arrived()
       if (mine === asked) loading = false
     }

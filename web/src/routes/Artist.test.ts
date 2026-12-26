@@ -124,6 +124,28 @@ describe('an artist list', () => {
     expect(asked.artist.mock.calls).toEqual([['placeholder', 100, 10]])
   })
 
+  test('a Retry that fails again keeps the count, and the next one still asks for the rest', async () => {
+    notePlace({ count: 110 })
+    asked.failFrom = 100
+    const view = render(Artist, { artist: 'placeholder' })
+    await view.findByRole('button', { name: t('common.retry') })
+    expect(cards()).toHaveLength(100)
+
+    // Still offline: the retry fails as the refill did.
+    asked.artist.mockClear()
+    await fireEvent.click(view.getByRole('button', { name: t('common.retry') }))
+    await waitFor(() => expect(asked.artist).toHaveBeenCalledTimes(1))
+    await view.findByRole('button', { name: t('common.retry') })
+    expect(cards()).toHaveLength(100)
+    expect(heldCount()).toBe(110)
+
+    asked.failFrom = Infinity
+    asked.artist.mockClear()
+    await fireEvent.click(view.getByRole('button', { name: t('common.retry') }))
+    await waitFor(() => expect(cards()).toHaveLength(110))
+    expect(asked.artist.mock.calls).toEqual([['placeholder', 100, 10]])
+  })
+
   test('another language on the same entry forgets the card the place was kept by', async () => {
     const view = await loaded(1)
     const teardown = keepPlace({ returnFocus: true })
