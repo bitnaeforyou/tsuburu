@@ -18,7 +18,7 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tower::ServiceExt;
 use tsuburu_server::launch_key::LaunchKey;
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(target_os = "ios")]
 mod back_swipe;
 
 /// Whether the window is opened with a launch key and every request must
@@ -77,7 +77,12 @@ pub fn run() {
                 .title("tsuburu")
                 .build()?;
             #[cfg(target_os = "ios")]
-            window.with_webview(|webview| back_swipe::follow_reader(webview.inner()))?;
+            window.with_webview(|webview| {
+                // SAFETY: on iOS `inner()` is the window's WKWebView, which
+                // Tauri keeps retained for the life of the app, and Tauri
+                // runs this closure on the main thread.
+                unsafe { back_swipe::follow_reader(webview.inner()) }
+            })?;
             #[cfg(not(target_os = "ios"))]
             let _ = window;
             Ok(())

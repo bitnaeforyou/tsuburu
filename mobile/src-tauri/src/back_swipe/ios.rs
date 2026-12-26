@@ -3,7 +3,7 @@ use std::ptr;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
-use objc2::{define_class, msg_send, AllocAnyThread};
+use objc2::{define_class, msg_send};
 use objc2_foundation::{
     NSDictionary, NSKeyValueChangeKey, NSKeyValueObservingOptions,
     NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSString, NSURL,
@@ -35,26 +35,35 @@ define_class!(
 
 /// Keeps the back swipe of the WKWebView at `webview` in step with the screen
 /// it shows, from now on: off in the reader and while the address is not
-/// known, on everywhere else.
+/// known, on everywhere else. A null `webview` is left alone.
 ///
-/// It must be called on the main thread, which is where Tauri runs
-/// `with_webview`, with the pointer its `inner()` returns. The observer is
-/// never removed: the window it watches is the app's only one and lasts as
-/// long as the app does.
-pub fn follow_reader(webview: *mut c_void) {
-    // SAFETY: `inner()` is a live WKWebView, and a WKWebView is an NSObject.
-    let webview = unsafe { &*webview.cast::<NSObject>() };
-    let observer: Retained<AddressObserver> =
-        unsafe { msg_send![super(AddressObserver::alloc().set_ivars(())), init] };
+/// The observer is never removed: the window it watches is the app's only one
+/// and lasts as long as the app does.
+///
+/// # Safety
+///
+/// `webview` must be null or point to a live WKWebView, such as the one
+/// Tauri's `PlatformWebview::inner()` returns, and the call must be made on
+/// the main thread, where WebKit expects its properties to be set and where
+/// Tauri runs `with_webview`.
+pub unsafe fn follow_reader(webview: *mut c_void) {
+    // SAFETY: the caller promises a live WKWebView or null, and a WKWebView
+    // is an NSObject.
+    let Some(webview) = (unsafe { webview.cast::<NSObject>().as_ref() }) else { return };
+    let allocated = <AddressObserver as objc2::AllocAnyThread>::alloc().set_ivars(());
+    // SAFETY: NSObject's designated initializer, on a freshly allocated
+    // instance whose (empty) ivars are set.
+    let observer: Retained<AddressObserver> = unsafe { msg_send![super(allocated), init] };
     // SAFETY: `URL` is a key path WKWebView documents as observable. The
     // observer is leaked below, so it outlives the webview it is registered
     // with, and a null context is fine for a class nothing else observes from.
-    // `Initial` reports the address the webview has now as well.
+    // `Initial` reports the address the webview has now as well. The callback
+    // reads `URL` itself, so the change it is sent carries nothing it needs.
     unsafe {
         webview.addObserver_forKeyPath_options_context(
             &observer,
             &NSString::from_str("URL"),
-            NSKeyValueObservingOptions::Initial | NSKeyValueObservingOptions::New,
+            NSKeyValueObservingOptions::Initial,
             ptr::null_mut(),
         );
     }

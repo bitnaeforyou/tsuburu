@@ -2,11 +2,14 @@ reader /g/777000777?p=0
 reader /g/777000777?p=5
 reader /g/777000999?p=12
 reader /g/777000777?q=x&p=3
+reader /g/777000777?%70=3
+reader /g/777000777?%70=%33
 elsewhere /
 elsewhere /?q=word
 elsewhere /g/777000777
 elsewhere /g/777000777?p=
 elsewhere /g/777000777?q=3
+elsewhere /g/777000777?%71=3
 elsewhere /g/abc?p=3
 elsewhere /g/?p=3
 elsewhere /favorites
