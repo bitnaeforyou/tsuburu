@@ -11,8 +11,15 @@ export type Settling = {
   now(): void
 }
 
-export function settling(delay: number): Settling {
-  let waiting: { run: () => void; timer: ReturnType<typeof setTimeout> } | null = null
+export type SettlingOptions = {
+  /// The longest a burst may hold what is waiting back: past this, the last
+  /// call runs even though the calls have not stopped. Without it a burst of
+  /// any length runs nothing until it ends.
+  maxWait?: number
+}
+
+export function settling(delay: number, { maxWait }: SettlingOptions = {}): Settling {
+  let waiting: { run: () => void; timer: ReturnType<typeof setTimeout>; due: number } | null = null
 
   function take(): (() => void) | null {
     if (!waiting) return null
@@ -24,8 +31,12 @@ export function settling(delay: number): Settling {
 
   return {
     later(run) {
+      const now = Date.now()
+      // The burst's deadline is set by its first call and kept by the rest.
+      const due = waiting?.due ?? (maxWait === undefined ? Infinity : now + maxWait)
       take()
-      waiting = { run, timer: setTimeout(() => take()?.(), delay) }
+      const wait = Math.max(0, Math.min(delay, due - now))
+      waiting = { run, due, timer: setTimeout(() => take()?.(), wait) }
     },
     now() {
       take()?.()

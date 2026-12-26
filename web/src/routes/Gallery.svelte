@@ -31,6 +31,10 @@
   const SAVE_DELAY = 1000
   /// How long the page on screen stays put before the address takes it.
   const ADDRESS_DELAY = 400
+  /// The longest the address falls behind while the pages keep turning: a
+  /// held arrow key or a long scrub still writes this often, at most fifteen
+  /// writes in Safari's thirty seconds.
+  const ADDRESS_MAX_WAIT = 2000
 
   let bar = $state<HTMLElement>()
   let counter = $state<HTMLElement>()
@@ -296,8 +300,10 @@
   // Written once the page has stayed put, not per page: dragging the scrubber
   // or flicking through a long work turns dozens of pages a second, and Safari
   // refuses more than about a hundred history writes in thirty seconds, a
-  // budget the lists' own place keeping draws on too.
-  const addressing = settling(ADDRESS_DELAY)
+  // budget the lists' own place keeping draws on too. A burst that goes on
+  // still writes every two seconds, so a browser Back in the middle of one
+  // leaves the address at most that far behind.
+  const addressing = settling(ADDRESS_DELAY, { maxWait: ADDRESS_MAX_WAIT })
 
   $effect(() => {
     const page = current
@@ -314,8 +320,9 @@
     try {
       history.replaceState(history.state, '', toGallery(work, page))
     } catch (cause) {
-      // Safari throws once the writes come too fast. The next one gets
-      // through, and only the page in the address is behind meanwhile.
+      // Safari throws once the writes come too fast, until its thirty-second
+      // window ends. The write is not tried again, so the address stays
+      // behind until the next page turn.
       if (!addressWarned) console.warn('the page reached could not be kept in the address:', cause)
       addressWarned = true
     }
