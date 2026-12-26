@@ -42,10 +42,10 @@
 # from the release workflow of owner/repo, run for that commit and tag. The
 # signature says the list is ours; this is what makes the list worth signing.
 # Releases built before that workflow attested its files carry no
-# attestations, and the check refuses them. For one of those, and only on
-# purpose, set TSUBURU_ALLOW_UNATTESTED to that tag (for example
-# TSUBURU_ALLOW_UNATTESTED=v0.6.19) to sign without the attestation check;
-# it is refused for a tag whose own release workflow attests.
+# attestations, and the check refuses them. Those tags (up to v0.6.19) were
+# later moved to filtered commits on the mirror and cannot be re-signed at
+# all, so TSUBURU_ALLOW_UNATTESTED has no tag left to apply to; it is still
+# refused for a tag whose own release workflow attests.
 set -euo pipefail
 
 # Prints the build's SHA256SUMS (file $1) with every Android package line
