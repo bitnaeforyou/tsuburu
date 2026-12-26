@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import * as api from './api'
+  import { listArriving } from './place'
   import { t, number } from './i18n.svelte'
   import { toSearch, type SearchState } from './router'
   import type { Order } from './preferences'
@@ -60,10 +62,21 @@
     tags = { state: 'loading', total: 0, items: [] }
     terms = []
 
-    if (dialogueAvailable) void loadDialogue(signal)
-    if (localAvailable) void loadTitles(signal)
-    void loadTags(signal)
-    return () => controller?.abort()
+    // The sections answer one by one. Coming back to this list, the card
+    // that was opened, and which of its copies, is only known once every
+    // section has answered or failed, and drawn.
+    const arrived = listArriving()
+    const loads: Promise<void>[] = []
+    if (dialogueAvailable) loads.push(loadDialogue(signal))
+    if (localAvailable) loads.push(loadTitles(signal))
+    loads.push(loadTags(signal))
+    void Promise.all(loads)
+      .then(() => tick())
+      .finally(arrived)
+    return () => {
+      controller?.abort()
+      arrived()
+    }
   })
 
   async function loadDialogue(signal: AbortSignal) {

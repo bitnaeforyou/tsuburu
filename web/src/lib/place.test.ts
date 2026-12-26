@@ -335,6 +335,116 @@ describe('coming back', () => {
   })
 })
 
+/// The search across every source: the snapshot's section, then hitomi's,
+/// each four cards, the same two works in both. Each section answers on its own.
+const SNAPSHOT = range(777000001, 4)
+const HITOMI = range(777000003, 4)
+const sections = (...lists: number[][]) =>
+  layout(lists.flat().map((id) => `<article><a href="#/g/${id}">${id}</a></article>`).join(''))
+const copies = (id: number) => [...document.querySelectorAll<HTMLElement>(`main a[href="#/g/${id}"]`)]
+
+/// Opens the copy of `id` in hitomi's section, at `y`.
+function leftFromHitomi(id: number, y: number) {
+  sections(SNAPSHOT, HITOMI)
+  scrolled(y)
+  const keeping = keepPlace({ returnFocus: true })
+  const listed = copies(id)
+  listed[listed.length - 1].click()
+  keeping()
+  document.body.innerHTML = ''
+  scrolled(0)
+}
+
+describe('sections that answer apart', () => {
+  test('the opened card\'s section a frame after the others: no jump, and focus on it', async () => {
+    leftFromHitomi(777000006, 1500)
+    teardown = keepPlace({ returnFocus: true })
+    const arrived = listArriving()
+    sections(SNAPSHOT)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(document.body)
+    sections(SNAPSHOT, HITOMI)
+    arrived()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(window.scrollY).toBe(1500)
+    expect(document.activeElement).toBe(card(777000006))
+  })
+
+  test('the opened card\'s section seconds after the others', async () => {
+    leftFromHitomi(777000006, 1500)
+    teardown = keepPlace({ returnFocus: true })
+    const arrived = listArriving()
+    sections(SNAPSHOT)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(scrollTo).not.toHaveBeenCalled()
+    sections(SNAPSHOT, HITOMI)
+    arrived()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(window.scrollY).toBe(1500)
+    expect(document.activeElement).toBe(card(777000006))
+    // And it stays put while the page settles.
+    await vi.advanceTimersByTimeAsync(3100)
+    expect(window.scrollY).toBe(1500)
+  })
+
+  test('a work in both sections, opened from the second: the first copy is not taken for it', async () => {
+    leftFromHitomi(777000004, 1200)
+    teardown = keepPlace({ returnFocus: true })
+    const arrived = listArriving()
+    sections(SNAPSHOT)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(document.activeElement).toBe(document.body)
+    expect(scrollBy).not.toHaveBeenCalled()
+    sections(SNAPSHOT, HITOMI)
+    arrived()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(window.scrollY).toBe(1200)
+    expect(document.activeElement).toBe(copies(777000004)[1])
+  })
+
+  test('a section above the card that answers last still lands the card where it sat', async () => {
+    leftFromHitomi(777000006, 1500)
+    teardown = keepPlace({ returnFocus: true })
+    const arrived = listArriving()
+    sections(HITOMI)
+    await vi.advanceTimersByTimeAsync(20)
+    // Its only copy, between the cards it sat between: it is the card.
+    expect(document.activeElement).toBe(card(777000006))
+    await vi.advanceTimersByTimeAsync(4000)
+    sections(SNAPSHOT, HITOMI)
+    arrived()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(window.scrollY).toBe(1500)
+  })
+
+  test('the opened card\'s section fails: where the page was, focus left alone', async () => {
+    leftFromHitomi(777000006, 1500)
+    teardown = keepPlace({ returnFocus: true })
+    const arrived = listArriving()
+    sections(SNAPSHOT)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(scrollTo).not.toHaveBeenCalled()
+    arrived()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(window.scrollY).toBe(1500)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  test('another section fails: the opened card is still put back and focused', async () => {
+    leftFromHitomi(777000006, 1500)
+    teardown = keepPlace({ returnFocus: true })
+    const arrived = listArriving()
+    sections(HITOMI)
+    arrived()
+    await vi.advanceTimersByTimeAsync(20)
+    // On the screen where it sat, on a page 1200px shorter above it.
+    expect(card(777000006).getBoundingClientRect().top).toBe(7 * 300 - 1500)
+    expect(window.scrollY).toBe(1500 - 1200)
+    expect(document.activeElement).toBe(card(777000006))
+  })
+})
+
 describe('a list that changed while the work was open', () => {
   test('History: the work read moves to the top, and the reader comes back to where they were', () => {
     const before = range(777000001, 60)

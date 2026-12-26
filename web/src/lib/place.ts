@@ -144,8 +144,10 @@ let arriving = 0
 const settledLists = new Set<() => void>()
 
 /// Says that the list on the screen is still arriving: a reload asking again
-/// for every page it had. Until the returned function is called, a card that
-/// is not there yet is waited for rather than given up on.
+/// for every page it had, or the sections of the search across every source,
+/// each answering on its own. Until the returned function is called, a card
+/// that is not there yet is waited for rather than given up on, and one that
+/// is there is not taken for the place while the rest may still land around it.
 export function listArriving(): () => void {
   arriving++
   let done = false
@@ -188,7 +190,9 @@ function around(links: HTMLElement[], index: number): Pick<Place, 'at' | 'after'
 
 function indexOf(links: HTMLElement[], mark: Mark): number {
   const same = links.flatMap((link, index) => (link.getAttribute('href') === mark.href ? [index] : []))
-  return same[Math.min(mark.nth, same.length - 1)] ?? -1
+  // Only the copy it was: another copy of the work sits in another section,
+  // among other cards, and the one it was may be in a section still to come.
+  return same[mark.nth] ?? -1
 }
 
 /// Whether the card at `index` still has a neighbour it had, so the reader
@@ -209,6 +213,9 @@ function anchorFor(links: HTMLElement[], want: Place): { link: HTMLElement; mark
   if (!want.at) return null
   const at = indexOf(links, want.at)
   if (at >= 0 && staysPut(links, at, want)) return { link: links[at], mark: want.at }
+  // A neighbour stands in only once the list is all there: before that, the
+  // card it stands in for may be the part still to come.
+  if (arriving > 0) return null
   const after = want.after ?? []
   const before = want.before ?? []
   for (let step = 0; step < Math.max(after.length, before.length); step++) {
@@ -231,7 +238,7 @@ function clickedIndex(links: HTMLElement[], clicked: HTMLElement): number {
   const following = same.find(
     (index) => clicked.compareDocumentPosition(links[index]) & Node.DOCUMENT_POSITION_FOLLOWING,
   )
-  return following ?? same.at(-1) ?? -1
+  return following ?? same[same.length - 1] ?? -1
 }
 
 export type KeepPlaceOptions = {
@@ -294,15 +301,17 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
       const unfocused = document.activeElement === null || document.activeElement === document.body
       if (!decided && returnFocus && want.opened && unfocused) anchor.link.focus({ preventScroll: true })
       decided = true
-      settle()
+      // What is still to come may land above the card and move it; the
+      // settling starts once the list is all there.
+      if (arriving === 0) settle()
       return
     }
     // Not there yet, or the rest of the list is still on its way.
     if (links.length === 0 || arriving > 0) return
-    // None of the cards is listed any more: where the page was.
+    // None of the cards is listed any more: where the page was. Focus is
+    // still the card's to take if it turns up while the page settles.
     const y = want.scrollY ?? 0
     if (Math.abs(window.scrollY - y) > NEAR_ENOUGH_PX) scrollTo(0, y)
-    decided = true
     settle()
   }
 
