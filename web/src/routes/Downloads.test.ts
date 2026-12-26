@@ -89,6 +89,8 @@ async function opened() {
 }
 
 beforeEach(() => {
+  // The find is kept on the entry, and one test's must not be the next's.
+  history.replaceState(null, '')
   vi.useFakeTimers()
   listed.items = STARTING
   copied.mockClear()

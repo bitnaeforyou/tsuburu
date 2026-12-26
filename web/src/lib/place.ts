@@ -37,6 +37,7 @@ export type Place = {
 }
 
 const KEY = 'tsuburuPlace'
+const VIEW_KEY = 'tsuburuView'
 
 /// A link to a work, in whichever list is on the screen.
 export const WORK_LINK = 'main a[href^="#/g/"]'
@@ -106,21 +107,50 @@ export function heldPlace(): Place | null {
   }
 }
 
-/// Adds to what this history entry says about its list. Anything else on the
-/// entry's state is kept.
-export function notePlace(change: Place) {
+/// Writes over this history entry's state with `change` added to it.
+function noteOnEntry(change: Record<string, unknown>) {
   const state: unknown = history.state
   const others = state && typeof state === 'object' ? state : {}
-  const place = { ...heldPlace(), ...change }
   try {
-    history.replaceState({ ...others, [KEY]: place }, '')
+    history.replaceState({ ...others, ...change }, '')
   } catch (cause) {
     // Safari throws once the writes come too fast, until its thirty-second
-    // window ends. The write is not tried again, so the place stays as last
+    // window ends. The write is not tried again, so the entry stays as last
     // noted until the next note, and it is said once.
     if (!warned) console.warn('where the list was left could not be noted:', cause)
     warned = true
   }
+}
+
+/// Adds to what this history entry says about its list. Anything else on the
+/// entry's state is kept.
+export function notePlace(change: Place) {
+  noteOnEntry({ [KEY]: { ...heldPlace(), ...change } })
+}
+
+/// How a screen of the reader's own works was showing its list on this
+/// entry: which shelf, in which order, found by what. Each screen reads its
+/// own fields and treats anything else as its default; an entry noted before
+/// views were kept has none.
+export type View = Record<string, unknown>
+
+/// What this history entry says about how its list was shown.
+export function heldView(): View {
+  const state: unknown = history.state
+  if (!state || typeof state !== 'object' || !(VIEW_KEY in state)) return {}
+  const held = (state as Record<string, unknown>)[VIEW_KEY]
+  return held && typeof held === 'object' && !Array.isArray(held) ? { ...held } : {}
+}
+
+/// Notes a change in how the list is shown, in the same write that forgets
+/// which card the place was kept by: those were the cards of the list shown
+/// before, and the place they keep is not in this one.
+export function noteView(change: View) {
+  const place = heldPlace()
+  noteOnEntry({
+    [VIEW_KEY]: { ...heldView(), ...change },
+    ...(place && { [KEY]: { ...place, at: undefined, after: undefined, before: undefined, opened: false } }),
+  })
 }
 
 /// How many works the list on this entry had loaded, when it says.

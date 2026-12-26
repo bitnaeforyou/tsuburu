@@ -14,6 +14,11 @@ export type Filed = { id: number; folder?: string | null }
 /// on no shelf at all.
 export type Picked = string | null | 'all'
 
+/// A shelf read back from where it was kept, or every work when it is not one.
+export function asPicked(value: unknown): Picked {
+  return typeof value === 'string' || value === null ? value : 'all'
+}
+
 export function unfiled(works: Filed[]): number {
   return works.filter((work) => !work.folder).length
 }

@@ -11,7 +11,8 @@
   import { toArtist } from '../lib/router'
   import Shelves from '../lib/Shelves.svelte'
   import ShelfPicker from '../lib/ShelfPicker.svelte'
-  import { onShelf, type Picked, moveTo } from '../lib/folders'
+  import { asPicked, onShelf, type Picked, moveTo } from '../lib/folders'
+  import { heldView, noteView } from '../lib/place'
 
   let items = $state<api.Favorite[]>([])
   let artists = $state<api.FollowedArtist[]>([])
@@ -19,14 +20,27 @@
   let loading = $state(true)
 
   type Order = 'added' | 'title' | 'pages'
-  let shelf = $state<Picked>('all')
-  let order = $state<Order>('added')
-
   const ORDERS: { value: Order; key: Key }[] = [
     { value: 'added', key: 'sort.added' },
     { value: 'title', key: 'sort.title' },
     { value: 'pages', key: 'sort.pages' },
   ]
+
+  // Back to this entry shows the shelf and order a work was opened from, so
+  // the card the place is kept by is among the cards it was among.
+  const view = heldView()
+  let noted: { shelf: Picked; order: Order } = {
+    shelf: asPicked(view.shelf),
+    order: ORDERS.find((option) => option.value === view.order)?.value ?? 'added',
+  }
+  let shelf = $state(noted.shelf)
+  let order = $state(noted.order)
+
+  $effect(() => {
+    if (shelf === noted.shelf && order === noted.order) return
+    noted = { shelf, order }
+    noteView(noted)
+  })
 
   // Coming back out of a work should land where the list was left.
   $effect(() => keepScroll('favorites', () => visible.length > 0))

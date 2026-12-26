@@ -8,10 +8,12 @@ import {
   forgetCards,
   heldCount,
   heldPlace,
+  heldView,
   keepPlace,
   listArriving,
   noteCount,
   notePlace,
+  noteView,
   placeHeld,
   type Place,
 } from './place'
@@ -99,6 +101,43 @@ describe('the loaded page count', () => {
     history.replaceState({ tsuburuPlace: { count: 'lots', at: { href: 1 } } }, '')
     expect(heldCount()).toBe(0)
     expect(placeHeld()).toBe(false)
+  })
+})
+
+describe('how the list is shown', () => {
+  test('is none on a new entry, or on one noted before views were kept', () => {
+    expect(heldView()).toEqual({})
+    history.replaceState({ tsuburuPlace: { count: 50 } }, '')
+    expect(heldView()).toEqual({})
+    history.replaceState({ tsuburuView: ['shelf'] }, '')
+    expect(heldView()).toEqual({})
+  })
+
+  test('is added to on the entry, keeping whatever else it holds', () => {
+    history.replaceState({ other: 1 }, '')
+    noteView({ shelf: 'A' })
+    noteView({ order: 'title' })
+    expect(heldView()).toEqual({ shelf: 'A', order: 'title' })
+    expect(history.state.other).toBe(1)
+  })
+
+  test('changing forgets the card the place was kept by, in the same write', () => {
+    list(range(777000001, 5))
+    scrolled(250)
+    const keeping = keepPlace({ returnFocus: true })
+    card(777000003).click()
+    keeping()
+    noteCount(5)
+    const replacing = vi.spyOn(history, 'replaceState')
+    noteView({ shelf: 'A' })
+    expect(replacing).toHaveBeenCalledTimes(1)
+    expect(placeHeld()).toBe(false)
+    expect(heldPlace()).toMatchObject({ opened: false, scrollY: 250, count: 5 })
+  })
+
+  test('on an entry with no place, makes none', () => {
+    noteView({ order: 'pages' })
+    expect(history.state).toEqual({ tsuburuView: { order: 'pages' } })
   })
 })
 

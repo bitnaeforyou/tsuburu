@@ -15,7 +15,8 @@
   import ViewToggle from '../lib/ViewToggle.svelte'
   import Shelves from '../lib/Shelves.svelte'
   import ShelfPicker from '../lib/ShelfPicker.svelte'
-  import { onShelf, type Picked, moveTo } from '../lib/folders'
+  import { asPicked, onShelf, type Picked, moveTo } from '../lib/folders'
+  import { heldView, noteView } from '../lib/place'
   import { numberList } from '../lib/downloads'
 
   let items = $state<api.DownloadItem[]>([])
@@ -24,9 +25,26 @@
   let loading = $state(true)
 
   type Order = 'added' | 'title' | 'pages' | 'bytes' | 'idDesc' | 'idAsc'
-  let order = $state<Order>('added')
-  let shelf = $state<Picked>('all')
-  let sought = $state('')
+  const ORDERS: { value: Order; key: Key }[] = [
+    { value: 'added', key: 'sort.added' },
+    { value: 'title', key: 'sort.title' },
+    { value: 'pages', key: 'sort.pages' },
+    { value: 'bytes', key: 'downloads.biggest' },
+    { value: 'idDesc', key: 'sort.idDesc' },
+    { value: 'idAsc', key: 'sort.idAsc' },
+  ]
+
+  // Back to this entry shows the shelf, order and find a work was opened
+  // from, so the card the place is kept by is among the cards it was among.
+  const view = heldView()
+  let noted: { shelf: Picked; order: Order; find: string } = {
+    shelf: asPicked(view.shelf),
+    order: ORDERS.find((option) => option.value === view.order)?.value ?? 'added',
+    find: typeof view.find === 'string' ? view.find.trim() : '',
+  }
+  let order = $state(noted.order)
+  let shelf = $state(noted.shelf)
+  let sought = $state(noted.find)
 
   let shelves = $state<api.Folder[]>([])
   const shelfNames = $derived(shelves.map((shelf) => shelf.name))
@@ -40,15 +58,6 @@
       (found) => (shelves = found),
       (cause) => (error = cause),
     )
-
-  const ORDERS: { value: Order; key: Key }[] = [
-    { value: 'added', key: 'sort.added' },
-    { value: 'title', key: 'sort.title' },
-    { value: 'pages', key: 'sort.pages' },
-    { value: 'bytes', key: 'downloads.biggest' },
-    { value: 'idDesc', key: 'sort.idDesc' },
-    { value: 'idAsc', key: 'sort.idAsc' },
-  ]
 
   /// What copying every number came to, said beside the button.
   let copied = $state('')
@@ -112,6 +121,15 @@
       clearTimeout(timer)
       controller.abort()
     }
+  })
+
+  // A find is noted once it is answered, not at every key: Safari refuses
+  // history writes that come too fast, and the place's own notes share them.
+  $effect(() => {
+    const find = lookingFor === '' || answer?.asked === lookingFor ? lookingFor : noted.find
+    if (shelf === noted.shelf && order === noted.order && find === noted.find) return
+    noted = { shelf, order, find }
+    noteView(noted)
   })
 
   $effect(() => {
