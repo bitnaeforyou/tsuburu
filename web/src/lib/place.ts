@@ -8,8 +8,11 @@
 /// to the entry - the back button, the Android back gesture, a swipe - reads
 /// it again; so does a reload, which keeps the entry.
 ///
-/// A history entry, rather than the page's storage or the server: it dies
-/// with the tab and its history, so it leaves no new trace of what was read.
+/// A history entry, rather than the page's storage or the server: it goes
+/// with the tab and its history, and stays out of the browser's global
+/// history and of any address shared or bookmarked. It is not gone the
+/// moment the tab is: a browser that restores its last session, or reopens a
+/// closed tab, writes the entry's state to disk and brings it back.
 
 /// One card on the screen: which link, which of the links with that address
 /// (a work can be listed twice on one screen, once per source), and how far
