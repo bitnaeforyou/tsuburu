@@ -143,19 +143,34 @@ export function placeHeld(): boolean {
 let arriving = 0
 const settledLists = new Set<() => void>()
 
+/// What a screen says back about a list it said was arriving.
+export type Arrival = {
+  /// It is all there: answered or failed, and drawn.
+  arrived: () => void
+  /// The screen went before it was: nothing is left to put back, and the
+  /// page on its way out is not one to scroll or focus.
+  left: () => void
+}
+
 /// Says that the list on the screen is still arriving: a reload asking again
 /// for every page it had, or the sections of the search across every source,
-/// each answering on its own. Until the returned function is called, a card
-/// that is not there yet is waited for rather than given up on, and one that
-/// is there is not taken for the place while the rest may still land around it.
-export function listArriving(): () => void {
+/// each answering on its own. Until it has arrived, a card that is not there
+/// yet is waited for rather than given up on, and one that is there is not
+/// taken for the place while the rest may still land around it.
+export function listArriving(): Arrival {
   arriving++
   let done = false
-  return () => {
-    if (done) return
+  const end = () => {
+    if (done) return false
     done = true
     arriving--
-    if (arriving === 0) settledLists.forEach((settled) => settled())
+    return arriving === 0
+  }
+  return {
+    arrived: () => {
+      if (end()) settledLists.forEach((settled) => settled())
+    },
+    left: () => void end(),
   }
 }
 
@@ -195,6 +210,14 @@ function indexOf(links: HTMLElement[], mark: Mark): number {
   return same[mark.nth] ?? -1
 }
 
+/// Not `findLastIndex`, which Android WebView before 97 does not have.
+function lastCopy(links: HTMLElement[], mark: Mark): number {
+  for (let index = links.length - 1; index >= 0; index--) {
+    if (links[index].getAttribute('href') === mark.href) return index
+  }
+  return -1
+}
+
 /// Whether the card at `index` still has a neighbour it had, so the reader
 /// coming back to it sees what they saw around it.
 function staysPut(links: HTMLElement[], index: number, want: Place): boolean {
@@ -213,6 +236,11 @@ function anchorFor(links: HTMLElement[], want: Place): { link: HTMLElement; mark
   if (!want.at) return null
   const at = indexOf(links, want.at)
   if (at >= 0 && staysPut(links, at, want)) return { link: links[at], mark: want.at }
+  // Once the list is all there, a section that failed or no longer lists the
+  // work leaves fewer copies of it than it was opened among. The last one,
+  // among the cards it sat between, is the copy it was.
+  const last = arriving === 0 && at < 0 ? lastCopy(links, want.at) : -1
+  if (last >= 0 && staysPut(links, last, want)) return { link: links[last], mark: want.at }
   // A neighbour stands in only once the list is all there: before that, the
   // card it stands in for may be the part still to come.
   if (arriving > 0) return null
@@ -266,6 +294,14 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
   let moved = !restoring
   let decided = false
   let settling = false
+  /// Whether this restore has scrolled the page yet. Until it has, nothing
+  /// but the reader takes the page off the top: dragging a scrollbar, a
+  /// screen reader's own scroll and the like send no input to see.
+  let scrolledOwn = false
+  let lastY = window.scrollY
+  /// The link focus was put on, so a later answer that takes it off the page
+  /// does not leave focus nowhere.
+  let focused: HTMLElement | undefined
   let frame = 0
   let noteTimer: ReturnType<typeof setTimeout> | undefined
   let observer: MutationObserver | undefined
@@ -277,7 +313,7 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     timers.forEach(clearTimeout)
     cancelAnimationFrame(frame)
     observer?.disconnect()
-    settledLists.delete(attempt)
+    settledLists.delete(onSettled)
   }
 
   const settle = () => {
@@ -288,22 +324,54 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     timers.push(setTimeout(stopRestoring, SETTLE_MS[SETTLE_MS.length - 1] + 1))
   }
 
+  // More came after the page had started to settle: it settles again round
+  // whatever that moved.
+  function onSettled() {
+    settling = false
+    attempt()
+  }
+
+  const nowhere = () => document.activeElement === null || document.activeElement === document.body
+
+  /// Back to the card the reader left from, as if they had never gone; to
+  /// its neighbour, quietly, when it has moved. Only from nowhere: a reader
+  /// who has moved on keeps their focus.
+  function focusCard(link: HTMLElement) {
+    if (!returnFocus || !want?.opened) {
+      decided = true
+      return
+    }
+    if (!decided) {
+      decided = true
+      if (!nowhere()) return
+      link.focus({ preventScroll: true })
+      focused = link
+      return
+    }
+    // Focus follows the card when the link it was put on is gone, or is
+    // still where the reader's focus is but no longer the card.
+    if (!focused || link === focused) return
+    if (document.activeElement === focused || (!focused.isConnected && nowhere())) {
+      link.focus({ preventScroll: true })
+      focused = link
+    }
+  }
+
   function attempt() {
     if (!restoring || !want) return
     const links = workLinks()
     const anchor = anchorFor(links, want)
     if (anchor) {
       const off = anchor.link.getBoundingClientRect().top - anchor.mark.top
-      if (Math.abs(off) > NEAR_ENOUGH_PX) scrollBy(0, off)
-      // Back to the card the reader left from, as if they had never gone;
-      // to its neighbour, quietly, when it has moved. Only from nowhere: a
-      // reader who has moved on keeps their focus.
-      const unfocused = document.activeElement === null || document.activeElement === document.body
-      if (!decided && returnFocus && want.opened && unfocused) anchor.link.focus({ preventScroll: true })
-      decided = true
-      // What is still to come may land above the card and move it; the
-      // settling starts once the list is all there.
-      if (arriving === 0) settle()
+      if (Math.abs(off) > NEAR_ENOUGH_PX) {
+        scrolledOwn = true
+        scrollBy(0, off)
+      }
+      // What is still to come may land around the card, or be the copy of
+      // it that was opened: focus and the settling wait for all of it.
+      if (arriving > 0) return
+      focusCard(anchor.link)
+      settle()
       return
     }
     // Not there yet, or the rest of the list is still on its way.
@@ -311,7 +379,10 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     // None of the cards is listed any more: where the page was. Focus is
     // still the card's to take if it turns up while the page settles.
     const y = want.scrollY ?? 0
-    if (Math.abs(window.scrollY - y) > NEAR_ENOUGH_PX) scrollTo(0, y)
+    if (Math.abs(window.scrollY - y) > NEAR_ENOUGH_PX) {
+      scrolledOwn = true
+      scrollTo(0, y)
+    }
     settle()
   }
 
@@ -337,7 +408,7 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     // that the card is there now.
     observer = new MutationObserver(nextFrame)
     observer.observe(document.body, { childList: true, subtree: true })
-    settledLists.add(attempt)
+    settledLists.add(onSettled)
     attempt()
     // Before the next paint, after whatever the screen drew this turn.
     nextFrame()
@@ -374,6 +445,14 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     notePlace({ ...cards, opened: false, scrollY: Math.max(0, Math.round(window.scrollY)) })
   }
   const onScroll = () => {
+    const y = window.scrollY
+    const leftTop = lastY <= NEAR_ENOUGH_PX && y > NEAR_ENOUGH_PX
+    lastY = y
+    // Off the top before the restore has moved the page is the reader. Not
+    // any change: a page drawn shorter than the work's screen it replaced
+    // pulls its scroll up, never down, and a page at the top is not shifted
+    // by what lands above it.
+    if (restoring && !scrolledOwn && leftTop) onInput()
     if (restoring || !moved) return
     clearTimeout(noteTimer)
     noteTimer = setTimeout(noteScroll, SCROLL_NOTE_MS)

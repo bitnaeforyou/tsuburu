@@ -94,10 +94,22 @@
   // Once, on the way in: the favourites' own state is read on the way into
   // `load`, and answering would otherwise ask for everything here again.
   $effect(() => {
-    untrack(() => {
+    return untrack(() => {
       void library.load().catch(() => {})
-      void api.metaStatus().then((s) => (localAvailable = s.available)).catch(() => {})
-      void readDialogueStatus()
+      // Which sections the search across every source has is up to these
+      // two statuses, so coming back to it the card waits for them as well
+      // as for the sections: until both have answered, a section may still
+      // land above it, or be the one it was opened from.
+      const statuses = sectioned ? listArriving() : undefined
+      void Promise.allSettled([
+        api.metaStatus().then((s) => (localAvailable = s.available)),
+        readDialogueStatus(),
+      ])
+        // Once the sections they bring have started, so the wait goes on
+        // into theirs.
+        .then(() => tick())
+        .finally(() => statuses?.arrived())
+      return () => statuses?.left()
     })
   })
 
@@ -412,7 +424,7 @@
   async function refill(count: number) {
     const asked = key
     const end = () => Math.min(count, params.scope === 'dialogue' ? reachable : total)
-    const arrived = listArriving()
+    const arrival = listArriving()
     refilling = true
     error = null
     try {
@@ -426,7 +438,7 @@
       }
     } finally {
       refilling = false
-      arrived()
+      arrival.arrived()
     }
     if (key === asked && !error) noteCount(untrack(shown))
   }

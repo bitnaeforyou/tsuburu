@@ -85,7 +85,7 @@
     const mine = ++asked
     loading = true
     error = null
-    const arrived = listArriving()
+    const arrival = listArriving()
     refilling = true
     try {
       const page = (from: number, limit: number) =>
@@ -103,7 +103,7 @@
       if (mine === asked) error = cause
     } finally {
       refilling = false
-      arrived()
+      arrival.arrived()
       if (mine === asked) loading = false
     }
   }

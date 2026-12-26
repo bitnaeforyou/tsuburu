@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import * as api from './api'
   import { listArriving } from './place'
   import { t, number } from './i18n.svelte'
@@ -49,40 +49,57 @@
   /// was found.
   let terms = $state<api.Term[]>([])
 
-  let controller: AbortController | null = null
+  const key = $derived([params.query, params.language, params.kind, order].join(' '))
+  /// The tag search alone is sorted as well.
+  const tagKey = $derived(`${key} ${params.sort}`)
+
+  /// Asks for one section, until the search changes or the screen goes.
+  /// Coming back to this list, the card that was opened, and which of its
+  /// copies, is only known once every section has answered or failed, and
+  /// been drawn, so the restore waits for each.
+  function fetching(load: (signal: AbortSignal) => Promise<void>) {
+    const controller = new AbortController()
+    const arrival = listArriving()
+    void load(controller.signal)
+      .then(() => tick())
+      .finally(arrival.arrived)
+    return () => {
+      controller.abort()
+      arrival.left()
+    }
+  }
+
+  // One effect per section, each run again only by what it is asked with.
+  // Which sections there are is known only when the search screen's
+  // statuses answer, and one answering late adds or drops its own section:
+  // starting them all again took the others off the page, with the card
+  // focus had been put back on, and asked hitomi twice.
+  $effect(() => {
+    void key
+    const available = dialogueAvailable
+    dialogue = { state: available ? 'loading' : 'done', total: 0, items: [] }
+    if (available) return untrack(() => fetching(loadDialogue))
+  })
 
   $effect(() => {
-    const key = [params.query, params.language, params.kind, order].join(' ')
     void key
-    controller?.abort()
-    controller = new AbortController()
-    const signal = controller.signal
-    dialogue = { state: dialogueAvailable ? 'loading' : 'done', total: 0, items: [] }
-    titles = { state: localAvailable ? 'loading' : 'done', total: 0, items: [] }
+    const available = localAvailable
+    titles = { state: available ? 'loading' : 'done', total: 0, items: [] }
+    if (available) return untrack(() => fetching(loadTitles))
+  })
+
+  $effect(() => {
+    void tagKey
     tags = { state: 'loading', total: 0, items: [] }
     terms = []
-
-    // The sections answer one by one. Coming back to this list, the card
-    // that was opened, and which of its copies, is only known once every
-    // section has answered or failed, and drawn.
-    const arrived = listArriving()
-    const loads: Promise<void>[] = []
-    if (dialogueAvailable) loads.push(loadDialogue(signal))
-    if (localAvailable) loads.push(loadTitles(signal))
-    loads.push(loadTags(signal))
-    void Promise.all(loads)
-      .then(() => tick())
-      .finally(arrived)
-    return () => {
-      controller?.abort()
-      arrived()
-    }
+    return untrack(() => fetching(loadTags))
   })
 
   async function loadDialogue(signal: AbortSignal) {
     try {
       // One more than shown, purely to know whether to say "at least".
       const found = await api.dialogueSearch(params.query, 0, DIALOGUE_PREVIEW + 1, order, signal)
+      if (signal.aborted) return
       dialogue = {
         state: 'done',
         total: Math.min(found.hits.length, DIALOGUE_PREVIEW),
@@ -90,7 +107,7 @@
         items: found.hits.slice(0, DIALOGUE_PREVIEW),
       }
     } catch {
-      dialogue = { state: 'failed', total: 0, items: [] }
+      if (!signal.aborted) dialogue = { state: 'failed', total: 0, items: [] }
     }
   }
 
@@ -106,9 +123,10 @@
         },
         signal,
       )
+      if (signal.aborted) return
       titles = { state: 'done', total: page.total, items: page.ids }
     } catch {
-      titles = { state: 'failed', total: 0, items: [] }
+      if (!signal.aborted) titles = { state: 'failed', total: 0, items: [] }
     }
   }
 
@@ -126,10 +144,11 @@
         order,
         signal,
       )
+      if (signal.aborted) return
       tags = { state: 'done', total: page.total, items: page.ids }
       terms = page.terms
     } catch {
-      tags = { state: 'failed', total: 0, items: [] }
+      if (!signal.aborted) tags = { state: 'failed', total: 0, items: [] }
     }
   }
 

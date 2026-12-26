@@ -778,3 +778,12 @@ describe('a search reloaded after its kept results are gone', () => {
     expect(asked.search.mock.calls.map(([params]) => [params.offset, params.limit])).toEqual([[100, 50]])
   })
 })
+
+describe('the search across every source', () => {
+  test('asks hitomi once, though the statuses that add its other sections answer after it', async () => {
+    opened({ scope: 'all', query: 'glasses' })
+    await waitFor(() => expect(asked.dialogue).toHaveBeenCalled())
+    await waitFor(() => expect(asked.local).toHaveBeenCalled())
+    expect(asked.search).toHaveBeenCalledTimes(1)
+  })
+})
