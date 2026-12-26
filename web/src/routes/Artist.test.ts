@@ -12,8 +12,10 @@ import Artist from './Artist.svelte'
 const asked = vi.hoisted(() => ({
   artist: vi.fn(),
   failFrom: Infinity,
-  /** From where on an answer never comes, for a refill still running. */
+  /** From where on an answer waits until the case ends, for a refill still running. */
   hangFrom: Infinity,
+  /** Fails the answers held back, so none is left out once the case is over. */
+  held: [] as ((cause: unknown) => void)[],
 }))
 const TOTAL = 120
 
@@ -24,7 +26,7 @@ vi.mock('../lib/api', async (original) => ({
   artist: async (name: string, from: number, limit: number) => {
     asked.artist(name, from, limit)
     if (from >= asked.failFrom) throw new Error('offline')
-    if (from >= asked.hangFrom) return new Promise(() => {})
+    if (from >= asked.hangFrom) return new Promise((_, fail) => asked.held.push(fail))
     const ids = Array.from({ length: Math.max(0, Math.min(limit, TOTAL - from)) }, (_, at) => 777000001 + from + at)
     return { name, total: TOTAL, ids, following: false, languages: [['korean', 60]] }
   },
@@ -48,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   document.removeEventListener('click', stayOnList)
+  asked.held.splice(0).forEach((fail) => fail(new Error('the case is over')))
   vi.unstubAllGlobals()
 })
 
@@ -163,6 +166,23 @@ describe('an artist list', () => {
     await fireEvent.change(view.getByRole('combobox'), { target: { value: 'korean' } })
     await waitFor(() => expect(cards()).toHaveLength(25))
     expect(heldCount()).toBe(25)
+  })
+
+  test('a refill still out when the screen goes does not hold the next list back', async () => {
+    notePlace({ count: 110 })
+    asked.hangFrom = 100
+    const view = render(Artist, { artist: 'placeholder' })
+    await waitFor(() => expect(asked.artist).toHaveBeenCalledWith('placeholder', 100, 10))
+    view.unmount()
+
+    // Back to the list the work was opened from, while that refill still asks.
+    const main = document.body.appendChild(document.createElement('main'))
+    main.innerHTML = '<a href="#/g/777000900">777000900</a>'
+    history.replaceState({ tsuburuPlace: { at: { href: '#/g/777000900', nth: 0, top: 0 }, opened: true } }, '')
+    const teardown = keepPlace({ returnFocus: true })
+    expect(document.activeElement).toBe(main.querySelector('a'))
+    teardown()
+    main.remove()
   })
 
   test('another language on the same entry forgets the card the place was kept by', async () => {

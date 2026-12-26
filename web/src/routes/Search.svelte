@@ -24,7 +24,7 @@
   import { forget as forgetCards } from '../lib/cards.svelte'
   import { keepThisVisit } from '../lib/kept'
   import { keepScroll } from '../lib/keepScroll.svelte'
-  import { heldCount, listArriving, noteCount, placeHeld } from '../lib/place'
+  import { heldCount, listArriving, noteCount, placeHeld, type Arrival } from '../lib/place'
   import { MOST_PER_REQUEST } from '../lib/listings'
   import ErrorNote from '../lib/ErrorNote.svelte'
   import Card from '../lib/Card.svelte'
@@ -46,6 +46,11 @@
   let { params }: { params: SearchState } = $props()
 
   const PAGE = 25
+  /// The longest the restore waits on the statuses before it decides focus.
+  /// With recognition on, the dialogue status asks hitomi for lists that may
+  /// take up to about twenty seconds; a section they add after this lands
+  /// like any other late section, and focus already given stays.
+  const STATUS_HOLD_MS = 1500
 
   let ids = $state<number[]>([])
   let terms = $state<api.Term[]>([])
@@ -91,16 +96,22 @@
   /// mount, so the only way to make it ask again is to build it again.
   let generation = $state(0)
 
+  /// Whether the statuses asked on the way in are still out.
+  let statusesPending = $state(true)
+  /// What the search across every source says while they are.
+  let statusHold: Arrival | undefined
+
+  function releaseStatusHold() {
+    const hold = statusHold
+    statusHold = undefined
+    hold?.arrived()
+  }
+
   // Once, on the way in: the favourites' own state is read on the way into
   // `load`, and answering would otherwise ask for everything here again.
   $effect(() => {
-    return untrack(() => {
+    untrack(() => {
       void library.load().catch(() => {})
-      // Which sections the search across every source has is up to these
-      // two statuses, so coming back to it the card waits for them as well
-      // as for the sections: until both have answered, a section may still
-      // land above it, or be the one it was opened from.
-      const statuses = sectioned ? listArriving() : undefined
       void Promise.allSettled([
         api.metaStatus().then((s) => (localAvailable = s.available)),
         readDialogueStatus(),
@@ -108,9 +119,29 @@
         // Once the sections they bring have started, so the wait goes on
         // into theirs.
         .then(() => tick())
-        .finally(() => statuses?.arrived())
-      return () => statuses?.left()
+        .finally(() => {
+          statusesPending = false
+          releaseStatusHold()
+        })
     })
+  })
+
+  // Which sections the search across every source has is up to the two
+  // statuses, so coming back to it the card waits for them as well as for
+  // the sections: until both have answered, a section may still land above
+  // it, or be the one it was opened from. Per entry, as the screen stays
+  // mounted from one search to the next, and for so long only.
+  $effect(() => {
+    if (!sectioned || !statusesPending) return
+    const hold = listArriving()
+    statusHold = hold
+    const cap = setTimeout(releaseStatusHold, STATUS_HOLD_MS)
+    return () => {
+      clearTimeout(cap)
+      if (statusHold !== hold) return
+      statusHold = undefined
+      hold.left()
+    }
   })
 
   async function readDialogueStatus() {
@@ -417,6 +448,13 @@
 
   /// Set while a refill runs.
   let refilling = false
+  /// What the refills running said, so the screen going releases them: the
+  /// next screen's focus waits for every list said to be arriving.
+  const refillArrivals = new Set<Arrival>()
+  $effect(() => () => {
+    refillArrivals.forEach((arrival) => arrival.left())
+    refillArrivals.clear()
+  })
 
   /// Asks for the first `count` results again, in as few answers as the
   /// server allows, going on from what a refill cut short had got. Stops when
@@ -425,6 +463,7 @@
     const asked = key
     const end = () => Math.min(count, params.scope === 'dialogue' ? reachable : total)
     const arrival = listArriving()
+    refillArrivals.add(arrival)
     refilling = true
     error = null
     try {
@@ -438,6 +477,7 @@
       }
     } finally {
       refilling = false
+      refillArrivals.delete(arrival)
       arrival.arrived()
     }
     if (key === asked && !error) noteCount(untrack(shown))

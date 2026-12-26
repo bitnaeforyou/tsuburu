@@ -8,7 +8,7 @@
   import { preferred, remember } from '../lib/preferences'
   import { keepScroll } from '../lib/keepScroll.svelte'
   import { fillTo, keepListing, recallListing } from '../lib/listings'
-  import { forgetCards, heldCount, listArriving, noteCount } from '../lib/place'
+  import { forgetCards, heldCount, listArriving, noteCount, type Arrival } from '../lib/place'
   import { untrack } from 'svelte'
 
   // A series lists the same way an artist does and comes from the same kind
@@ -80,6 +80,13 @@
   /// ends after the one that replaced it has started.
   let refillAsked = 0
   const refilling = () => refillAsked !== 0 && refillAsked === asked
+  /// What the refills running said, so the screen going releases them: the
+  /// next screen's focus waits for every list said to be arriving.
+  const refillArrivals = new Set<Arrival>()
+  $effect(() => () => {
+    refillArrivals.forEach((arrival) => arrival.left())
+    refillArrivals.clear()
+  })
 
   /// Asks again for as many works as were loaded before the reload, going on
   /// from what a refill that failed partway had got.
@@ -88,6 +95,7 @@
     loading = true
     error = null
     const arrival = listArriving()
+    refillArrivals.add(arrival)
     refillAsked = mine
     try {
       const page = (from: number, limit: number) =>
@@ -105,6 +113,7 @@
       if (mine === asked) error = cause
     } finally {
       if (refillAsked === mine) refillAsked = 0
+      refillArrivals.delete(arrival)
       arrival.arrived()
       if (mine === asked) loading = false
     }
