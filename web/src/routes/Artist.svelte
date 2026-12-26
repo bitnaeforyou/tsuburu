@@ -73,11 +73,13 @@
     keepListing(listed, { info, ids, offset })
     // A refill on its way, or one that stopped partway, is not what the
     // reader had loaded; the entry keeps the count it is to be filled to.
-    if (!error && !refilling) noteCount(ids.length)
+    if (!error && !refilling()) noteCount(ids.length)
   })
 
-  /// Set while a refill runs.
-  let refilling = false
+  /// Which fetch the refill running is, if any: a refill that was replaced
+  /// ends after the one that replaced it has started.
+  let refillAsked = 0
+  const refilling = () => refillAsked !== 0 && refillAsked === asked
 
   /// Asks again for as many works as were loaded before the reload, going on
   /// from what a refill that failed partway had got.
@@ -86,7 +88,7 @@
     loading = true
     error = null
     const arrival = listArriving()
-    refilling = true
+    refillAsked = mine
     try {
       const page = (from: number, limit: number) =>
         namespace === 'series'
@@ -102,7 +104,7 @@
     } catch (cause) {
       if (mine === asked) error = cause
     } finally {
-      refilling = false
+      if (refillAsked === mine) refillAsked = 0
       arrival.arrived()
       if (mine === asked) loading = false
     }

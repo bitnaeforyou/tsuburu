@@ -9,7 +9,12 @@ import { forgetListings } from '../lib/listings'
 import { heldCount, heldPlace, keepPlace, notePlace, placeHeld } from '../lib/place'
 import Artist from './Artist.svelte'
 
-const asked = vi.hoisted(() => ({ artist: vi.fn(), failFrom: Infinity }))
+const asked = vi.hoisted(() => ({
+  artist: vi.fn(),
+  failFrom: Infinity,
+  /** From where on an answer never comes, for a refill still running. */
+  hangFrom: Infinity,
+}))
 const TOTAL = 120
 
 vi.mock('../lib/AppHeader.svelte', () => ({ default: () => {} }))
@@ -19,6 +24,7 @@ vi.mock('../lib/api', async (original) => ({
   artist: async (name: string, from: number, limit: number) => {
     asked.artist(name, from, limit)
     if (from >= asked.failFrom) throw new Error('offline')
+    if (from >= asked.hangFrom) return new Promise(() => {})
     const ids = Array.from({ length: Math.max(0, Math.min(limit, TOTAL - from)) }, (_, at) => 777000001 + from + at)
     return { name, total: TOTAL, ids, following: false, languages: [['korean', 60]] }
   },
@@ -32,6 +38,7 @@ const stayOnList = (event: Event) => event.preventDefault()
 beforeEach(() => {
   document.addEventListener('click', stayOnList)
   asked.failFrom = Infinity
+  asked.hangFrom = Infinity
   forgetListings()
   history.replaceState(null, '')
   asked.artist.mockReset()
@@ -144,6 +151,18 @@ describe('an artist list', () => {
     await fireEvent.click(view.getByRole('button', { name: t('common.retry') }))
     await waitFor(() => expect(cards()).toHaveLength(110))
     expect(asked.artist.mock.calls).toEqual([['placeholder', 100, 10]])
+  })
+
+  test('another language picked while a refill runs notes the count of the list now shown', async () => {
+    notePlace({ count: 110 })
+    asked.hangFrom = 100
+    const view = render(Artist, { artist: 'placeholder' })
+    // The refill has its first hundred and waits on the rest.
+    await waitFor(() => expect(asked.artist).toHaveBeenCalledWith('placeholder', 100, 10))
+    asked.hangFrom = Infinity
+    await fireEvent.change(view.getByRole('combobox'), { target: { value: 'korean' } })
+    await waitFor(() => expect(cards()).toHaveLength(25))
+    expect(heldCount()).toBe(25)
   })
 
   test('another language on the same entry forgets the card the place was kept by', async () => {
