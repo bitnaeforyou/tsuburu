@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  /// Warned once per document, as the lists' place keeping does: a refused
+  /// write is not worth a warning per page.
+  let addressWarned = false
+</script>
+
 <script lang="ts">
   import * as api from '../lib/api'
   import { keptThisVisit } from '../lib/kept'
@@ -23,6 +29,8 @@
 
   /** 진행 상황을 쓰기 전에 기다리는 시간. 페이지마다 쓰면 디스크가 시끄럽다. */
   const SAVE_DELAY = 1000
+  /// How long the page on screen stays put before the address takes it.
+  const ADDRESS_DELAY = 400
 
   let bar = $state<HTMLElement>()
   let counter = $state<HTMLElement>()
@@ -284,18 +292,42 @@
   // button, the iPhone's edge swipe forward) opens the address's page, and the
   // save above would otherwise put the page reading started at over the one
   // it reached.
+  //
+  // Written once the page has stayed put, not per page: dragging the scrubber
+  // or flicking through a long work turns dozens of pages a second, and Safari
+  // refuses more than about a hundred history writes in thirty seconds, a
+  // budget the lists' own place keeping draws on too.
+  const addressing = settling(ADDRESS_DELAY)
+
   $effect(() => {
     const page = current
     if (!gallery || !reading) return
-    const shown = parse(location.hash)
-    if (shown.name !== 'gallery' || shown.id !== id || shown.page === null || shown.page === page) return
-    history.replaceState(history.state, '', toGallery(id, page))
+    const work = id
+    addressing.later(() => showPage(work, page))
   })
+
+  function showPage(work: number, page: number) {
+    // Checked when written, not when asked: by then the address may be
+    // another entry's, and a write would land on it.
+    const shown = parse(location.hash)
+    if (shown.name !== 'gallery' || shown.id !== work || shown.page === null || shown.page === page) return
+    try {
+      history.replaceState(history.state, '', toGallery(work, page))
+    } catch (cause) {
+      // Safari throws once the writes come too fast. The next one gets
+      // through, and only the page in the address is behind meanwhile.
+      if (!addressWarned) console.warn('the page reached could not be kept in the address:', cause)
+      addressWarned = true
+    }
+  }
 
   $effect(() => {
     if (!reading) return
     void id
-    const leave = () => saving.now()
+    const leave = () => {
+      addressing.now()
+      saving.now()
+    }
     // A phone shell put away and then ended may send no pagehide; being
     // hidden is the last thing the page is sure to hear.
     const hidden = () => {
@@ -313,11 +345,18 @@
   // 갤러리 URL로 바로 들어오면 돌아갈 히스토리가 없다. 그럴 때는 마지막
   // 검색으로, 그것도 없으면 검색 화면으로 보낸다.
   function back() {
+    // The address takes the page reached before the history moves on from it.
+    addressing.now()
     if (history.length > 1) {
       history.back()
       return
     }
     location.hash = keptThisVisit('tsuburu.lastSearch') ?? toSearch()
+  }
+
+  function showInfo() {
+    addressing.now()
+    location.hash = toGallery(id)
   }
 
   /// Opening the reader is a step of its own, so closing it comes back here
@@ -350,7 +389,7 @@
     </button>
   {/if}
   {#if gallery && reading}
-    <button class="info" onclick={() => (location.hash = toGallery(id))} title={t('gallery.info')}><span class="label">{t('gallery.info')}</span></button>
+    <button class="info" onclick={showInfo} title={t('gallery.info')}><span class="label">{t('gallery.info')}</span></button>
     <span bind:this={counter} class="counter">{current + 1} / {gallery.pages.length}</span>
   {/if}
   <LocalePicker />

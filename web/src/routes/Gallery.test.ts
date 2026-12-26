@@ -4,18 +4,27 @@
 
 import { tick } from 'svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { cleanup, render } from '@testing-library/svelte'
+import { cleanup, fireEvent, render } from '@testing-library/svelte'
 import Gallery from './Gallery.svelte'
 import { parse, toGallery } from '../lib/router'
 
 const saved = vi.hoisted(() => ({ calls: [] as [number, number][] }))
 const shelf = vi.hoisted(() => ({ unavailable: false }))
+const work = vi.hoisted(() => ({ pages: 3 }))
+/// Turns the page the way the reader's bars do, through their bound `current`.
+const bar = vi.hoisted(() => ({ turn: (page: number) => void page }))
 
 vi.mock('../lib/LocalePicker.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Card.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/Grid.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/ReaderView.svelte', () => ({ default: () => {} }))
-vi.mock('../lib/ReaderBar.svelte', () => ({ default: () => {} }))
+vi.mock('../lib/ReaderBar.svelte', () => ({
+  default: (_anchor: unknown, props: { current: number }) => {
+    bar.turn = (page) => {
+      props.current = page
+    }
+  },
+}))
 vi.mock('../lib/PageGrid.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/ReadHint.svelte', () => ({ default: () => {} }))
 vi.mock('../lib/CopyNumber.svelte', () => ({ default: () => {} }))
@@ -44,7 +53,7 @@ vi.mock('../lib/api', async (original) => ({
     groups: [],
     characters: [],
     series: [],
-    pages: [0, 1, 2].map(() => ({ src: `/img/${'a'.repeat(64)}.avif`, width: 10, height: 20 })),
+    pages: Array.from({ length: work.pages }, () => ({ src: `/img/${'a'.repeat(64)}.avif`, width: 10, height: 20 })),
   }),
   history: async () => ({ items: [] }),
   downloadStatus: async () => null,
@@ -57,10 +66,13 @@ vi.mock('../lib/api', async (original) => ({
 }))
 
 const WORK = 777_000_001
+/// The quiet the reader's address waits for, as `Gallery.svelte` sets it.
+const ADDRESS_DELAY = 400
 
 beforeEach(() => {
   saved.calls = []
   shelf.unavailable = false
+  work.pages = 3
   vi.useFakeTimers()
   vi.stubGlobal('scrollTo', vi.fn())
 })
@@ -68,9 +80,18 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  history.replaceState(null, '', '#/')
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
+
+/// Turns the page as the reader does: the screen's props stay as they are.
+/// `rerender` replaces every prop at once, which also starts again whatever
+/// watches the work's id.
+async function turnTo(page: number) {
+  bar.turn(page)
+  await settle()
+}
 
 async function settle() {
   for (let i = 0; i < 5; i++) {
@@ -168,6 +189,7 @@ test('coming back to the reader through history keeps the page reached', async (
   // The reader view is a stub here, so the page is turned through the address.
   await shown.rerender({ id: WORK, startPage: 2 })
   await settle()
+  vi.advanceTimersByTime(ADDRESS_DELAY)
 
   const readerAddress = location.hash
   expect(readerAddress).toBe(toGallery(WORK, 2))
@@ -190,6 +212,79 @@ test('the address is left alone when it is not this reader', async () => {
   await settle()
   await shown.rerender({ id: WORK, startPage: 2 })
   await settle()
+  vi.advanceTimersByTime(ADDRESS_DELAY)
 
   expect(location.hash).toBe(toGallery(WORK + 1, 0))
+})
+
+// Safari refuses more than about a hundred history writes in thirty seconds,
+// and dragging the scrubber across a long work turns a page per step.
+test('scrubbing across a long work writes the address once', async () => {
+  work.pages = 150
+  history.replaceState(null, '', toGallery(WORK, 0))
+  render(Gallery, { id: WORK, startPage: 0 })
+  await settle()
+  const writes = vi.spyOn(history, 'replaceState')
+  for (let page = 1; page < 150; page++) await turnTo(page)
+  vi.advanceTimersByTime(ADDRESS_DELAY)
+
+  expect(writes).toHaveBeenCalledTimes(1)
+  expect(location.hash).toBe(toGallery(WORK, 149))
+})
+
+// The lists keep their place on the history entry's state; the reader's
+// address must not drop it.
+test('the address write keeps the history entry state', async () => {
+  history.replaceState({ tsuburuPlace: { count: 3 } }, '', toGallery(WORK, 0))
+  render(Gallery, { id: WORK, startPage: 0 })
+  await settle()
+  await turnTo(2)
+  vi.advanceTimersByTime(ADDRESS_DELAY)
+
+  expect(location.hash).toBe(toGallery(WORK, 2))
+  expect(history.state).toEqual({ tsuburuPlace: { count: 3 } })
+})
+
+test('a refused address write is caught and warned about once', async () => {
+  history.replaceState(null, '', toGallery(WORK, 0))
+  render(Gallery, { id: WORK, startPage: 0 })
+  await settle()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(history, 'replaceState').mockImplementation(() => {
+    throw new DOMException('too many calls', 'SecurityError')
+  })
+  for (const page of [1, 2, 1]) {
+    await turnTo(page)
+    expect(() => vi.advanceTimersByTime(ADDRESS_DELAY)).not.toThrow()
+  }
+
+  expect(warn).toHaveBeenCalledTimes(1)
+  expect(location.hash).toBe(toGallery(WORK, 0))
+})
+
+test('the info button writes the page reached before it leaves', async () => {
+  history.replaceState(null, '', toGallery(WORK, 0))
+  const shown = render(Gallery, { id: WORK, startPage: 0 })
+  await settle()
+  await turnTo(2)
+  const writes = vi.spyOn(history, 'replaceState')
+
+  const info = shown.container.querySelector('button.info')
+  if (!info) throw new Error('the reader has no info button')
+  await fireEvent.click(info)
+
+  expect(writes).toHaveBeenCalledWith(null, '', toGallery(WORK, 2))
+  expect(location.hash).toBe(toGallery(WORK))
+})
+
+test('leaving the page itself writes the page reached at once', async () => {
+  history.replaceState(null, '', toGallery(WORK, 0))
+  render(Gallery, { id: WORK, startPage: 0 })
+  await settle()
+  await turnTo(2)
+  expect(location.hash).toBe(toGallery(WORK, 0))
+
+  dispatchEvent(new Event('pagehide'))
+
+  expect(location.hash).toBe(toGallery(WORK, 2))
 })
