@@ -346,11 +346,14 @@ test('pages that keep turning still write the address every two seconds', async 
 })
 
 /// Until the history has gone to another entry. jsdom moves through it a
-/// task later, as browsers do.
+/// task later, as browsers do: a zero-delay timer that sets another one, on
+/// the faked clock, which moves a zero delay set while it ticks one
+/// millisecond on. So a traversal takes exactly 1 ms of fake time, and what
+/// was pending before it for longer still is after it.
 async function traversed(move: () => void) {
   const moved = new Promise((resolve) => addEventListener('popstate', resolve, { once: true }))
   move()
-  await vi.waitFor(() => moved, { timeout: 1000 })
+  await vi.advanceTimersByTimeAsync(1)
   await moved
   await settle()
 }
