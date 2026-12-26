@@ -562,6 +562,69 @@ describe('the reader, while the list is on its way', () => {
   })
 })
 
+describe('a scroll the restore asked for that moved nothing', () => {
+  test('does not hide the reader taking the page off the top', async () => {
+    leftFromHitomi(777000006, 1500)
+    // At the top of a page too short for it, the scroll goes nowhere.
+    vi.stubGlobal('scrollBy', vi.fn())
+    teardown = keepPlace({ returnFocus: true })
+    const { arrived } = listArriving()
+    sections(HITOMI)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(scrollBy).toHaveBeenCalled()
+    expect(window.scrollY).toBe(0)
+    // The reader drags the scrollbar while the snapshot is on its way.
+    scrolled(400)
+    dispatchEvent(new Event('scroll'))
+    const asked = vi.mocked(scrollBy).mock.calls.length
+    sections(SNAPSHOT, HITOMI)
+    arrived()
+    await vi.advanceTimersByTimeAsync(3100)
+    expect(scrollBy).toHaveBeenCalledTimes(asked)
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
+describe('the same work in three sections', () => {
+  const DIALOGUE = [777000004, 777000020]
+  const inSections = (...lists: [string, number[]][]) =>
+    layout(
+      lists
+        .flatMap(([section, ids]) =>
+          ids.map((id) => `<article data-list-section="${section}"><a href="#/g/${id}">${id}</a></article>`),
+        )
+        .join(''),
+    )
+
+  test('opened from the middle copy, the first section failing: focus on the copy it was', async () => {
+    inSections(['dialogue', DIALOGUE], ['local', SNAPSHOT], ['hitomi', HITOMI])
+    scrolled(1200)
+    const keeping = keepPlace({ returnFocus: true })
+    copies(777000004)[1].click()
+    keeping()
+    expect(heldPlace()?.at).toMatchObject({ href: '#/g/777000004', nth: 1, section: 'local' })
+    document.body.innerHTML = ''
+    scrolled(0)
+
+    teardown = keepPlace({ returnFocus: true })
+    const { arrived } = listArriving()
+    // The dialogue section failed. Counted by copies, the second is hitomi's
+    // now, and it sits after a 777000003 as the snapshot's copy did.
+    inSections(['local', SNAPSHOT], ['hitomi', HITOMI])
+    arrived()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(document.activeElement).toBe(copies(777000004)[0])
+  })
+
+  test('a place noted before sections were named is still found by its count', async () => {
+    notePlace({ at: { href: '#/g/777000004', nth: 1, top: 0 }, opened: true })
+    teardown = keepPlace({ returnFocus: true })
+    inSections(['local', SNAPSHOT], ['hitomi', HITOMI])
+    await vi.advanceTimersByTimeAsync(20)
+    expect(document.activeElement).toBe(copies(777000004)[1])
+  })
+})
+
 describe('focus once given', () => {
   test('follows the card when the link it was on is drawn again', async () => {
     leftFromHitomi(777000006, 1500)

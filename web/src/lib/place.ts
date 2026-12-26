@@ -13,8 +13,10 @@
 
 /// One card on the screen: which link, which of the links with that address
 /// (a work can be listed twice on one screen, once per source), and how far
-/// from the top of the screen it sat.
-export type Mark = { href: string; nth: number; top: number }
+/// from the top of the screen it sat. On a screen of sections, also which
+/// section it was in: once a section fails, the count of copies before it
+/// no longer tells the copies apart.
+export type Mark = { href: string; nth: number; top: number; section?: string }
 
 export type Place = {
   /// The card the place is kept by: the work that was opened, or the first
@@ -70,13 +72,17 @@ export const PLACING_CLASS = 'placing'
 
 const INPUTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
 
+/// Names the section of a screen a card is listed in (`AllResults.svelte`).
+const SECTION_ATTRIBUTE = 'data-list-section'
+
 let warned = false
 
 function asMark(value: unknown): Mark | undefined {
   if (!value || typeof value !== 'object') return undefined
   const { href, nth, top } = value as Record<string, unknown>
   if (typeof href !== 'string' || typeof nth !== 'number' || typeof top !== 'number') return undefined
-  return { href, nth, top }
+  const { section } = value as Record<string, unknown>
+  return typeof section === 'string' ? { href, nth, top, section } : { href, nth, top }
 }
 
 function asMarks(value: unknown): Mark[] {
@@ -109,8 +115,9 @@ export function notePlace(change: Place) {
   try {
     history.replaceState({ ...others, [KEY]: place }, '')
   } catch (cause) {
-    // Safari throws once the writes come too fast. The next one gets through,
-    // and only the place is lost meanwhile, so it is said once.
+    // Safari throws once the writes come too fast, until its thirty-second
+    // window ends. The write is not tried again, so the place stays as last
+    // noted until the next note, and it is said once.
     if (!warned) console.warn('where the list was left could not be noted:', cause)
     warned = true
   }
@@ -186,10 +193,16 @@ function workLinks(): HTMLElement[] {
   )
 }
 
+function sectionOf(link: HTMLElement): string | undefined {
+  return link.closest(`[${SECTION_ATTRIBUTE}]`)?.getAttribute(SECTION_ATTRIBUTE) ?? undefined
+}
+
 function markOf(links: HTMLElement[], index: number): Mark {
   const href = links[index].getAttribute('href') ?? ''
   const nth = links.slice(0, index).filter((link) => link.getAttribute('href') === href).length
-  return { href, nth, top: links[index].getBoundingClientRect().top }
+  const mark = { href, nth, top: links[index].getBoundingClientRect().top }
+  const section = sectionOf(links[index])
+  return section === undefined ? mark : { ...mark, section }
 }
 
 /// The card at `index` and the cards beside it, as a place to come back to.
@@ -204,6 +217,10 @@ function around(links: HTMLElement[], index: number): Pick<Place, 'at' | 'after'
 }
 
 function indexOf(links: HTMLElement[], mark: Mark): number {
+  // A section lists a work once, so the section alone names the copy.
+  if (mark.section !== undefined) {
+    return links.findIndex((link) => link.getAttribute('href') === mark.href && sectionOf(link) === mark.section)
+  }
   const same = links.flatMap((link, index) => (link.getAttribute('href') === mark.href ? [index] : []))
   // Only the copy it was: another copy of the work sits in another section,
   // among other cards, and the one it was may be in a section still to come.
@@ -238,8 +255,9 @@ function anchorFor(links: HTMLElement[], want: Place): { link: HTMLElement; mark
   if (at >= 0 && staysPut(links, at, want)) return { link: links[at], mark: want.at }
   // Once the list is all there, a section that failed or no longer lists the
   // work leaves fewer copies of it than it was opened among. The last one,
-  // among the cards it sat between, is the copy it was.
-  const last = arriving === 0 && at < 0 ? lastCopy(links, want.at) : -1
+  // among the cards it sat between, is the copy it was. A mark that names its
+  // section needs no guess: that section no longer lists it.
+  const last = arriving === 0 && at < 0 && want.at.section === undefined ? lastCopy(links, want.at) : -1
   if (last >= 0 && staysPut(links, last, want)) return { link: links[last], mark: want.at }
   // A neighbour stands in only once the list is all there: before that, the
   // card it stands in for may be the part still to come.
@@ -294,9 +312,11 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
   let moved = !restoring
   let decided = false
   let settling = false
-  /// Whether this restore has scrolled the page yet. Until it has, nothing
-  /// but the reader takes the page off the top: dragging a scrollbar, a
-  /// screen reader's own scroll and the like send no input to see.
+  /// Whether this restore has moved the page yet. Until it has, nothing but
+  /// the reader takes the page off the top: dragging a scrollbar, a screen
+  /// reader's own scroll and the like send no input to see. A scroll that
+  /// moved nothing, asked for at the top of a page too short for it, does
+  /// not count.
   let scrolledOwn = false
   let lastY = window.scrollY
   /// The link focus was put on, so a later answer that takes it off the page
@@ -357,16 +377,19 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     }
   }
 
+  function scrollOwn(scroll: () => void) {
+    const before = window.scrollY
+    scroll()
+    if (window.scrollY !== before) scrolledOwn = true
+  }
+
   function attempt() {
     if (!restoring || !want) return
     const links = workLinks()
     const anchor = anchorFor(links, want)
     if (anchor) {
       const off = anchor.link.getBoundingClientRect().top - anchor.mark.top
-      if (Math.abs(off) > NEAR_ENOUGH_PX) {
-        scrolledOwn = true
-        scrollBy(0, off)
-      }
+      if (Math.abs(off) > NEAR_ENOUGH_PX) scrollOwn(() => scrollBy(0, off))
       // What is still to come may land around the card, or be the copy of
       // it that was opened: focus and the settling wait for all of it.
       if (arriving > 0) return
@@ -379,10 +402,7 @@ export function keepPlace({ returnFocus }: KeepPlaceOptions): () => void {
     // None of the cards is listed any more: where the page was. Focus is
     // still the card's to take if it turns up while the page settles.
     const y = want.scrollY ?? 0
-    if (Math.abs(window.scrollY - y) > NEAR_ENOUGH_PX) {
-      scrolledOwn = true
-      scrollTo(0, y)
-    }
+    if (Math.abs(window.scrollY - y) > NEAR_ENOUGH_PX) scrollOwn(() => scrollTo(0, y))
     settle()
   }
 

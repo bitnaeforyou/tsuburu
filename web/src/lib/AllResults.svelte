@@ -194,7 +194,7 @@
 {/snippet}
 
 {#if dialogueAvailable && (dialogue.state === 'loading' || dialogue.items.length)}
-  <section>
+  <section data-list-section="dialogue">
     {@render heading(t('search.scopeDialogue'), dialogue, toSearch({ ...params, scope: 'dialogue' }))}
     {#key params.query}
       <DialogueHitList hits={dialogue.items} />
@@ -203,7 +203,7 @@
 {/if}
 
 {#if localAvailable && (titles.state === 'loading' || titles.items.length)}
-  <section>
+  <section data-list-section="local">
     {@render heading(t('search.scopeLocal'), titles, toSearch({ ...params, scope: 'local' }))}
     <Grid>
       {#each titles.items as id (id)}
@@ -213,7 +213,7 @@
   </section>
 {/if}
 
-<section>
+<section data-list-section="hitomi">
   {@render heading(t('search.scopeHitomi'), tags, toSearch({ ...params, scope: 'hitomi' }))}
   <Grid>
     {#each tags.items as id (id)}
