@@ -12,7 +12,7 @@
   import Shelves from '../lib/Shelves.svelte'
   import ShelfPicker from '../lib/ShelfPicker.svelte'
   import { asPicked, onShelf, stillThere, type Picked, moveTo } from '../lib/folders'
-  import { heldView, noteView } from '../lib/place'
+  import { heldView, viewNotesHere } from '../lib/place'
 
   let items = $state<api.Favorite[]>([])
   let artists = $state<api.FollowedArtist[]>([])
@@ -29,6 +29,7 @@
   // Back to this entry shows the shelf and order a work was opened from, so
   // the card the place is kept by is among the cards it was among.
   const view = heldView()
+  const noteView = viewNotesHere()
   let noted: { shelf: Picked; order: Order } = {
     shelf: asPicked(view.shelf),
     order: ORDERS.find((option) => option.value === view.order)?.value ?? 'added',

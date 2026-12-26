@@ -145,12 +145,23 @@ export function heldView(): View {
 /// Notes a change in how the list is shown, in the same write that forgets
 /// which card the place was kept by: those were the cards of the list shown
 /// before, and the place they keep is not in this one.
-export function noteView(change: View) {
+function noteView(change: View) {
   const place = heldPlace()
   noteOnEntry({
     [VIEW_KEY]: { ...heldView(), ...change },
     ...(place && { [KEY]: { ...place, at: undefined, after: undefined, before: undefined, opened: false } }),
   })
+}
+
+/// How the screen that calls this, as it opens, notes a change in how its
+/// list is shown. Once the address is no longer the screen's, the change is
+/// not noted: between a card's click and the screen going, the entry that is
+/// current is the work's, and an answer landing then is not the work's view.
+export function viewNotesHere(): (change: View) => void {
+  const address = location.href
+  return (change) => {
+    if (location.href === address) noteView(change)
+  }
 }
 
 /// How many works the list on this entry had loaded, when it says.

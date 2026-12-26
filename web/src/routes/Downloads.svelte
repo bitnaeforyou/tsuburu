@@ -16,7 +16,7 @@
   import Shelves from '../lib/Shelves.svelte'
   import ShelfPicker from '../lib/ShelfPicker.svelte'
   import { asPicked, onShelf, stillThere, type Picked, moveTo } from '../lib/folders'
-  import { heldView, noteView } from '../lib/place'
+  import { heldView, viewNotesHere } from '../lib/place'
   import { numberList } from '../lib/downloads'
 
   let items = $state<api.DownloadItem[]>([])
@@ -37,6 +37,7 @@
   // Back to this entry shows the shelf, order and find a work was opened
   // from, so the card the place is kept by is among the cards it was among.
   const view = heldView()
+  const noteView = viewNotesHere()
   let noted: { shelf: Picked; order: Order; find: string } = {
     shelf: asPicked(view.shelf),
     order: ORDERS.find((option) => option.value === view.order)?.value ?? 'added',

@@ -13,7 +13,7 @@ import {
   listArriving,
   noteCount,
   notePlace,
-  noteView,
+  viewNotesHere,
   placeHeld,
   type Place,
 } from './place'
@@ -105,6 +105,8 @@ describe('the loaded page count', () => {
 })
 
 describe('how the list is shown', () => {
+  const noteView = (change: Record<string, unknown>) => viewNotesHere()(change)
+
   test('is none on a new entry, or on one noted before views were kept', () => {
     expect(heldView()).toEqual({})
     history.replaceState({ tsuburuPlace: { count: 50 } }, '')
@@ -138,6 +140,16 @@ describe('how the list is shown', () => {
   test('on an entry with no place, makes none', () => {
     noteView({ order: 'pages' })
     expect(history.state).toEqual({ tsuburuView: { order: 'pages' } })
+  })
+
+  test("is not noted once the address is no longer the screen's", () => {
+    const listAddress = location.href
+    const note = viewNotesHere()
+    // A card clicked: the work's entry is current before the list is gone.
+    history.pushState(null, '', '#/g/777000003')
+    note({ find: 'glasses' })
+    expect(history.state).toBeNull()
+    history.replaceState(null, '', listAddress)
   })
 })
 
